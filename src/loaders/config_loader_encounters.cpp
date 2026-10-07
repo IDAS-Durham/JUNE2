@@ -379,9 +379,16 @@ CoordinatedEncounterConfig ConfigLoader::loadCoordinatedEncounters(
     throw std::runtime_error(
         "coordinated_encounters block must define 'encounters' list.");
   }
+  // The name keys the encounter type id an invitee uses to find the def a
+  // proposal came from, so two defs sharing a name would be indistinguishable.
+  std::unordered_set<std::string> seen_encounter_names;
   for (const auto& enc_node : ce_node["encounters"]) {
     config.encounters.push_back(
         parseEncounter(enc_node, config.frequency_groups));
+    const std::string& name = config.encounters.back().name;
+    if (!seen_encounter_names.insert(name).second)
+      throw std::runtime_error("duplicate coordinated encounter name '" +
+                               name + "'");
   }
 
   // Sort encounters by priority (lower number = higher precedence =

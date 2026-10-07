@@ -435,19 +435,9 @@ const CoordinatedEncounterDef*
 CoordinatedEncounterManager::findMatchingEncounterDef(
     const EncounterProposal& prop) const {
   for (const auto& enc_def : config_.coordinated_encounters.encounters) {
-    if (!enc_def.enabled) continue;
-
-    if (enc_def.is_virtual) {
-      if (prop.venue_type_id == enc_def.cached_virtual_venue_type_id) {
-        return &enc_def;
-      }
-    } else {
-      // Use bitmask: check if bit at prop.venue_type_id is set in
-      // allowed_venue_mask
-      if (prop.venue_type_id < 32 &&
-          ((enc_def.allowed_venue_mask >> prop.venue_type_id) & 1)) {
-        return &enc_def;
-      }
+    if (enc_def.enabled &&
+        enc_def.cached_encounter_type_id == prop.encounter_type_id) {
+      return &enc_def;
     }
   }
   return nullptr;
@@ -610,9 +600,9 @@ EncounterReply CoordinatedEncounterManager::replyForOneProposal(
   if (!matched_def) {
     reply.status = ReplyStatus::REJECTED_NO_MATCHING_DEF;
     std::cerr << "[Rank " << mpi_rank_ << "] WARNING: Encounter "
-              << prop.encounter_id << " has venue_type_id "
-              << prop.venue_type_id
-              << " which does not match any encounter definition. Rejecting."
+              << prop.encounter_id << " has encounter_type_id "
+              << static_cast<int>(prop.encounter_type_id)
+              << " which matches no enabled encounter definition. Rejecting."
               << std::endl;
     return reply;
   }

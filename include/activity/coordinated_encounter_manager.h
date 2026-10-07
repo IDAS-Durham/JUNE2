@@ -196,7 +196,9 @@ class CoordinatedEncounterManager {
 
   // --- processProposals helpers ---
 
-  // Finds the encounter definition matching a proposal's venue type
+  // Finds the enabled encounter definition that made a proposal, by its
+  // encounter type id. Several definitions may share a venue type, so the
+  // venue type cannot identify one.
   const CoordinatedEncounterDef* findMatchingEncounterDef(
       const EncounterProposal& prop) const;
 

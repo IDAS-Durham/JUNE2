@@ -596,12 +596,10 @@ TEST_CASE(
   /**
    * SCENARIO: A virtual encounter with virtual_contact_matrix =
    * "romantic_encounter" should resolve to a specific venue_type_id via
-   * cached virtual venue type ID. processProposals uses this to match the
-   * proposal to the correct encounter definition.
+   * cached virtual venue type ID, which the proposal and its reply carry.
    *
    * We verify that a proposal with the correct venue_type_id is ACCEPTED
-   * (definition found and matched), while one with a wrong venue_type_id
-   * falls through to the "no definition found" path.
+   * and its reply keeps that venue_type_id.
    */
   auto tw = buildEncounterWorld(
       2, 0, "pub", "friendships", "romantic_encounters", true,
@@ -760,8 +758,8 @@ TEST_CASE(
   CHECK(replies[0].status == ReplyStatus::ACCEPTED);
   CHECK(replies[0].venue_type_id == pub_type_id);
 
-  // Proposal with classroom type -> should still get processed but
-  // no matching encounter def found (classroom is not in allowed_venues)
+  // Proposal with classroom type -> the reply must carry the venue_type_id
+  // that was sent, never one rewritten from the encounter def
   EncounterProposal class_prop = pub_prop;
   class_prop.encounter_id = 2;
   class_prop.venue_type_id = classroom_type_id;
@@ -770,8 +768,6 @@ TEST_CASE(
   cem.processProposals({class_prop}, {class_prop}, replies2, 0);
 
   REQUIRE(replies2.size() == 1);
-  // Without a matching def, the code defaults to acceptance_prob = 1.0
-  // but the venue_type_id in the reply should match what was sent
   CHECK(replies2[0].venue_type_id == classroom_type_id);
 }
 
@@ -962,6 +958,70 @@ TEST_CASE(
 
   REQUIRE(replies.size() == 1);
   CHECK(replies[0].status == ReplyStatus::REJECTED_DECLINED);
+}
+
+TEST_CASE(
+    "2h. processProposals — a proposal is judged by the def that made it, "
+    "not the first def sharing its venue type") {
+  /**
+   * SCENARIO: Two enabled defs both allow "pub". The first never accepts,
+   * the second always does. A proposal made by the second must be judged
+   * against the second's acceptance_probability, however the defs are ordered.
+   */
+  auto tw = buildEncounterWorld(
+      2, 1, "pub", "friendships", "never_accepted", false, "", {"leisure"},
+      InviteDistribution{DistributionType::FIXED, 1.0, 0.5, 1}, 1.0,
+      0.0 /* acceptance = 0 */);
+  CoordinatedEncounterDef always_accepted =
+      tw.config.coordinated_encounters.encounters.front();
+  always_accepted.name = "always_accepted";
+  always_accepted.acceptance_probability = 1.0;
+  tw.config.coordinated_encounters.encounters.push_back(always_accepted);
+  CoordinatedEncounterDef disabled = always_accepted;
+  disabled.name = "disabled";
+  disabled.enabled = false;
+  tw.config.coordinated_encounters.encounters.push_back(disabled);
+  addScheduleToAll(tw, "open", {{"all_day", {"leisure", "residence"}}});
+
+  const auto& defs = tw.config.coordinated_encounters.encounters;
+  REQUIRE(defs[0].allowed_venue_mask == defs[1].allowed_venue_mask);
+  REQUIRE(defs[0].cached_encounter_type_id != defs[1].cached_encounter_type_id);
+
+  CoordinatedEncounterManager cem(tw.world, tw.config, 0);
+
+  EncounterProposal prop;
+  prop.encounter_id = 1;
+  prop.host_id = 0;
+  prop.host_rank = 0;
+  prop.invitee_id = 1;
+  prop.venue_id = 100;
+  prop.venue_owner_rank = 0;
+  prop.venue_type_id = tw.world.getVenueTypeIndex("pub");
+  prop.slot = 0;
+
+  SUBCASE("the second def's proposal is accepted") {
+    prop.encounter_type_id = defs[1].cached_encounter_type_id;
+    std::vector<EncounterReply> replies;
+    cem.processProposals({prop}, {prop}, replies, 0);
+    REQUIRE(replies.size() == 1);
+    CHECK(replies[0].status == ReplyStatus::ACCEPTED);
+  }
+
+  SUBCASE("the first def's proposal is declined") {
+    prop.encounter_type_id = defs[0].cached_encounter_type_id;
+    std::vector<EncounterReply> replies;
+    cem.processProposals({prop}, {prop}, replies, 0);
+    REQUIRE(replies.size() == 1);
+    CHECK(replies[0].status == ReplyStatus::REJECTED_DECLINED);
+  }
+
+  SUBCASE("a disabled def's proposal matches no def") {
+    prop.encounter_type_id = defs[2].cached_encounter_type_id;
+    std::vector<EncounterReply> replies;
+    cem.processProposals({prop}, {prop}, replies, 0);
+    REQUIRE(replies.size() == 1);
+    CHECK(replies[0].status == ReplyStatus::REJECTED_NO_MATCHING_DEF);
+  }
 }
 
 // =============================================================================
@@ -2213,11 +2273,11 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "6d. Regression — Unmatched venue_type_id is explicitly rejected, "
+    "6d. Regression — Unmatched encounter_type_id is explicitly rejected, "
     "not silently accepted [Bug #5 Fix]") {
   /**
-   * BUG: processProposals would silently accept proposals whose
-   * venue_type_id did not match any encounter definition. When
+   * BUG: processProposals would silently accept proposals that did not
+   * match any encounter definition. When
    * matched_def was NULL and the invitee had no cached schedule,
    * the fallback path set schedule_allows = true and the proposal
    * was accepted with probability 1.0.
@@ -2232,7 +2292,7 @@ TEST_CASE(
 
   CoordinatedEncounterManager cem(tw.world, tw.config, 0);
 
-  // Construct a proposal with a bogus venue_type_id (99) that
+  // Construct a proposal with a bogus encounter_type_id (99) that
   // won't match any encounter definition
   EncounterProposal prop;
   prop.encounter_id = 8888;
@@ -2241,9 +2301,10 @@ TEST_CASE(
   prop.invitee_id = 1;
   prop.venue_id = -5000;
   prop.venue_owner_rank = 0;
-  prop.venue_type_id = 99;  // No encounter def has this venue_type_id
+  prop.venue_type_id = tw.config.coordinated_encounters.encounters.front()
+                           .cached_virtual_venue_type_id;
   prop.slot = 0;
-  prop.encounter_type_id = 0;
+  prop.encounter_type_id = 99;  // No encounter def has this encounter type
 
   std::vector<EncounterReply> replies;
   cem.processProposals({prop}, {prop}, replies, 0);
