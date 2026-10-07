@@ -532,6 +532,10 @@ Key fields:
 | `allowed_venues` | Real venue names. Empty + `is_virtual: true` ⇒ encounter happens at a synthetic venue. |
 | `virtual_contact_matrix` | When `is_virtual: true`, which key in `contact_matrices.yaml` supplies the contact rates and β. |
 
+Encounter names must be unique. An invitee judges each proposal against
+the encounter that made it (its acceptance probability and trigger slots),
+so several encounters may share venue types.
+
 ### Proposal rate
 
 Each encounter takes its host's proposal rate from exactly one source:

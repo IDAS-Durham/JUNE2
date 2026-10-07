@@ -600,7 +600,7 @@ EncounterReply CoordinatedEncounterManager::replyForOneProposal(
     std::cerr << "[Rank " << mpi_rank_ << "] WARNING: Encounter "
               << prop.encounter_id << " has encounter_type_id "
               << static_cast<int>(prop.encounter_type_id)
-              << " which does not match any encounter definition. Rejecting."
+              << " which matches no enabled encounter definition. Rejecting."
               << std::endl;
     return reply;
   }
