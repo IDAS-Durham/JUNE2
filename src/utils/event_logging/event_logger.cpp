@@ -103,6 +103,16 @@ void EventLogger::logFollow(PersonId host, PersonId follower, double time,
                       .slot = slot});
 }
 
+void EventLogger::logTreatedPath(PersonId person_id, uint16_t stage,
+                                 uint16_t rule_index, double time,
+                                 uint8_t moment) {
+  treated_paths_.push_back({.person_id = person_id,
+                            .stage = stage,
+                            .rule_index = rule_index,
+                            .time = time,
+                            .moment = moment});
+}
+
 void EventLogger::logCampaignDay(int day, uint16_t campaign_id,
                                  uint16_t tier_id, int64_t candidates,
                                  int64_t doses_given, int64_t declined,
@@ -128,6 +138,7 @@ void EventLogger::clear() {
   relationships_.clear();
   coordinated_encounters_.clear();
   follows_.clear();
+  treated_paths_.clear();
   campaign_days_.clear();
 }
 

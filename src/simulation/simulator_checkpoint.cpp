@@ -162,7 +162,7 @@ void writeShardInfection(H5::H5File& f, const std::vector<uint32_t>& ord,
       inf_lc, inf_cs;
   std::vector<uint16_t> inf_csym;
   std::vector<int64_t> traj_off;
-  std::vector<int32_t> traj_cnt;
+  std::vector<int32_t> traj_cnt, traj_idx;
   std::vector<double> traj_time;
   std::vector<uint16_t> traj_sym;
   for (uint32_t idx : ord) {
@@ -178,6 +178,7 @@ void writeShardInfection(H5::H5File& f, const std::vector<uint32_t>& ord,
     inf_sf.push_back(in.ckptTransmissionShift());
     inf_tt.push_back(tr.infection_time);
     inf_tf.push_back(tr.infectiousness_factor);
+    traj_idx.push_back(tr.trajectory_index);
     inf_lc.push_back(in.ckptLastCheckedTime());
     inf_csym.push_back(in.ckptCachedSymptomId());
     inf_cs.push_back(in.ckptCachedSymptomStartTime());
@@ -200,6 +201,7 @@ void writeShardInfection(H5::H5File& f, const std::vector<uint32_t>& ord,
   writeVec(f, "/infection/transmission_shift", inf_sf, F64, comp);
   writeVec(f, "/infection/traj_infection_time", inf_tt, F64, comp);
   writeVec(f, "/infection/traj_infectiousness_factor", inf_tf, F64, comp);
+  writeVec(f, "/infection/trajectory_index", traj_idx, I32, comp);
   writeVec(f, "/infection/last_checked_time", inf_lc, F64, comp);
   writeVec(f, "/infection/cached_symptom_id", inf_csym, U16, comp);
   writeVec(f, "/infection/cached_symptom_start_time", inf_cs, F64, comp);

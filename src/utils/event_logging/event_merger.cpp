@@ -48,6 +48,10 @@ void mergeEventFiles(const std::vector<std::string>& input_files,
     event_merger_detail::mergeDatasetTemplate<FollowEvent>(
         out_file, "/events/follows", input_files, event_schema::follow());
     std::cout << "  Merged /events/follows" << std::endl;
+    event_merger_detail::mergeDatasetTemplate<TreatedPathEvent>(
+        out_file, "/events/treated_paths", input_files,
+        event_schema::treatedPath());
+    std::cout << "  Merged /events/treated_paths" << std::endl;
     event_merger_detail::mergeDatasetTemplate<CampaignDayEvent>(
         out_file, "/events/campaign_days", input_files,
         event_schema::campaignDay());

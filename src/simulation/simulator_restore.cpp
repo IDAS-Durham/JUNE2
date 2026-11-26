@@ -211,6 +211,7 @@ size_t overlayShardInfection(H5::H5File& f, WorldState& world,
   auto sft = readVec<double>(f, "/infection/transmission_shift", F64);
   auto tt = readVec<double>(f, "/infection/traj_infection_time", F64);
   auto tf = readVec<double>(f, "/infection/traj_infectiousness_factor", F64);
+  auto tix = readVec<int32_t>(f, "/infection/trajectory_index", I32);
   auto lc = readVec<double>(f, "/infection/last_checked_time", F64);
   auto csy = readVec<uint16_t>(f, "/infection/cached_symptom_id", U16);
   auto css = readVec<double>(f, "/infection/cached_symptom_start_time", F64);
@@ -225,6 +226,7 @@ size_t overlayShardInfection(H5::H5File& f, WorldState& world,
     InfectionTrajectory tr;
     tr.infection_time = tt[i];
     tr.infectiousness_factor = tf[i];
+    tr.trajectory_index = tix[i];
     int64_t off = toff[i];
     int32_t cnt = tcnt[i];
     tr.transitions.reserve(cnt);

@@ -20,13 +20,7 @@
 
 namespace june {
 
-namespace {
-
-using ::june::config_detail::parseSelectionCriteria;
-using ::june::config_detail::rejectUnknownKeys;
-
-// Campaign and tier ids are uint16_t in the campaign_days dataset
-constexpr size_t kMaxEventIds = std::numeric_limits<uint16_t>::max();
+namespace config_detail {
 
 // An efficacy or a probability, so it has to be from 0 to 1.
 double readUnitInterval(const YAML::Node& node, const std::string& where) {
@@ -41,6 +35,88 @@ double readUnitInterval(const YAML::Node& node, const std::string& where) {
                              YAML::Dump(node) + "'");
   return value;
 }
+
+void checkMilestoneOrder(double onset, double effective, double waning,
+                         double finished, const std::string& where) {
+  // Written as a negation so a NaN fails the check too
+  if (!(onset >= 0.0 && onset <= effective)) {
+    std::ostringstream msg;
+    msg << where << ": days_to_onset must be between 0 and days_to_effective, "
+        << "got " << onset << " with days_to_effective " << effective;
+    throw std::runtime_error(msg.str());
+  }
+  if (!(effective <= waning)) {
+    std::ostringstream msg;
+    msg << where << ": days_to_effective must not be after days_to_waning, got "
+        << effective << " with days_to_waning " << waning;
+    throw std::runtime_error(msg.str());
+  }
+  if (!(waning <= finished)) {
+    std::ostringstream msg;
+    msg << where << ": days_to_waning must not be after days_to_finished, got "
+        << waning << " with days_to_finished " << finished;
+    throw std::runtime_error(msg.str());
+  }
+}
+
+// The uptake of a tier: a number for everyone, a list of rows, or a CSV file.
+// A relative file is taken as given, else relative to the YAML file's folder.
+UptakeTable parseUptake(const YAML::Node& node, const std::string& where,
+                        const std::filesystem::path& yaml_dir) {
+  UptakeTable table;
+  if (node.IsScalar()) {
+    table.rows.push_back({{}, readUnitInterval(node, where)});
+  } else if (node.IsSequence()) {
+    if (node.size() == 0)
+      throw std::runtime_error(where +
+                               " is an empty list; leave 'uptake' out "
+                               "for everyone to accept");
+    int n = 0;
+    for (const auto& row_node : node) {
+      const std::string row_where = where + " row " + std::to_string(++n);
+      if (!row_node.IsMap())
+        throw std::runtime_error(row_where +
+                                 " must be a mapping with 'probability' and "
+                                 "optionally 'selection'");
+      rejectUnknownKeys(row_node, {"selection", "probability"},
+                        row_where + ": ");
+      if (!row_node["probability"])
+        throw std::runtime_error(row_where + " needs 'probability'");
+      UptakeRow row;
+      row.probability =
+          readUnitInterval(row_node["probability"], row_where + " probability");
+      parseSelectionCriteria(row_node["selection"], row.criteria);
+      table.rows.push_back(std::move(row));
+    }
+  } else if (node.IsMap()) {
+    rejectUnknownKeys(node, {"file"}, where + ": ");
+    if (!node["file"] || !node["file"].IsScalar() ||
+        node["file"].Scalar().empty())
+      throw std::runtime_error(where + " needs 'file' with a path");
+    std::filesystem::path path(node["file"].Scalar());
+    if (path.is_relative() && !std::filesystem::exists(path))
+      path = yaml_dir / path;
+    table.csv_path = path.string();
+  } else {
+    throw std::runtime_error(where +
+                             " must be a number, a list of rows or "
+                             "{file: path}, got '" +
+                             YAML::Dump(node) + "'");
+  }
+  return table;
+}
+
+}  // namespace config_detail
+
+namespace {
+
+using ::june::config_detail::parseSelectionCriteria;
+using ::june::config_detail::parseUptake;
+using ::june::config_detail::readUnitInterval;
+using ::june::config_detail::rejectUnknownKeys;
+
+// Campaign and tier ids are uint16_t in the campaign_days dataset
+constexpr size_t kMaxEventIds = std::numeric_limits<uint16_t>::max();
 
 // Parse a vaccine efficacy node: either a flat `disease -> scalar` map
 // (taken as 0-100 age-uniform efficacy) or a nested `disease -> {age-range
@@ -122,15 +198,9 @@ DoseConfig parseDose(const std::string& vaccine, int number,
       requireDoseTiming(d_node, "days_to_finished", vaccine, number);
   if (d_node["days_to_onset"])
     dc.days_to_onset = d_node["days_to_onset"].as<double>();
-  // Written as a negation so a NaN fails the check too
-  if (!(dc.days_to_onset >= 0.0 && dc.days_to_onset <= dc.days_to_effective)) {
-    std::ostringstream msg;
-    msg << "vaccine '" << vaccine << "' dose " << number
-        << ": days_to_onset must be between 0 and days_to_effective, got "
-        << dc.days_to_onset << " with days_to_effective "
-        << dc.days_to_effective;
-    throw std::runtime_error(msg.str());
-  }
+  config_detail::checkMilestoneOrder(dc.days_to_onset, dc.days_to_effective,
+                                     dc.days_to_waning, dc.days_to_finished,
+                                     where);
   if (d_node["waning_factor"])
     dc.waning_factor = d_node["waning_factor"].as<double>();
   dc.infection_efficacy = parseDoseEfficacies(d_node["infection_efficacy"],
@@ -180,53 +250,6 @@ T readChoice(const YAML::Node& node, const std::string& where,
   }
   throw std::runtime_error(where + " must be one of " + known + ", got '" +
                            YAML::Dump(node) + "'");
-}
-
-// The uptake of a tier: a number for everyone, a list of rows, or a CSV file.
-// A relative file is taken as given, else relative to the YAML file's folder.
-UptakeTable parseUptake(const YAML::Node& node, const std::string& where,
-                        const std::filesystem::path& yaml_dir) {
-  UptakeTable table;
-  if (node.IsScalar()) {
-    table.rows.push_back({{}, readUnitInterval(node, where)});
-  } else if (node.IsSequence()) {
-    if (node.size() == 0)
-      throw std::runtime_error(where +
-                               " is an empty list; leave 'uptake' out "
-                               "for everyone to accept");
-    int n = 0;
-    for (const auto& row_node : node) {
-      const std::string row_where = where + " row " + std::to_string(++n);
-      if (!row_node.IsMap())
-        throw std::runtime_error(row_where +
-                                 " must be a mapping with 'probability' and "
-                                 "optionally 'selection'");
-      rejectUnknownKeys(row_node, {"selection", "probability"},
-                        row_where + ": ");
-      if (!row_node["probability"])
-        throw std::runtime_error(row_where + " needs 'probability'");
-      UptakeRow row;
-      row.probability =
-          readUnitInterval(row_node["probability"], row_where + " probability");
-      parseSelectionCriteria(row_node["selection"], row.criteria);
-      table.rows.push_back(std::move(row));
-    }
-  } else if (node.IsMap()) {
-    rejectUnknownKeys(node, {"file"}, where + ": ");
-    if (!node["file"] || !node["file"].IsScalar() ||
-        node["file"].Scalar().empty())
-      throw std::runtime_error(where + " needs 'file' with a path");
-    std::filesystem::path path(node["file"].Scalar());
-    if (path.is_relative() && !std::filesystem::exists(path))
-      path = yaml_dir / path;
-    table.csv_path = path.string();
-  } else {
-    throw std::runtime_error(where +
-                             " must be a number, a list of rows or "
-                             "{file: path}, got '" +
-                             YAML::Dump(node) + "'");
-  }
-  return table;
 }
 
 // Either the word `person` or a map naming a shared venue, who is inside it and

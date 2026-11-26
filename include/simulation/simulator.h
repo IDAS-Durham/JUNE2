@@ -271,6 +271,8 @@ class Simulator {
   // End-of-day checkpoint trigger. Consults the configured cadence and, if
   // the day fires, announces on rank 0 and writes a checkpoint.
   void maybeWriteCheckpoint(int day, int rank);
+  // Test only: applies treated paths named by an environment variable
+  void applyTestTreatedPaths(int day);
 
   // Per-rank piece of writeCheckpoint: write this rank's owned world_ subset
   // (population + sparse infection / vaccine / fomite) plus the per-rank

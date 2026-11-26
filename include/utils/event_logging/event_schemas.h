@@ -170,6 +170,21 @@ inline H5::CompType follow() {
   return type;
 }
 
+inline H5::CompType treatedPath() {
+  H5::CompType type(sizeof(TreatedPathEvent));
+  type.insertMember("person_id", HOFFSET(TreatedPathEvent, person_id),
+                    H5::PredType::NATIVE_INT);
+  type.insertMember("stage", HOFFSET(TreatedPathEvent, stage),
+                    H5::PredType::NATIVE_UINT16);
+  type.insertMember("rule_index", HOFFSET(TreatedPathEvent, rule_index),
+                    H5::PredType::NATIVE_UINT16);
+  type.insertMember("time", HOFFSET(TreatedPathEvent, time),
+                    H5::PredType::NATIVE_DOUBLE);
+  type.insertMember("moment", HOFFSET(TreatedPathEvent, moment),
+                    H5::PredType::NATIVE_UINT8);
+  return type;
+}
+
 inline H5::CompType campaignDay() {
   H5::CompType type(sizeof(CampaignDayEvent));
   type.insertMember("day", HOFFSET(CampaignDayEvent, day),

@@ -108,6 +108,9 @@ void saveToHDF5WithLookups(
     writeDatasetTemplate(file, "/events/follows", logger.follows_,
                          event_schema::follow(),
                          config.simulation.compression_level);
+    writeDatasetTemplate(file, "/events/treated_paths", logger.treated_paths_,
+                         event_schema::treatedPath(),
+                         config.simulation.compression_level);
     writeDatasetTemplate(file, "/events/campaign_days", logger.campaign_days_,
                          event_schema::campaignDay(),
                          config.simulation.compression_level);

@@ -88,6 +88,32 @@ struct TrajectoryDefinition {
 };
 
 // =============================================================================
+// Treated path - what a drug course makes of the rest of an infection
+// =============================================================================
+
+// One stage of a treated path. The last step of a path has no completion_time.
+struct TreatedStep {
+  uint16_t symptom_id = 0;
+  std::optional<DistributionParams> completion_time;
+};
+
+// What happens to a person who is in a stage with tag `if_in` when a course
+// takes effect: with `probability`, the steps replace the rest of their path.
+struct TreatedRule {
+  uint16_t if_in = 0;
+  double probability = 1.0;
+  std::vector<TreatedStep> then;
+};
+
+// What Infection::applyTreatedPath did
+enum class TreatedPathResult {
+  Applied,
+  NoRule,    // the current stage has no rule
+  NotDrawn,  // there is a rule and the keyed draw said not this person
+  NoFuture   // the current stage is the last one, nothing is left to replace
+};
+
+// =============================================================================
 // Filter-Based Outcome Rates
 // =============================================================================
 
@@ -330,6 +356,9 @@ std::string formatUnmatchedTrajectoryWarning(const std::string& disease_name,
 struct InfectionTrajectory {
   double infection_time = 0.0;
   double infectiousness_factor = 1.0;
+  // Position in Disease::getTrajectories() of the Trajectory this infection
+  // was drawn from. -1 only for a trajectory built by hand.
+  int32_t trajectory_index = -1;
 
   std::vector<std::pair<double, uint16_t>> transitions;  // (time, symptom_id)
 
@@ -387,6 +416,17 @@ class Infection {
       double transmission_shape, double transmission_rate,
       double transmission_shift, double last_checked_time,
       uint16_t cached_symptom_id, double cached_symptom_start_time);
+
+  // Replace everything after the stage the person is in at `boundary` with the
+  // steps of the rule for that stage. `boundary` is the person's last
+  // processed time: every transition up to it has been replayed and logged and
+  // is never touched. The current stage keeps the end it drew, so the first
+  // stage's end, which Trajectory-Driven mode bakes into its shift, never
+  // moves. `key` makes both the probability draw and the step durations a pure
+  // function of the caller's key. `rule_index` is set when a rule matched.
+  TreatedPathResult applyTreatedPath(const std::vector<TreatedRule>& rules,
+                                     double boundary, uint64_t key,
+                                     int& rule_index);
 
   // Check status
   bool isSymptomatic(double current_time) const;

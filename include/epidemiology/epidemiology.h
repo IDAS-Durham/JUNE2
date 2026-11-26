@@ -1,5 +1,6 @@
 #pragma once
 
+#include <map>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -55,6 +56,19 @@ class Epidemiology {
   // active metrics across ranks. No-op when no metric is active.
   void reduceObservedMetrics();
 
+  // Apply a regimen's treated paths to an infected person at their last
+  // processed time and log it. `moment` is 0 for a course reaching its onset,
+  // 1 for an infection that began while a course was in effect. A person with
+  // no rule for their stage is counted by stage. Returns what happened.
+  TreatedPathResult applyTreatedPath(PersonId pid,
+                                     const std::vector<TreatedRule>& rules,
+                                     uint64_t key, uint8_t moment);
+
+  // People left unchanged for want of a rule, by the stage they were in
+  const std::map<uint16_t, uint64_t>& treatedPathNoRuleByStage() const {
+    return no_rule_by_stage_;
+  }
+
   // Track a newly infected person
   void trackInfection(PersonId pid);
 
@@ -109,6 +123,8 @@ class Epidemiology {
   // Track last processed transition time from trajectory for each infected
   // person This allows us to replay only new transitions from the trajectory
   std::unordered_map<PersonId, double> last_processed_transition_time_;
+
+  std::map<uint16_t, uint64_t> no_rule_by_stage_;
 };
 
 }  // namespace june

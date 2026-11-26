@@ -248,6 +248,30 @@ void Epidemiology::updateVenueFomites(double current_simulation_time,
   }
 }
 
+TreatedPathResult Epidemiology::applyTreatedPath(
+    PersonId pid, const std::vector<TreatedRule>& rules, uint64_t key,
+    uint8_t moment) {
+  Person* person = world_.getPerson(pid);
+  if (!person || !person->infection)
+    throw std::runtime_error("applyTreatedPath: person " + std::to_string(pid) +
+                             " has no infection");
+  Infection& infection = *person->infection;
+  const auto seen = last_processed_transition_time_.find(pid);
+  const double boundary = seen != last_processed_transition_time_.end()
+                              ? seen->second
+                              : infection.getTrajectory().infection_time;
+  const uint16_t stage =
+      infection.getTrajectory().getCurrentSymptomId(boundary);
+  int rule_index = -1;
+  const TreatedPathResult result =
+      infection.applyTreatedPath(rules, boundary, key, rule_index);
+  if (result == TreatedPathResult::NoRule) ++no_rule_by_stage_[stage];
+  if (result == TreatedPathResult::Applied && event_logger_)
+    event_logger_->logTreatedPath(pid, stage, static_cast<uint16_t>(rule_index),
+                                  boundary, moment);
+  return result;
+}
+
 void Epidemiology::trackInfection(PersonId pid) {
   active_infections_.insert(pid);
 }

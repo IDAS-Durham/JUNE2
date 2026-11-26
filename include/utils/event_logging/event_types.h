@@ -165,6 +165,21 @@ struct FollowEvent {
 static_assert(
     packed<FollowEvent, PersonId, PersonId, double, uint8_t, uint8_t[3], int>);
 
+// A treated path replaced the rest of a person's infection. `stage` is the
+// symptom id of the stage they were in, `rule_index` the rule that matched in
+// its regimen's list, `moment` is 0 when a course reached its onset and 1 when
+// the person was infected while a course was already in effect.
+struct TreatedPathEvent {
+  PersonId person_id;
+  uint16_t stage;
+  uint16_t rule_index;
+  double time;
+  uint8_t moment;
+  uint8_t pad_tail_[7] = {};
+};
+static_assert(packed<TreatedPathEvent, PersonId, uint16_t, uint16_t, double,
+                     uint8_t, uint8_t[7]>);
+
 // What a vaccination campaign's dose budget did in one tier on one day. Every
 // count is over the whole world, so every rank would write the same row.
 struct CampaignDayEvent {

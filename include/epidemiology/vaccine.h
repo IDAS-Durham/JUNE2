@@ -14,6 +14,32 @@ struct AgeEfficacy {
   double efficacy;
 };
 
+// The shape shared by vaccine doses and drug courses, as a function of the days
+// since the start. Nothing before onset, a linear ramp to the peak at
+// `effective` (a step if the two are equal), the peak until `waning`, a linear
+// fall to `after_finished` at `finished`, and `after_finished` from then on.
+inline double milestoneCurve(double time_since, double onset, double effective,
+                             double waning, double finished, double peak,
+                             double after_finished) {
+  if (time_since < 0) return 0.0;
+
+  // Nothing before onset. This also keeps the ramp below from dividing by
+  // zero when onset equals effective.
+  if (time_since < onset) return 0.0;
+
+  if (time_since < effective)
+    return ((time_since - onset) / (effective - onset)) * peak;
+
+  if (time_since < waning) return peak;
+
+  if (time_since < finished) {
+    double progress = (time_since - waning) / (finished - waning);
+    return peak - (progress * (peak - after_finished));
+  }
+
+  return after_finished;
+}
+
 // Represents one dose of a vaccine and how its protection changes over time
 struct Dose {
   int number;
@@ -57,38 +83,9 @@ struct Dose {
 
     if (!found_bracket) return 0.0;
 
-    double time_since = current_time - day_administered;
-
-    if (time_since < 0) return 0.0;
-
-    // Nothing before onset. This also keeps the ramp below from dividing by
-    // zero when onset equals days_to_effective.
-    if (time_since < days_to_onset) return 0.0;
-
-    // 1. Ramp up from onset to effective
-    if (time_since < days_to_effective) {
-      return ((time_since - days_to_onset) /
-              (days_to_effective - days_to_onset)) *
-             peak_efficacy;
-    }
-
-    // 2. Peak efficacy period
-    if (time_since < days_to_waning) {
-      return peak_efficacy;
-    }
-
-    // 3. Waning period
-    if (time_since < days_to_finished) {
-      double waning_start = days_to_waning;
-      double waning_duration = days_to_finished - days_to_waning;
-      double progress = (time_since - waning_start) / waning_duration;
-
-      double final_efficacy = peak_efficacy * waning_factor;
-      return peak_efficacy - (progress * (peak_efficacy - final_efficacy));
-    }
-
-    // 4. Post-waning baseline
-    return peak_efficacy * waning_factor;
+    return milestoneCurve(current_time - day_administered, days_to_onset,
+                           days_to_effective, days_to_waning, days_to_finished,
+                           peak_efficacy, peak_efficacy * waning_factor);
   }
 };
 

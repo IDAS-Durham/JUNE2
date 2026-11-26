@@ -8,6 +8,8 @@
 #include "parallel/domain_manager.h"
 #endif
 
+#include <yaml-cpp/yaml.h>
+
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
@@ -227,6 +229,7 @@ void dumpDayHashIfEnabled(int day, int rank, const WorldState& world,
   uint64_t h_dead = 0;
   uint64_t h_inf = 0;
   uint64_t h_imm = 0;
+  uint64_t h_trans = 0;
   int n_alive = 0;
   int n_infected = 0;
   int n_immune = 0;
@@ -247,6 +250,13 @@ void dumpDayHashIfEnabled(int day, int rank, const WorldState& world,
       n_infected++;
       h_inf ^=
           mix64(base ^ 0x11FEC7EDULL ^ dbits(p.infection->getInfectionTime()));
+      // The whole transitions list in order, so a change to a person's future
+      // shows even before it is lived
+      uint64_t t = mix64(base ^ 0x7A4A5171ULL);
+      const auto& traj = p.infection->getTrajectory();
+      for (const auto& [when, symptom] : traj.transitions)
+        t = mix64(t ^ dbits(when)) ^ mix64(symptom + 0x5bd1e995ULL);
+      h_trans ^= mix64(t ^ static_cast<uint64_t>(traj.trajectory_index));
     }
 
     if (p.immunity.natural_acquisition_time >= 0.0) {
@@ -256,13 +266,13 @@ void dumpDayHashIfEnabled(int day, int rank, const WorldState& world,
     }
   }
 
-  uint64_t local_h[3] = {h_dead, h_inf, h_imm};
-  uint64_t global_h[3] = {h_dead, h_inf, h_imm};
+  uint64_t local_h[4] = {h_dead, h_inf, h_imm, h_trans};
+  uint64_t global_h[4] = {h_dead, h_inf, h_imm, h_trans};
   int local_n[4] = {n_alive, n_dead, n_infected, n_immune};
   int global_n[4] = {n_alive, n_dead, n_infected, n_immune};
 #ifdef USE_MPI
   if (domain_mgr) {
-    MPI_Allreduce(local_h, global_h, 3, MPI_UINT64_T, MPI_BXOR, MPI_COMM_WORLD);
+    MPI_Allreduce(local_h, global_h, 4, MPI_UINT64_T, MPI_BXOR, MPI_COMM_WORLD);
     MPI_Allreduce(local_n, global_n, 4, MPI_INT, MPI_SUM, MPI_COMM_WORLD);
   }
 #else
@@ -275,7 +285,8 @@ void dumpDayHashIfEnabled(int day, int rank, const WorldState& world,
               << " imm=" << global_n[3] << std::hex << std::setfill('0')
               << " H_dead=" << std::setw(16) << global_h[0]
               << " H_inf=" << std::setw(16) << global_h[1]
-              << " H_imm=" << std::setw(16) << global_h[2] << std::endl;
+              << " H_imm=" << std::setw(16) << global_h[2]
+              << " H_trans=" << std::setw(16) << global_h[3] << std::endl;
     std::cout.flags(f);
   }
 }
@@ -743,6 +754,7 @@ void Simulator::runOneDay(int day, int rank) {
   // the first slot of the next day.
   epidemiology_->reduceObservedMetrics();
   policy_manager_->advanceTriggers(day);
+  applyTestTreatedPaths(day);
 
   dumpDayHashIfEnabled(day, rank, world_, domain_mgr_);
 
@@ -755,6 +767,44 @@ void Simulator::runOneDay(int day, int rank) {
   checkAndFlushEvents(true);
 
   maybeWriteCheckpoint(day, rank);
+}
+
+// Test only. JUNE_TEST_TREATED_PATH names a YAML file with `day`, `every` and
+// `rules`: on that day every infected person whose id is a multiple of `every`
+// has the rules applied. Goes away once drug courses give treated paths a
+// real way in.
+void Simulator::applyTestTreatedPaths(int day) {
+  struct Hook {
+    int day = -1;
+    int every = 1;
+    std::vector<TreatedRule> rules;
+  };
+  static const std::optional<Hook> hook = [&]() -> std::optional<Hook> {
+    const char* file = std::getenv("JUNE_TEST_TREATED_PATH");
+    if (!file) return std::nullopt;
+    const YAML::Node node = YAML::LoadFile(file);
+    Hook h;
+    h.day = node["day"].as<int>();
+    h.every = node["every"].as<int>();
+    h.rules = DiseaseLoader::parseTreatedPaths(node["rules"], *disease_,
+                                               "test treated paths");
+    return h;
+  }();
+  if (!hook || day != hook->day) return;
+
+  const uint64_t base =
+      mix_seed(config_.simulation.random_seed, hash_name("test_treated_path"));
+  uint64_t applied = 0;
+  for (PersonId pid : epidemiology_->getActiveInfections()) {
+    if (pid % hook->every != 0) continue;
+    const uint64_t key =
+        mix_seed(base, static_cast<uint64_t>(pid), static_cast<uint64_t>(day));
+    if (epidemiology_->applyTreatedPath(pid, hook->rules, key, 0) ==
+        TreatedPathResult::Applied)
+      ++applied;
+  }
+  std::cout << "[test treated paths] day " << day << ": applied " << applied
+            << " on this rank" << std::endl;
 }
 
 void Simulator::maybeWriteCheckpoint(int day, int rank) {
