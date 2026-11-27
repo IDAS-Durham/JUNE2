@@ -7,6 +7,7 @@
 
 #include "epidemiology/applicable_policies/applicable_policy_walk.h"
 #include "epidemiology/disease.h"
+#include "epidemiology/drug_manager.h"
 #include "utils/deterministic_rng.h"
 #include "utils/filtering.h"
 #include "utils/mpi_utils.h"
@@ -486,6 +487,12 @@ void PolicyManager::rebuildPersonTransmissionModifier(Person& person,
     if (!std::isfinite(value))
       throw std::runtime_error("transmission policy multipliers overflow");
   }
+  if (drugs_ && person.drug_courses) {
+    for (size_t m = 0; m < transmission_mode_count_; ++m)
+      values[m][static_cast<size_t>(
+          TransmissionEffectChannel::SourceInfectiousness)] *=
+          person.drug_courses->sourceMultiplier(current_time, m);
+  }
   person.transmission_modifier_set_id =
       transmission_modifier_table_.intern(values);
 }
@@ -533,7 +540,7 @@ void PolicyManager::rebuildTransmissionModifiers(double current_time) {
 
 void PolicyManager::initializeTransmissionModifiers(const Disease& disease,
                                                     double current_time) {
-  if (transmission_effects_.empty()) return;
+  if (transmission_effects_.empty() && !drugs_) return;
   if (transmission_mode_count_ == 0) resolveTransmissionEffects(disease);
   rebuildTransmissionModifiers(current_time);
   transmission_modifiers_initialized_ = true;
@@ -543,9 +550,32 @@ void PolicyManager::refreshTransmissionModifiers(
     double current_time,
     const std::unordered_set<PersonId>& active_infections) {
   if (!transmission_modifiers_initialized_) return;
+  const double day = std::floor(current_time);
   if (policyWindowBits(current_time) != last_policy_window_bits_) {
     rebuildTransmissionModifiers(current_time);
+    last_drug_day_ = day;
+    if (drugs_) drugs_->takeDirty();
     return;
+  }
+  // A drug cut changes at whole days, so only the people on a course are
+  // rebuilt, and only when the day turns or a course has just started.
+  if (drugs_ && (drugs_->takeDirty() || day != last_drug_day_)) {
+    last_drug_day_ = day;
+    auto& on_course = drugs_->onCourse();
+    for (auto it = on_course.begin(); it != on_course.end();) {
+      Person* person = world_.getPerson(*it);
+      if (!person) {
+        it = on_course.erase(it);
+        continue;
+      }
+      rebuildPersonTransmissionModifier(*person, current_time);
+      if (person->drug_courses && person->drug_courses->anyUnfinishedAt(day)) {
+        ++it;
+        continue;
+      }
+      person->drug_courses.reset();
+      it = on_course.erase(it);
+    }
   }
   bool has_symptom_effect = false;
   for (const auto& effect : transmission_effects_)

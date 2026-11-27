@@ -750,6 +750,9 @@ struct SimulationConfig {
   std::string parallel_file;
   std::string policies_file;
   std::string infection_seeds_file;
+  // Optional. Drugs, and later tests and responses, read once the disease is
+  // known.
+  std::string case_response_file;
 
   // Paths discovered while authoritative loaders read nested data files.
   // Run-directory snapshotting consumes this list after configuration and

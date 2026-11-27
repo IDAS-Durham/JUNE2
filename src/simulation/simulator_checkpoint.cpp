@@ -256,6 +256,35 @@ void writeShardVaccine(H5::H5File& f, const std::vector<uint32_t>& ord,
   writeVec(f, "/vaccine/dose_waning_factor", d_wfac, F64, comp);
 }
 
+// One record per person on a course, in sorted `ord` order. The regimen is
+// written by name and looked up again on restore.
+void writeShardDrugCourses(H5::H5File& f, const std::vector<uint32_t>& ord,
+                           const std::vector<Person>& people,
+                           const DrugManager* drugs, int comp) {
+  std::vector<int32_t> pid, count;
+  std::vector<std::string> drug, regimen;
+  std::vector<double> start;
+  for (uint32_t idx : ord) {
+    const Person& p = people[idx];
+    if (!p.drug_courses) continue;
+    pid.push_back(p.id);
+    count.push_back(static_cast<int32_t>(p.drug_courses->courses.size()));
+    for (const auto& c : p.drug_courses->courses) {
+      drug.push_back(drugs->config().drugs.at(c.regimen->drug_index).name);
+      regimen.push_back(c.regimen->name);
+      start.push_back(c.start_day);
+    }
+  }
+  f.createGroup("/drug_courses");
+  writeVec(f, "/drug_courses/person_id", pid, H5::PredType::NATIVE_INT32, comp);
+  writeVec(f, "/drug_courses/course_counts", count, H5::PredType::NATIVE_INT32,
+           comp);
+  writeStrs(f, "/drug_courses/drug_name", drug);
+  writeStrs(f, "/drug_courses/regimen_name", regimen);
+  writeVec(f, "/drug_courses/start_day", start, H5::PredType::NATIVE_DOUBLE,
+           comp);
+}
+
 // Gather + write last_processed_transition_time_ as two parallel arrays under
 // /epidemiology/. Per-rank, global-id-keyed manager state: lives in the
 // shard, not state.h5, so resume at a different rank count keeps every
@@ -516,6 +545,7 @@ void Simulator::writeCheckpointRankShard(const fs::path& tmp, int rank,
   writeShardPopulation(f, ord, world_.people, *policy_manager_, comp);
   writeShardInfection(f, ord, world_.people, comp);
   writeShardVaccine(f, ord, world_.people, comp);
+  writeShardDrugCourses(f, ord, world_.people, drug_manager_.get(), comp);
   writeShardFomite(f, world_.venues, comp);
 
   writeShardEpidemiology(f, epidemiology_.get(), comp);

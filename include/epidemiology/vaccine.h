@@ -40,6 +40,18 @@ inline double milestoneCurve(double time_since, double onset, double effective,
   return after_finished;
 }
 
+// The efficacy of the age band holding `age`, if there is one.
+inline bool peakForAge(const std::vector<AgeEfficacy>& bands, float age,
+                       double& peak) {
+  for (const auto& band : bands) {
+    if (age >= band.min_age && age <= band.max_age) {
+      peak = band.efficacy;
+      return true;
+    }
+  }
+  return false;
+}
+
 // Represents one dose of a vaccine and how its protection changes over time
 struct Dose {
   int number;
@@ -70,22 +82,12 @@ struct Dose {
     auto it = efficacies_map.find(disease_name);
     if (it == efficacies_map.end()) return 0.0;
 
-    // Find applicable age bracket
     double peak_efficacy = 0.0;
-    bool found_bracket = false;
-    for (const auto& bracket : it->second) {
-      if (age >= bracket.min_age && age <= bracket.max_age) {
-        peak_efficacy = bracket.efficacy;
-        found_bracket = true;
-        break;
-      }
-    }
-
-    if (!found_bracket) return 0.0;
+    if (!peakForAge(it->second, age, peak_efficacy)) return 0.0;
 
     return milestoneCurve(current_time - day_administered, days_to_onset,
-                           days_to_effective, days_to_waning, days_to_finished,
-                           peak_efficacy, peak_efficacy * waning_factor);
+                          days_to_effective, days_to_waning, days_to_finished,
+                          peak_efficacy, peak_efficacy * waning_factor);
   }
 };
 

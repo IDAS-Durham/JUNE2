@@ -186,6 +186,7 @@ set(JUNE_CORE_SOURCES
     src/loaders/config_loader.cpp
     src/loaders/config_loader_encounters.cpp
     src/loaders/config_loader_vaccination.cpp
+    src/loaders/case_response_loader.cpp
     src/loaders/policy_loader.cpp
     src/loaders/policy_loader_transmission.cpp)
 
@@ -368,7 +369,8 @@ if(BUILD_TESTING)
       test_seed_window
       test_cli_args
       test_trajectory_index
-      test_treated_path)
+      test_treated_path
+      test_drug_course)
   add_executable(june_tests tests/june_tests_main.cpp)
   set(JUNE_STANDARD_TEST_SOURCES)
   foreach(test_name IN LISTS JUNE_STANDARD_TESTS)

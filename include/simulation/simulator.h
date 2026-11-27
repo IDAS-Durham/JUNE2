@@ -17,6 +17,7 @@
 #include "core/world_state.h"
 #include "epidemiology/calendar_event.h"
 #include "epidemiology/disease.h"
+#include "epidemiology/drug_manager.h"
 #include "epidemiology/epidemiology.h"
 #include "epidemiology/infection_seed.h"
 #include "epidemiology/interaction_manager.h"
@@ -65,6 +66,7 @@ class Simulator {
 
   // Get policy manager for external access (per-person policy state, freezes)
   PolicyManager& getPolicyManager() { return *policy_manager_; }
+  DrugManager* getDrugManager() { return drug_manager_.get(); }
 
   // Write a checkpoint of all mutable simulation state (P3). Atomic: state
   // is written into "<root>.tmp/", then renamed; manifest.yaml is written
@@ -107,6 +109,8 @@ class Simulator {
   // Interaction and transmission management
   std::unique_ptr<InteractionManager> interaction_manager_;
   std::unique_ptr<VaccinationManager> vaccination_manager_;
+  // Null when the run has no case_response_file
+  std::unique_ptr<DrugManager> drug_manager_;
   std::unique_ptr<CoordinatedEncounterManager> coordinated_encounter_manager_;
 
   std::unique_ptr<CompartmentalModelManager> compartmental_model_manager_;
@@ -273,6 +277,8 @@ class Simulator {
   void maybeWriteCheckpoint(int day, int rank);
   // Test only: applies treated paths named by an environment variable
   void applyTestTreatedPaths(int day);
+  // Test only: starts drug courses named by an environment variable
+  void applyTestDrugCourses(int day);
 
   // Per-rank piece of writeCheckpoint: write this rank's owned world_ subset
   // (population + sparse infection / vaccine / fomite) plus the per-rank

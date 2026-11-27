@@ -188,6 +188,7 @@ size_t overlayShardPopulation(H5::H5File& f, WorldState& world,
     // Clear any default-constructed infection/vaccine; reinstated below.
     p->infection.reset();
     p->vaccine_trajectory.reset();
+    p->drug_courses.reset();
   }
   return n;
 }
@@ -286,6 +287,36 @@ size_t overlayShardVaccine(H5::H5File& f, WorldState& world,
       p->vaccine_trajectory->addDose(d);
     }
     ++n;
+  }
+  return n;
+}
+
+// Overlay one shard's /drug_courses/ records onto the people this rank owns.
+// Every rank reads every shard, so a checkpoint with courses and a run with no
+// drugs fails the same way everywhere.
+size_t overlayShardDrugCourses(H5::H5File& f, WorldState& world,
+                               DrugManager* drugs) {
+  const auto I32 = H5::PredType::NATIVE_INT32;
+  const auto F64 = H5::PredType::NATIVE_DOUBLE;
+  const auto pid = readVec<int32_t>(f, "/drug_courses/person_id", I32);
+  if (pid.empty()) return 0;
+  if (!drugs)
+    throw std::runtime_error(
+        "restoreFromCheckpoint: the checkpoint holds drug courses but this "
+        "run has no case_response_file. Resume with the drugs it ran with.");
+  const auto count = readVec<int32_t>(f, "/drug_courses/course_counts", I32);
+  const auto drug = readStrs(f, "/drug_courses/drug_name");
+  const auto regimen = readStrs(f, "/drug_courses/regimen_name");
+  const auto start = readVec<double>(f, "/drug_courses/start_day", F64);
+  size_t n = 0, at = 0;
+  for (size_t i = 0; i < pid.size(); ++i) {
+    Person* p = world.getPerson(pid[i]);
+    for (int32_t k = 0; k < count[i]; ++k, ++at) {
+      // An unknown name throws, on every rank, since every rank reads it
+      const Regimen& r = drugs->findRegimen(drug[at], regimen[at]);
+      if (p) drugs->addCourse(*p, r, start[at]);
+    }
+    if (p) ++n;
   }
   return n;
 }
@@ -540,6 +571,7 @@ void Simulator::restoreFromCheckpoint(const std::string& checkpoint_dir) {
         overlayShardPopulation(f, world_, *policy_manager_, roster_match);
     n_inf += overlayShardInfection(f, world_, disease_.get());
     n_vax += overlayShardVaccine(f, world_, config_.vaccination);
+    overlayShardDrugCourses(f, world_, drug_manager_.get());
     n_fom += overlayShardFomite(f, world_);
     overlayShardManagerState(f, world_, lpt_map, frozen_accum, follow_names,
                              follow_accum, active_host_accum);

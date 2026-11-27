@@ -24,10 +24,12 @@
 #include "epidemiology/seeding/seed_shortfall.h"
 #include "epidemiology/transmission/infector_symptom_lookup.h"
 #include "loaders/calendar_event_loader.h"
+#include "loaders/case_response_loader.h"
 #include "loaders/catchment_rule_loader.h"
 #include "loaders/disease_loader.h"
 #include "loaders/policy_loader.h"
 #include "utils/memory_utils.h"
+#include "utils/mpi_utils.h"
 #include "utils/time_utils.h"
 
 namespace june {
@@ -482,9 +484,16 @@ Simulator::Simulator(WorldState& world, Config& config,
   vaccination_manager_ =
       std::make_unique<VaccinationManager>(world_, config_, &event_logger_);
 
+  if (!config_.simulation.case_response_file.empty()) {
+    drug_manager_ = std::make_unique<DrugManager>(CaseResponseLoader::load(
+        config_.simulation.case_response_file, *disease_));
+    if (getRank() == 0) drug_manager_->printSummary(std::cout);
+  }
+
   // Initialize policy manager
   policy_manager_ = std::make_unique<PolicyManager>(world_);
   policy_manager_->setBaseSeed(config_.simulation.random_seed);
+  policy_manager_->setDrugManager(drug_manager_.get());
   if (!config_.simulation.policies_file.empty()) {
     PolicyLoader::loadPolicies(*policy_manager_,
                                config_.simulation.policies_file,
@@ -532,6 +541,10 @@ Simulator::Simulator(WorldState& world, Config& config,
     policy_manager_->precomputePolicyApplicability(world_.people);
     // Collective: every rank checks its own people and all throw together.
     policy_manager_->checkDecisionUnits();
+  }
+  // Drug cuts on onward transmission ride on the same modifier table
+  if (policy_manager_->getSymptomPolicyCount() > 0 ||
+      policy_manager_->getTemporalPolicyCount() > 0 || drug_manager_) {
     policy_manager_->initializeTransmissionModifiers(*disease_,
                                                      current_simulation_time_);
   }
@@ -734,6 +747,8 @@ void Simulator::runOneDay(int day, int rank) {
     vaccination_manager_->update(day);
   }
 
+  applyTestDrugCourses(day);
+
   // 2. Trigger calendar events (schedule hops for fairs, etc.)
   calendar_event_manager_.triggerEventsForDay(day, world_, world_.people,
                                               config_.simulation.random_seed,
@@ -805,6 +820,50 @@ void Simulator::applyTestTreatedPaths(int day) {
   }
   std::cout << "[test treated paths] day " << day << ": applied " << applied
             << " on this rank" << std::endl;
+}
+
+// Test only. JUNE_TEST_DRUG_COURSE names a YAML file with `day`, `drug`,
+// `regimen` and `people`: at the start of that day each named person starts
+// the course. Goes away once responses can start courses.
+void Simulator::applyTestDrugCourses(int day) {
+  struct Hook {
+    int day = -1;
+    std::string drug, regimen;
+    std::vector<PersonId> people;
+  };
+  static const std::optional<Hook> hook = []() -> std::optional<Hook> {
+    const char* file = std::getenv("JUNE_TEST_DRUG_COURSE");
+    if (!file) return std::nullopt;
+    const YAML::Node node = YAML::LoadFile(file);
+    Hook h;
+    h.day = node["day"].as<int>();
+    h.drug = node["drug"].as<std::string>();
+    h.regimen = node["regimen"].as<std::string>();
+    h.people = node["people"].as<std::vector<PersonId>>();
+    return h;
+  }();
+  if (!hook || day != hook->day) return;
+  if (!drug_manager_)
+    throw std::runtime_error(
+        "JUNE_TEST_DRUG_COURSE is set but the run has no case_response_file");
+  const Regimen& regimen =
+      drug_manager_->findRegimen(hook->drug, hook->regimen);
+  int64_t owned = 0, started = 0;
+  for (PersonId id : hook->people) {
+    Person* person = world_.getPerson(id);
+    if (!person) continue;
+    ++owned;
+    if (drug_manager_->startCourse(*person, regimen, day)) ++started;
+  }
+  // Every rank gets the same sum, so every rank throws the same message
+  const int64_t all_owned = mpi_runtime::globalSum(owned);
+  if (all_owned != static_cast<int64_t>(hook->people.size()))
+    throw std::runtime_error("JUNE_TEST_DRUG_COURSE names " +
+                             std::to_string(hook->people.size()) +
+                             " people but " + std::to_string(all_owned) +
+                             " exist in the world (ids repeat or are missing)");
+  std::cout << "[test drug courses] day " << day << ": started " << started
+            << " of " << owned << " on this rank" << std::endl;
 }
 
 void Simulator::maybeWriteCheckpoint(int day, int rank) {

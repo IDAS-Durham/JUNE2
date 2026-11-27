@@ -12,6 +12,7 @@
 #include "core/applicable_policy_state.h"
 #include "epidemiology/emission/emission_record.h"
 #include "epidemiology/transmission/transmission_record.h"
+#include "epidemiology/drug_course.h"
 #include "epidemiology/vaccine.h"
 
 namespace june {
@@ -350,9 +351,11 @@ struct Person {
   Immunity immunity;                     // Natural immunity tracking
   std::unique_ptr<VaccineTrajectory>
       vaccine_trajectory;  // Vaccine-induced immunity tracking
+  // Drug courses the person is on or has just finished; null for most people
+  std::unique_ptr<DrugCourses> drug_courses;
 
-  // Figure out how susceptible someone is based on both natural and vaccine
-  // immunity
+  // Figure out how susceptible someone is from natural immunity, vaccine and
+  // drug courses
   double getSusceptibility(double current_time,
                            const std::string& disease_name) const {
     double natural_suscep = 1.0 - immunity.getNaturalLevel(current_time);
@@ -361,7 +364,12 @@ struct Person {
       vaccine_efficacy =
           vaccine_trajectory->getEfficacy(current_time, disease_name, age);
     }
-    return natural_suscep * (1.0 - vaccine_efficacy);
+    double drug_efficacy = 0.0;
+    if (drug_courses) {
+      drug_efficacy =
+          drug_courses->getEfficacy(current_time, disease_name, age);
+    }
+    return natural_suscep * (1.0 - vaccine_efficacy) * (1.0 - drug_efficacy);
   }
 
   // Death tracking
@@ -384,7 +392,8 @@ struct Person {
 };
 
 // Person is held per head of population; guard its size against regressions.
-static_assert(sizeof(Person) == 160, "Person size changed");
+// 160 before the drug course pointer, 168 with it (10.08 GB at 60 million).
+static_assert(sizeof(Person) == 168, "Person size changed");
 
 // =============================================================================
 // Subset - A group of people/roles within a venue (e.g., kids or teachers in a

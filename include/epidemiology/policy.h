@@ -23,6 +23,7 @@ namespace june {
 
 // Forward declarations
 class Disease;
+class DrugManager;
 
 // =============================================================================
 // Activity Exemption - Specific conditions to exempt an activity
@@ -604,6 +605,10 @@ class PolicyManager {
     transmission_effects_.push_back(std::move(effect));
   }
 
+  // Drug courses cut onward transmission through the same modifier table, so
+  // set this before initializeTransmissionModifiers.
+  void setDrugManager(DrugManager* drugs) { drugs_ = drugs; }
+
   void initializeTransmissionModifiers(const Disease& disease,
                                        double current_time);
   void refreshTransmissionModifiers(
@@ -750,6 +755,8 @@ class PolicyManager {
   TransmissionModifierTable transmission_modifier_table_;
   bool transmission_modifiers_initialized_ = false;
   size_t transmission_mode_count_ = 0;
+  DrugManager* drugs_ = nullptr;
+  double last_drug_day_ = -1.0;
   // Policies of each kind whose window holds the current time; a change marks
   // a window edge.
   struct PolicyWindowBits {

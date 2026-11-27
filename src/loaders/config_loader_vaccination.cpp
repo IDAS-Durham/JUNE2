@@ -106,24 +106,12 @@ UptakeTable parseUptake(const YAML::Node& node, const std::string& where,
   return table;
 }
 
-}  // namespace config_detail
-
-namespace {
-
-using ::june::config_detail::parseSelectionCriteria;
-using ::june::config_detail::parseUptake;
-using ::june::config_detail::readUnitInterval;
-using ::june::config_detail::rejectUnknownKeys;
-
-// Campaign and tier ids are uint16_t in the campaign_days dataset
-constexpr size_t kMaxEventIds = std::numeric_limits<uint16_t>::max();
-
 // Parse a vaccine efficacy node: either a flat `disease -> scalar` map
 // (taken as 0-100 age-uniform efficacy) or a nested `disease -> {age-range
-// -> value}` map (each age-range encoded as "min-max"). Used for both
-// infection_efficacy and symptom_efficacy on a DoseConfig. `where` names the
-// dose and the node for error messages.
-std::unordered_map<std::string, std::vector<AgeEfficacy>> parseDoseEfficacies(
+// -> value}` map (each age-range encoded as "min-max"). Used for
+// vaccine doses and drug regimens. `where` names the dose or regimen and the
+// node for error messages.
+std::unordered_map<std::string, std::vector<AgeEfficacy>> parseEfficacies(
     const YAML::Node& node, const std::string& where) {
   std::unordered_map<std::string, std::vector<AgeEfficacy>> res;
   if (!node) return res;
@@ -164,6 +152,18 @@ std::unordered_map<std::string, std::vector<AgeEfficacy>> parseDoseEfficacies(
   return res;
 }
 
+}  // namespace config_detail
+
+namespace {
+
+using ::june::config_detail::parseSelectionCriteria;
+using ::june::config_detail::parseUptake;
+using ::june::config_detail::readUnitInterval;
+using ::june::config_detail::rejectUnknownKeys;
+
+// Campaign and tier ids are uint16_t in the campaign_days dataset
+constexpr size_t kMaxEventIds = std::numeric_limits<uint16_t>::max();
+
 // Read a timing field every dose has to state. A dose with no schedule has no
 // meaning, so a missing one throws instead of taking a value.
 double requireDoseTiming(const YAML::Node& d_node, const std::string& key,
@@ -203,10 +203,10 @@ DoseConfig parseDose(const std::string& vaccine, int number,
                                      where);
   if (d_node["waning_factor"])
     dc.waning_factor = d_node["waning_factor"].as<double>();
-  dc.infection_efficacy = parseDoseEfficacies(d_node["infection_efficacy"],
-                                              where + " infection_efficacy");
-  dc.symptom_efficacy = parseDoseEfficacies(d_node["symptom_efficacy"],
-                                            where + " symptom_efficacy");
+  dc.infection_efficacy = config_detail::parseEfficacies(
+      d_node["infection_efficacy"], where + " infection_efficacy");
+  dc.symptom_efficacy = config_detail::parseEfficacies(
+      d_node["symptom_efficacy"], where + " symptom_efficacy");
   return dc;
 }
 

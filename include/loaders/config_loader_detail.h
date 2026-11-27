@@ -4,9 +4,11 @@
 #include <initializer_list>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "core/config.h"
+#include "epidemiology/vaccine.h"
 
 // Forward-declare YAML::Node to keep yaml-cpp out of the public include
 // surface. Only TUs that actually parse YAML need the full header.
@@ -54,6 +56,11 @@ double readUnitInterval(const YAML::Node& node, const std::string& where);
 // fields that are out of order. `where` names the dose or course.
 void checkMilestoneOrder(double onset, double effective, double waning,
                          double finished, const std::string& where);
+
+// An efficacy node: a number for every age, or a map of "min-max" age bands to
+// numbers, per disease. Used by vaccine doses and drug regimens.
+std::unordered_map<std::string, std::vector<AgeEfficacy>> parseEfficacies(
+    const YAML::Node& node, const std::string& where);
 
 // The uptake of a tier or a response: a number for everyone, a list of rows, or
 // a CSV file. A relative file is taken as given, else relative to `yaml_dir`.

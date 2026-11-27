@@ -1,0 +1,111 @@
+#pragma once
+
+#include <algorithm>
+#include <ostream>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "core/types.h"
+#include "epidemiology/disease.h"
+#include "epidemiology/drug_course.h"
+
+namespace june {
+
+// One drug as the case response file names it: its regimens and, per regimen,
+// what a treated person does next.
+struct DrugSpec {
+  std::string name;
+  std::vector<Regimen> regimens;
+  std::vector<std::vector<TreatedRule>> treated_paths;  // parallel to regimens
+};
+
+struct CaseResponseConfig {
+  std::vector<DrugSpec> drugs;
+};
+
+// Holds the drugs of a run and who is on a course. A course is a pointer into
+// the config, so the manager must stay where it is once courses exist.
+class DrugManager {
+ public:
+  explicit DrugManager(CaseResponseConfig config)
+      : config_(std::move(config)) {}
+  DrugManager(const DrugManager&) = delete;
+  DrugManager& operator=(const DrugManager&) = delete;
+
+  const CaseResponseConfig& config() const { return config_; }
+
+  // The regimen `regimen` of drug `drug`; throws on a name it does not have.
+  const Regimen& findRegimen(const std::string& drug,
+                             const std::string& regimen) const {
+    for (const auto& d : config_.drugs) {
+      if (d.name != drug) continue;
+      for (const auto& r : d.regimens)
+        if (r.name == regimen) return r;
+      throw std::runtime_error("drug '" + drug + "' has no regimen '" +
+                               regimen + "'");
+    }
+    throw std::runtime_error("no drug named '" + drug + "'");
+  }
+
+  // May a course of `regimen` start on `day`? Not while a course of the same
+  // drug is active. A course of another drug may run beside it only if each
+  // regimen lists the other's drug.
+  bool canStart(const Person& person, const Regimen& regimen,
+                double day) const {
+    if (!person.drug_courses) return true;
+    const auto lists = [](const Regimen& r, int drug) {
+      return std::find(r.compatible_with.begin(), r.compatible_with.end(),
+                       drug) != r.compatible_with.end();
+    };
+    for (const auto& c : person.drug_courses->courses) {
+      if (c.finishedAt(day)) continue;
+      const Regimen& other = *c.regimen;
+      if (other.drug_index == regimen.drug_index) return false;
+      if (!lists(regimen, other.drug_index) ||
+          !lists(other, regimen.drug_index))
+        return false;
+    }
+    return true;
+  }
+
+  // Start a course on `day` if the person may take it. False when blocked.
+  bool startCourse(Person& person, const Regimen& regimen, double day) {
+    if (!canStart(person, regimen, day)) return false;
+    addCourse(person, regimen, day);
+    dirty_ = true;
+    return true;
+  }
+
+  // Put a course on a person without the compatibility check: a checkpoint
+  // restore, where it was already allowed.
+  void addCourse(Person& person, const Regimen& regimen, double day) {
+    if (!person.drug_courses)
+      person.drug_courses = std::make_unique<DrugCourses>();
+    // A course that has finished has nothing left to say
+    auto& courses = person.drug_courses->courses;
+    courses.erase(
+        std::remove_if(courses.begin(), courses.end(),
+                       [&](const DrugCourse& c) { return c.finishedAt(day); }),
+        courses.end());
+    courses.push_back({&regimen, day});
+    on_course_.insert(person.id);
+  }
+
+  // People whose transmission modifier may still need a refresh
+  std::set<PersonId>& onCourse() { return on_course_; }
+  // True once since the last call if a course started
+  bool takeDirty() { return std::exchange(dirty_, false); }
+
+  // Startup summary, one line per regimen, and a note for each pair of drugs
+  // where only one side lists the other (such a pair can never overlap).
+  void printSummary(std::ostream& out) const;
+
+ private:
+  CaseResponseConfig config_;
+  std::set<PersonId> on_course_;
+  bool dirty_ = false;
+};
+
+}  // namespace june
