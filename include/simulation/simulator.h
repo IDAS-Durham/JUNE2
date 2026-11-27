@@ -188,6 +188,9 @@ class Simulator {
   // slot is already settled. A scenario may configure several rules at once;
   // each keeps its own binding state and they are applied in config order.
   void injectFollowsIntoSlot(int time_slot_index);
+  // After the follow step: write down who was at each encounter that went
+  // ahead, from where people finally are, into the Contact window
+  void recordEncounterAttendance();
 
   // One rule's binding state. follower_host maps a follower to the host it
   // shadows; active_hosts is the set of hosts currently bound (for a stochastic
@@ -203,6 +206,10 @@ class Simulator {
     int follow_day = -1;
   };
   std::vector<FollowRuntime> follow_state_;
+  // This slot's encounters that went ahead and the followers a rule placed,
+  // for the Contact window. Empty unless some response reads the window.
+  std::vector<InjectedEncounter> slot_injected_;
+  std::vector<FollowerPlacement> follow_placed_;
 
   // Form one follow rule's bindings for this slot and find where its hosts are.
   // committed_followers accumulates across rules in config order: everyone an

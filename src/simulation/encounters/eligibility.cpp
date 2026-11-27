@@ -1,9 +1,40 @@
 #include "simulation/encounters/eligibility.h"
 
+#include <algorithm>
 #include <utility>
 
 namespace june {
 namespace encounters {
+
+std::vector<PersonId> eligibleOnEveryRank(const EncounterEligibility& ee,
+                                          const CoordinatedEncounter& enc,
+                                          const WorldState& world,
+                                          const GlobalEligibleIds& remote) {
+  // An encounter with a participant on another rank was exchanged, and the
+  // ids that came back already include this rank's own
+  const auto found = remote.find(enc.encounter_id);
+  if (found != remote.end()) return found->second;
+  std::vector<PersonId> ids;
+  for (const size_t index : ee.eligible_indices)
+    ids.push_back(world.people[index].id);
+  std::sort(ids.begin(), ids.end());
+  return ids;
+}
+
+std::vector<InjectedEncounter> goingAhead(
+    const std::vector<EncounterEligibility>& slot_encounters,
+    const std::vector<CoordinatedEncounter>& daily_encounters,
+    const WorldState& world, const GlobalEligibleIds& remote) {
+  std::vector<InjectedEncounter> out;
+  for (const auto& ee : slot_encounters) {
+    const auto& enc = daily_encounters[ee.encounter_idx];
+    std::vector<PersonId> ids = eligibleOnEveryRank(ee, enc, world, remote);
+    if (static_cast<int>(ids.size()) < ee.min_required) continue;
+    out.push_back({enc.encounter_id, enc.encounter_type_id,
+                   static_cast<uint8_t>(enc.slot), std::move(ids)});
+  }
+  return out;
+}
 
 EncounterLookups buildEncounterLookups(
     const WorldState& world,

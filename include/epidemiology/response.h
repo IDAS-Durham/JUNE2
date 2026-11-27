@@ -10,11 +10,16 @@
 
 namespace june {
 
-// One way two people count as in contact: they are registered to the same
-// venue for a named activity. Names are resolved against the world when the
-// runner starts. With `venue_types` only venues of those types count, and no
-// counted venue may hold more than `max_group_size` people.
+// One way two people count as in contact. A shared venue link: they are
+// registered to the same venue for a named activity (with `venue_types` only
+// venues of those types count, and no counted venue may hold more than
+// `max_group_size` people). A network link: they are partners in a named
+// Network. An encounters link: they attended the same Coordinated encounter of
+// one of the listed types, on a day within `lookback_days` of the lookback
+// anchor. Names are resolved against the world when the runner starts.
 struct ContactLink {
+  enum Kind : uint8_t { SharedVenue = 0, Network = 1, Encounters = 2 };
+  Kind kind = SharedVenue;
   std::string activity;
   int16_t activity_index = -1;
   int max_group_size = 0;
@@ -25,6 +30,11 @@ struct ContactLink {
            std::find(venue_type_ids.begin(), venue_type_ids.end(), type) !=
                venue_type_ids.end();
   }
+  std::string network;
+  int network_index = -1;
+  std::vector<std::string> encounter_types;
+  std::vector<uint8_t> encounter_type_ids;  // encounter_types in the world
+  int lookback_days = 0;
 };
 
 // A named list of links. A person's contacts are everyone any link reaches.

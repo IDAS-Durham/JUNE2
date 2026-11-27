@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <iostream>
 #include <limits>
 #include <optional>
@@ -11,6 +12,11 @@
 #include "epidemiology/epidemiology.h"
 #include "utils/deterministic_rng.h"
 #include "utils/mpi_utils.h"
+#ifdef USE_MPI
+#include <mpi.h>
+
+#include "parallel/mpi_utils.h"
+#endif
 
 namespace june {
 
@@ -111,6 +117,28 @@ void ResponseRunner::resolveContacts() {
   std::vector<LinkCheck> checks;
   for (auto& category : config.contact_categories)
     for (auto& link : category.links) {
+      if (link.kind == ContactLink::Network) {
+        link.network_index = world_.getNetworkTypeIndex(link.network);
+        if (link.network_index < 0)
+          throw std::runtime_error("contact category '" + category.name +
+                                   "' link 'network " + link.network +
+                                   "': the world has no such network");
+        continue;
+      }
+      if (link.kind == ContactLink::Encounters) {
+        link.encounter_type_ids.clear();
+        for (const std::string& type : link.encounter_types) {
+          const int id = world_.getEncounterTypeIndex(type);
+          if (id < 0)
+            throw std::runtime_error(
+                "contact category '" + category.name +
+                "' link 'coordinated_encounters': the world has no "
+                "encounter type '" +
+                type + "'");
+          link.encounter_type_ids.push_back(static_cast<uint8_t>(id));
+        }
+        continue;
+      }
       const std::string where = "contact category '" + category.name +
                                 "' link 'shared_venue " + link.activity + "'";
       const int index = world_.getActivityIndex(link.activity);
@@ -174,6 +202,7 @@ void ResponseRunner::resolveContacts() {
   size_t at = 0;
   for (const auto& category : config.contact_categories)
     for (const auto& link : category.links) {
+      if (link.kind != ContactLink::SharedVenue) continue;
       LinkCheck& check = checks[at++];
       check.registered = mpi_runtime::globalSum(check.registered);
       check.split = mpi_runtime::globalSum(check.split);
@@ -209,14 +238,102 @@ void ResponseRunner::resolveContacts() {
             "held whole by one rank. " +
             std::to_string(check.split) + " registrations checked failed.");
     }
+
+  // What the responses read decides what has to be recorded and for how long
+  window_active_ = false;
+  remote_contacts_ = false;
+  for (const auto& response : config.responses) {
+    if (response.contact_category < 0) continue;
+    for (const ContactLink& link :
+         config.contact_categories.at(response.contact_category).links) {
+      window_active_ |= link.kind == ContactLink::Encounters;
+      remote_contacts_ |= link.kind != ContactLink::SharedVenue;
+    }
+  }
+  retention_floor_ = window_active_ ? computeRetentionFloor() : 0;
+  if (config.contact_history_days != 0 && !window_active_)
+    throw std::runtime_error(
+        "contact_history_days is set, but no response reads encounter "
+        "attendance, so nothing is kept");
+  if (config.contact_history_days != 0 &&
+      config.contact_history_days < retention_floor_)
+    throw std::runtime_error(
+        "contact_history_days is " +
+        std::to_string(config.contact_history_days) + ", less than the " +
+        std::to_string(retention_floor_) +
+        " days the responses need (the longest lookback plus the longest wait "
+        "before a trace). It may only raise that.");
+  window_.setRetention(std::max(retention_floor_, config.contact_history_days));
+}
+
+int ResponseRunner::computeRetentionFloor() const {
+  const auto& config = drugs_.config();
+  // Days from the trigger of a response that requests a test to its positive
+  // result reaching the response that follows it, going back through requesters
+  std::vector<int> seen;
+  const std::function<int(int)> chain = [&](int r) -> int {
+    const ResponseSpec& response = config.responses.at(static_cast<size_t>(r));
+    if (!response.on_test_positive) return 0;
+    seen.push_back(r);
+    int longest = 0;
+    for (size_t q = 0; q < config.responses.size(); ++q) {
+      const ResponseSpec& asker = config.responses[q];
+      if (asker.test_index < 0) continue;
+      if (!response.requested_by_any &&
+          std::find(response.requested_by.begin(), response.requested_by.end(),
+                    static_cast<int>(q)) == response.requested_by.end())
+        continue;
+      if (std::find(seen.begin(), seen.end(), static_cast<int>(q)) !=
+          seen.end())
+        continue;  // a cascade that asks itself again adds no new link
+      longest = std::max(
+          longest, chain(static_cast<int>(q)) + asker.minDaysToAction() +
+                       config.tests.at(asker.test_index).resultDelayDays());
+    }
+    seen.pop_back();
+    return longest;
+  };
+  int floor = 0;
+  for (size_t r = 0; r < config.responses.size(); ++r) {
+    const ResponseSpec& response = config.responses[r];
+    if (response.contact_category < 0) continue;
+    int lookback = 0;
+    bool reads_window = false;
+    for (const ContactLink& link :
+         config.contact_categories.at(response.contact_category).links)
+      if (link.kind == ContactLink::Encounters) {
+        reads_window = true;
+        lookback = std::max(lookback, link.lookback_days);
+      }
+    if (reads_window)
+      floor = std::max(floor, lookback + chain(static_cast<int>(r)));
+  }
+  return floor;
 }
 
 std::vector<PersonId> ResponseRunner::contactsOf(const Person& index,
-                                                 int category) const {
+                                                 int category,
+                                                 int32_t anchor_day,
+                                                 bool* past_retention) const {
   std::vector<PersonId> out;
   const ContactCategory& cat =
       drugs_.config().contact_categories.at(static_cast<size_t>(category));
-  for (const ContactLink& link : cat.links)
+  for (const ContactLink& link : cat.links) {
+    if (link.kind == ContactLink::Network) {
+      for (const PersonId id :
+           world_.getNetworkPartners(index, link.network_index))
+        if (id != index.id) out.push_back(id);
+      continue;
+    }
+    if (link.kind == ContactLink::Encounters) {
+      const int32_t from = anchor_day - link.lookback_days;
+      if (past_retention && window_.reachesPastRetention(from, day_))
+        *past_retention = true;
+      const auto met =
+          window_.contactsOf(index.id, from, day_, link.encounter_type_ids);
+      out.insert(out.end(), met.begin(), met.end());
+      continue;
+    }
     for (const auto& [venue_id, subset] :
          world_.getActivityVenues(index, link.activity_index)) {
       const Venue* venue = world_.getVenue(venue_id);
@@ -244,6 +361,7 @@ std::vector<PersonId> ResponseRunner::contactsOf(const Person& index,
             }
         }
     }
+  }
   std::sort(out.begin(), out.end());
   out.erase(std::unique(out.begin(), out.end()), out.end());
   return out;
@@ -284,6 +402,12 @@ void ResponseRunner::printStartup(std::ostream& out) const {
         << r.minDaysToAction() + (r.on_test_positive ? 1 : 0) << "\n";
   }
   if (config.responses.empty()) return;
+  if (window_active_)
+    out << "[contact window] encounter attendance kept for "
+        << window_.retention() << " days (the responses need at least "
+        << retention_floor_
+        << "). A lookback that reaches further is counted in the run "
+           "summary\n";
   std::string none;
   for (const auto& trajectory : disease_.getTrajectories()) {
     bool marked = false;
@@ -338,21 +462,114 @@ void ResponseRunner::trigger(size_t r, PersonId person, int32_t trigger_day,
   p.response = static_cast<int32_t>(r);
   p.due = trigger_day + extra_days +
           (response.gates.empty() ? 1 : response.gates[0].delayDays()) - 1;
+  // A lookback counts back from the onset if the response says so, and from the
+  // day it fired if not
+  int32_t anchor = trigger_day;
   if (response.lookback_onset)
-    p.anchor_day = anchorDay(response, *subject, trigger_day, sample_day);
+    anchor = p.anchor_day =
+        anchorDay(response, *subject, trigger_day, sample_day);
   ++counters_.responses[r].triggered;
   if (response.contact_category < 0) {
     pending_.push_back(p);
     return;
   }
-  // One request for each contact of the person who triggered
+  // One request for each contact of the person who triggered. A contact held
+  // by another rank waits in the outbox for the exchange.
   p.index_case = person;
-  for (const PersonId contact :
-       contactsOf(*subject, response.contact_category)) {
+  bool past_retention = false;
+  for (const PersonId contact : contactsOf(*subject, response.contact_category,
+                                           anchor, &past_retention)) {
     p.person = contact;
-    pending_.push_back(p);
+    (world_.getPerson(contact) ? pending_ : outbox_).push_back(p);
     ++counters_.responses[r].contacts_offered;
   }
+  if (past_retention) ++counters_.responses[r].lookbacks_past_retention;
+}
+
+void ResponseRunner::exchangeRemoteRequests() {
+  if (!remote_contacts_) return;
+  std::vector<Pending> mine = std::move(outbox_);
+  outbox_.clear();
+  int64_t landed = 0;
+  const auto place = [&](const Pending& p) {
+    if (!world_.getPerson(p.person)) return;
+    pending_.push_back(p);
+    ++landed;
+  };
+#ifdef USE_MPI
+  if (mpi_runtime::state().size > 1) {
+    constexpr size_t kInts = 13;
+    const int ranks = mpi_runtime::state().size;
+    if (!rank_of_)
+      throw std::runtime_error(
+          "contact requests need to know which rank holds a person, and no "
+          "rank lookup was set");
+    // One block per destination rank. A person no rank holds is not sent, so
+    // it shows in the landing check below.
+    std::vector<std::vector<int32_t>> blocks(static_cast<size_t>(ranks));
+    for (const Pending& p : mine) {
+      const int to = rank_of_(p.person);
+      if (to < 0 || to >= ranks) continue;
+      blocks[static_cast<size_t>(to)].insert(
+          blocks[static_cast<size_t>(to)].end(),
+          {p.kind, p.gate, p.person, p.index_case, p.trigger_day, p.due,
+           p.response, p.drug, p.regimen, p.course_start, p.test, p.flags,
+           p.anchor_day});
+    }
+    std::vector<int> send_counts(static_cast<size_t>(ranks)),
+        recv_counts(static_cast<size_t>(ranks));
+    std::vector<int> send_disp(static_cast<size_t>(ranks)),
+        recv_disp(static_cast<size_t>(ranks));
+    std::vector<int32_t> sbuf;
+    for (int r = 0; r < ranks; ++r) {
+      send_counts[r] = static_cast<int>(blocks[r].size());
+      send_disp[r] = static_cast<int>(sbuf.size());
+      sbuf.insert(sbuf.end(), blocks[r].begin(), blocks[r].end());
+    }
+    MPI_Alltoall(send_counts.data(), 1, MPI_INT, recv_counts.data(), 1, MPI_INT,
+                 MPI_COMM_WORLD);
+    int total = 0;
+    for (int r = 0; r < ranks; ++r) {
+      recv_disp[r] = total;
+      total += recv_counts[r];
+    }
+    std::vector<int32_t> all(static_cast<size_t>(total));
+    MPI_Alltoallv(sbuf.data(), send_counts.data(), send_disp.data(), MPI_INT,
+                  all.data(), recv_counts.data(), recv_disp.data(), MPI_INT,
+                  MPI_COMM_WORLD);
+    // Sources arrive in rank order, and requests are sorted by data when served
+    for (size_t i = 0; i + kInts <= all.size(); i += kInts) {
+      Pending p;
+      p.kind = static_cast<Pending::Kind>(all[i]);
+      p.gate = static_cast<uint8_t>(all[i + 1]);
+      p.person = all[i + 2];
+      p.index_case = all[i + 3];
+      p.trigger_day = all[i + 4];
+      p.due = all[i + 5];
+      p.response = all[i + 6];
+      p.drug = all[i + 7];
+      p.regimen = all[i + 8];
+      p.course_start = all[i + 9];
+      p.test = all[i + 10];
+      p.flags = static_cast<uint8_t>(all[i + 11]);
+      p.anchor_day = all[i + 12];
+      place(p);
+    }
+  } else
+#endif
+  {
+    for (const Pending& p : mine) place(p);
+  }
+  // Each request must be held by exactly one rank. Every rank adds up the same
+  // numbers and throws the same text.
+  const int64_t sent =
+      mpi_runtime::globalSum(static_cast<int64_t>(mine.size()));
+  const int64_t held = mpi_runtime::globalSum(landed);
+  if (sent != held)
+    throw std::runtime_error(
+        "a contact request was made for a person no rank holds: " +
+        std::to_string(sent) + " requests were sent and " +
+        std::to_string(held) + " found their person");
 }
 
 int32_t ResponseRunner::anchorDay(const ResponseSpec& response,
@@ -618,6 +835,8 @@ void ResponseRunner::serveGate(const Pending& p, int day) {
 void ResponseRunner::runDailyPass(int day) {
   // The pass is the end of the day
   world_.clock = day + 1.0;
+  // Requests made during the day for people on other ranks, due today
+  exchangeRemoteRequests();
   const auto& responses = drugs_.config().responses;
   std::vector<Pending> due;
   const auto split =
@@ -667,6 +886,10 @@ void ResponseRunner::runDailyPass(int day) {
       applyPath(*person, p.drug, p.regimen, p.course_start, 0);
   }
 
+  // Requests made in this pass for people on other ranks, so none is left
+  // unsent when the checkpoint is written
+  exchangeRemoteRequests();
+
   // A cooldown that has run out can never skip anyone again
   for (size_t r = 0; r < responses.size(); ++r) {
     auto& last = last_request_[r];
@@ -699,6 +922,22 @@ std::vector<ResponseRunner::Cooldown> ResponseRunner::sortedCooldowns() const {
     return std::tie(a.person, a.response) < std::tie(b.person, b.response);
   });
   return out;
+}
+
+void ResponseRunner::restoreWindowRecord(int32_t day, uint8_t slot,
+                                         const std::string& type,
+                                         std::vector<PersonId> attendees) {
+  const int id = world_.getEncounterTypeIndex(type);
+  if (id < 0)
+    throw std::runtime_error(
+        "restoreFromCheckpoint: the Contact window holds encounter type '" +
+        type + "', which the world does not have");
+  EncounterRecord r;
+  r.day = day;
+  r.slot = slot;
+  r.type = static_cast<uint8_t>(id);
+  r.attendees = std::move(attendees);
+  window_.restore(std::move(r));
 }
 
 int ResponseRunner::findResponse(const std::string& name) const {
@@ -751,12 +990,23 @@ void ResponseRunner::printRunSummary(std::ostream& out) const {
     const int64_t blocked = total(c.blocked_by_course);
     const int64_t started = total(c.courses_started);
     const int64_t on_infected = total(c.started_on_infected);
+    const int64_t past_retention = total(c.lookbacks_past_retention);
     if (!print) continue;
     out << "[response] " << responses[r].name << ": triggered " << triggered;
     for (size_t g = 0; g < failed.size(); ++g)
       out << ", failed gate " << g + 1 << ": " << failed[g];
-    if (responses[r].contact_category >= 0)
+    if (responses[r].contact_category >= 0) {
       out << ", contacts offered " << offered << ", not selected " << refused;
+      for (const ContactLink& link :
+           drugs_.config()
+               .contact_categories.at(responses[r].contact_category)
+               .links)
+        if (link.kind == ContactLink::Encounters) {
+          out << ", lookbacks past the " << window_.retention() << " days kept "
+              << past_retention;
+          break;
+        }
+    }
     out << ", dropped (dead) " << dropped << ", cooldown skips " << skips
         << ", requested " << requested << ", blocked by course " << blocked
         << ", courses started " << started << " (" << on_infected

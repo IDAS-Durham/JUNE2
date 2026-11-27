@@ -335,9 +335,27 @@ void writeShardResponses(H5::H5File& f, const ResponseRunner* runner,
       cool_day.push_back(c.day);
     }
   }
+  // The Contact window: one row per record, the attendees flat after them
+  std::vector<int32_t> window_day, window_count, window_attendee;
+  std::vector<uint8_t> window_slot;
+  std::vector<std::string> window_type;
+  if (runner)
+    for (const auto& r : runner->window().sortedRecords()) {
+      window_day.push_back(r.day);
+      window_slot.push_back(r.slot);
+      window_type.push_back(runner->encounterTypeName(r.type));
+      window_count.push_back(static_cast<int32_t>(r.attendees.size()));
+      window_attendee.insert(window_attendee.end(), r.attendees.begin(),
+                             r.attendees.end());
+    }
   const auto I32 = H5::PredType::NATIVE_INT32;
   const auto U8 = H5::PredType::NATIVE_UINT8;
   f.createGroup("/case_response");
+  writeVec(f, "/case_response/window_day", window_day, I32, comp);
+  writeVec(f, "/case_response/window_slot", window_slot, U8, comp);
+  writeVec(f, "/case_response/window_count", window_count, I32, comp);
+  writeVec(f, "/case_response/window_attendee", window_attendee, I32, comp);
+  writeStrs(f, "/case_response/window_type", window_type);
   writeVec(f, "/case_response/pending_kind", kind, U8, comp);
   writeVec(f, "/case_response/pending_gate", gate, U8, comp);
   writeVec(f, "/case_response/pending_person", person, I32, comp);

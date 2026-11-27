@@ -344,12 +344,25 @@ void overlayShardResponses(H5::H5File& f, WorldState& world,
   const auto person = readVec<int32_t>(f, "/case_response/pending_person", I32);
   const auto cool_person =
       readVec<int32_t>(f, "/case_response/cooldown_person", I32);
-  if (person.empty() && cool_person.empty()) return;
+  const auto window_day = readVec<int32_t>(f, "/case_response/window_day", I32);
+  if (person.empty() && cool_person.empty() && window_day.empty()) return;
   if (!runner)
     throw std::runtime_error(
         "restoreFromCheckpoint: the checkpoint holds response state but this "
         "run has no responses in its case_response_file. Resume with the "
         "responses it ran with.");
+  const auto window_slot =
+      readVec<uint8_t>(f, "/case_response/window_slot", U8);
+  const auto window_count =
+      readVec<int32_t>(f, "/case_response/window_count", I32);
+  const auto window_attendee =
+      readVec<int32_t>(f, "/case_response/window_attendee", I32);
+  const auto window_type = readStrs(f, "/case_response/window_type");
+  for (size_t i = 0, at = 0; i < window_day.size(); at += window_count[i++])
+    runner->restoreWindowRecord(
+        window_day[i], window_slot[i], window_type[i],
+        {window_attendee.begin() + at,
+         window_attendee.begin() + at + window_count[i]});
   const auto kind = readVec<uint8_t>(f, "/case_response/pending_kind", U8);
   const auto gate = readVec<uint8_t>(f, "/case_response/pending_gate", U8);
   const auto index_case =
@@ -656,6 +669,8 @@ void Simulator::restoreFromCheckpoint(const std::string& checkpoint_dir) {
     overlayShardCalendarEvents(f, world_, ce_snap);
   }
   calendar_event_manager_.restore(std::move(ce_snap));
+  if (response_runner_)
+    response_runner_->finishWindowRestore(completed_day + 1);
 
   const std::vector<PersonId> released_freezes =
       remapFrozenStates(frozen_accum, roster_match, world_,

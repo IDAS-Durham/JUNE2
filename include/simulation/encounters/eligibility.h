@@ -8,6 +8,7 @@
 #include "core/config.h"
 #include "core/types.h"
 #include "core/world_state.h"
+#include "epidemiology/contact_window.h"
 #include "epidemiology/policy.h"
 
 // Pass 1 of coordinated-encounter injection: which local participants of each
@@ -40,6 +41,25 @@ struct EncounterEligibility {
   int local_eligible;
   int min_required;
 };
+
+// Everyone eligible for an encounter on every rank, sorted, for each encounter
+// that has a participant on another rank. Encounter id -> ids.
+using GlobalEligibleIds = std::unordered_map<int, std::vector<PersonId>>;
+
+// The people eligible for the encounter on all ranks, and so the count the
+// threshold is judged on.
+std::vector<PersonId> eligibleOnEveryRank(const EncounterEligibility& ee,
+                                          const CoordinatedEncounter& enc,
+                                          const WorldState& world,
+                                          const GlobalEligibleIds& remote);
+
+// The encounters of the slot that meet their threshold and so go ahead, with
+// everyone eligible for each. An encounter below its threshold is cancelled
+// and appears nowhere.
+std::vector<InjectedEncounter> goingAhead(
+    const std::vector<EncounterEligibility>& slot_encounters,
+    const std::vector<CoordinatedEncounter>& daily_encounters,
+    const WorldState& world, const GlobalEligibleIds& remote);
 
 EncounterLookups buildEncounterLookups(
     const WorldState& world,

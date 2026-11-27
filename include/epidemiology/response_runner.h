@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <iosfwd>
 #include <string>
 #include <unordered_map>
@@ -8,6 +9,7 @@
 #include <vector>
 
 #include "core/world_state.h"
+#include "epidemiology/contact_window.h"
 #include "epidemiology/disease.h"
 #include "epidemiology/drug_manager.h"
 
@@ -67,8 +69,9 @@ class ResponseRunner {
       std::vector<int64_t> failed_gate;  // one per gate
       int64_t dropped_dead = 0;
       int64_t cooldown_skips = 0;
-      int64_t contacts_offered = 0;  // requests made for contacts
-      int64_t not_selected = 0;      // contacts the selection filter refused
+      int64_t contacts_offered = 0;          // requests made for contacts
+      int64_t lookbacks_past_retention = 0;  // reached days already forgotten
+      int64_t not_selected = 0;  // contacts the selection filter refused
       int64_t requested = 0;
       int64_t blocked_by_course = 0;
       int64_t courses_started = 0;
@@ -107,10 +110,26 @@ class ResponseRunner {
   // link is held whole by one rank. Every rank throws the same message.
   void resolveContacts();
 
-  // The people `index` is in contact with through the links of `category`:
-  // every other person registered to one of the index's venues for a linked
-  // activity, once each, in ascending id order. All of them are on this rank.
-  std::vector<PersonId> contactsOf(const Person& index, int category) const;
+  // The people `index` is in contact with through the links of `category`,
+  // once each, in ascending id order: those registered to one of the index's
+  // venues for a linked activity (all on this rank), their partners in a linked
+  // Network, and those who attended a linked kind of encounter with them since
+  // `from_day` (`lookback_days` of a link before `anchor_day`). A contact may
+  // be on another rank. `past_retention` is set when an encounters link wanted
+  // days the window has already forgotten.
+  std::vector<PersonId> contactsOf(const Person& index, int category,
+                                   int32_t anchor_day = 0,
+                                   bool* past_retention = nullptr) const;
+
+  // True when some response reads encounter attendance, so the simulator must
+  // record it
+  bool windowActive() const { return window_active_; }
+  ContactWindow& window() { return window_; }
+  const ContactWindow& window() const { return window_; }
+  // Days of attendance the responses need at the least, and the days kept
+  int retentionFloor() const { return retention_floor_; }
+  // Contact requests made on this rank for people held by another, not yet sent
+  size_t outboxSize() const { return outbox_.size(); }
 
   // Startup lines: each response and the days it takes, from trigger to action
   void printStartup(std::ostream& out) const;
@@ -139,6 +158,18 @@ class ResponseRunner {
   // End of the day `day`, after the last slot
   void runDailyPass(int day);
 
+  // Says which rank holds a person, for requests made for people on other
+  // ranks. Needed when the run has more than one rank.
+  void setRankOf(std::function<int(PersonId)> rank_of) {
+    rank_of_ = std::move(rank_of);
+  }
+
+  // Collective when contacts may be on other ranks, and every rank calls it:
+  // sends each request made for a person on another rank to the rank that holds
+  // them, rank to rank. Every request must land on exactly one rank, or every
+  // rank throws.
+  void exchangeRemoteRequests();
+
   // Collective, every rank calls it, rank 0 prints
   void printRunSummary(std::ostream& out) const;
 
@@ -147,6 +178,8 @@ class ResponseRunner {
   // A number that depends on the pending requests and the cooldowns only, not
   // on how they are stored or on the rank count once XORed over the ranks.
   uint64_t stateHash() const;
+  // The same for the Contact window, as it stands on the current day
+  uint64_t windowHash() const { return window_.stateHash(day_); }
 
   // --- Checkpoint ---
   // Pending requests in sorted order
@@ -162,6 +195,15 @@ class ResponseRunner {
   void restoreCooldown(const Cooldown& c) {
     last_request_[static_cast<size_t>(c.response)][c.person] = c.day;
   }
+  // The Contact window's records, named by encounter type, and their restore
+  const std::string& encounterTypeName(uint8_t id) const {
+    return world_.encounter_type_names.at(id);
+  }
+  // Throws on an unknown encounter type name
+  void restoreWindowRecord(int32_t day, uint8_t slot, const std::string& type,
+                           std::vector<PersonId> attendees);
+  // After every shard has been read: keep the records that have someone here
+  void finishWindowRestore(int32_t now) { window_.finishRestore(world_, now); }
   // Index of the named response, throws on an unknown name
   int findResponse(const std::string& name) const;
   const std::string& responseName(int index) const {
@@ -187,6 +229,10 @@ class ResponseRunner {
   void applyPath(Person& person, int drug, int regimen, int32_t course_start,
                  uint8_t moment);
 
+  // The least days of attendance the responses can look back, from the longest
+  // lookback and the longest wait before a trace
+  int computeRetentionFloor() const;
+
   DrugManager& drugs_;
   Epidemiology& epidemiology_;
   WorldState& world_;
@@ -194,6 +240,14 @@ class ResponseRunner {
   uint64_t seed_;
   int day_ = 0;
   std::vector<Pending> pending_;
+  // Requests for contacts held by other ranks, until the next exchange
+  std::vector<Pending> outbox_;
+  ContactWindow window_;
+  std::function<int(PersonId)> rank_of_;
+  bool window_active_ = false;
+  // Some category has a link whose contacts can be on another rank
+  bool remote_contacts_ = false;
+  int retention_floor_ = 0;
   // Per response: the day this response last requested for a person
   std::vector<std::unordered_map<PersonId, int32_t>> last_request_;
   Counters counters_;

@@ -207,12 +207,15 @@ void printDiseaseAudit(const Disease& disease,
 // final hash is partition-independent, and rank 0 prints. Useful for
 // confirming deterministic divergence between -np 1 and -np N runs.
 void dumpDayHashIfEnabled(int day, int rank, const WorldState& world,
-                          DomainManager* domain_mgr, uint64_t h_requests) {
+                          DomainManager* domain_mgr,
+                          const ResponseRunner* runner) {
   static const bool debug_hash_enabled = []() {
     const char* e = std::getenv("JUNE_DEBUG_DAY_HASH");
     return e && std::string(e) != "0";
   }();
   if (!debug_hash_enabled) return;
+  const uint64_t h_requests = runner ? runner->stateHash() : 0;
+  const uint64_t h_window = runner ? runner->windowHash() : 0;
 
   auto mix64 = [](uint64_t x) {
     x ^= x >> 30;
@@ -236,6 +239,8 @@ void dumpDayHashIfEnabled(int day, int rank, const WorldState& world,
   uint64_t h_resp = h_requests;
   uint64_t h_last = 0;
   uint64_t h_onset = 0;
+  // Who attended encounters with whom, over the days still kept
+  uint64_t h_window_all = h_window;
   int n_alive = 0;
   int n_infected = 0;
   int n_immune = 0;
@@ -292,15 +297,15 @@ void dumpDayHashIfEnabled(int day, int rank, const WorldState& world,
     }
   }
 
-  uint64_t local_h[7] = {h_dead, h_inf,  h_imm,  h_trans,
-                         h_resp, h_last, h_onset};
-  uint64_t global_h[7] = {h_dead, h_inf,  h_imm,  h_trans,
-                          h_resp, h_last, h_onset};
+  uint64_t local_h[8] = {h_dead, h_inf,  h_imm,   h_trans,
+                         h_resp, h_last, h_onset, h_window_all};
+  uint64_t global_h[8] = {h_dead, h_inf,  h_imm,   h_trans,
+                          h_resp, h_last, h_onset, h_window_all};
   int local_n[4] = {n_alive, n_dead, n_infected, n_immune};
   int global_n[4] = {n_alive, n_dead, n_infected, n_immune};
 #ifdef USE_MPI
   if (domain_mgr) {
-    MPI_Allreduce(local_h, global_h, 7, MPI_UINT64_T, MPI_BXOR, MPI_COMM_WORLD);
+    MPI_Allreduce(local_h, global_h, 8, MPI_UINT64_T, MPI_BXOR, MPI_COMM_WORLD);
     MPI_Allreduce(local_n, global_n, 4, MPI_INT, MPI_SUM, MPI_COMM_WORLD);
   }
 #else
@@ -317,7 +322,8 @@ void dumpDayHashIfEnabled(int day, int rank, const WorldState& world,
               << " H_trans=" << std::setw(16) << global_h[3]
               << " H_resp=" << std::setw(16) << global_h[4]
               << " H_last=" << std::setw(16) << global_h[5]
-              << " H_onset=" << std::setw(16) << global_h[6] << std::endl;
+              << " H_onset=" << std::setw(16) << global_h[6]
+              << " H_window=" << std::setw(16) << global_h[7] << std::endl;
     std::cout.flags(f);
   }
 }
@@ -588,6 +594,11 @@ Simulator::Simulator(WorldState& world, Config& config,
     response_runner_->resolveContacts();
     if (getRank() == 0) response_runner_->printStartup(std::cout);
     epidemiology_->setResponseRunner(response_runner_.get());
+#ifdef USE_MPI
+    if (domain_mgr_)
+      response_runner_->setRankOf(
+          [this](PersonId id) { return domain_mgr_->getPersonRank(id); });
+#endif
   }
 
   // Set policy manager in coordinated encounter manager
@@ -814,8 +825,7 @@ void Simulator::runOneDay(int day, int rank) {
   policy_manager_->advanceTriggers(day);
   if (response_runner_) response_runner_->runDailyPass(day);
 
-  dumpDayHashIfEnabled(day, rank, world_, domain_mgr_,
-                       response_runner_ ? response_runner_->stateHash() : 0);
+  dumpDayHashIfEnabled(day, rank, world_, domain_mgr_, response_runner_.get());
 
   // Output statistics periodically
   if ((day + 1) % config_.simulation.stats_interval_days == 0) {

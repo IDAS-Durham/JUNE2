@@ -343,6 +343,7 @@ void Simulator::simulateTimeSlot(const TimeSlot& slot, int time_slot_index,
 
   // Place followers at their host's resolved location for this slot.
   injectFollowsIntoSlot(time_slot_index);
+  recordEncounterAttendance();
 
   // A person on a partial-presence venue must have at least one rider leg, and
   // every rider must be placed on a partial-presence venue. A mismatch would

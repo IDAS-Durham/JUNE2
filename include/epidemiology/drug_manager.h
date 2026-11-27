@@ -27,6 +27,9 @@ struct CaseResponseConfig {
   std::vector<TestSpec> tests;
   std::vector<ContactCategory> contact_categories;
   std::vector<ResponseSpec> responses;
+  // Days of encounters the Contact window keeps, 0 when the file leaves it out.
+  // It may only raise the least the responses need.
+  int contact_history_days = 0;
 };
 
 // Holds the drugs of a run and who is on a course. A course is a pointer into

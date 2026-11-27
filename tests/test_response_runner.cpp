@@ -136,6 +136,7 @@ struct Setup {
   std::unique_ptr<ResponseRunner> runner;
   std::vector<ContactCategory> categories;
   std::vector<TestSpec> tests;
+  int history_days = 0;
 
   explicit Setup(int people = 20)
       : disease(DiseaseLoader::loadFromYAML(
@@ -171,6 +172,7 @@ struct Setup {
     config.responses = std::move(responses);
     config.contact_categories = categories;
     config.tests = tests;
+    config.contact_history_days = history_days;
     drugs = std::make_unique<DrugManager>(std::move(config));
     epi = std::make_unique<Epidemiology>(world, &disease, &logger);
     runner =
@@ -1305,11 +1307,43 @@ TEST_CASE("Response file - every bad contact category or subject is refused") {
   CHECK(has(
       loadError(contactFile(kCategories, "    subjects: {selection: []}\n")),
       "contacts"));
+  // A network link takes no venue key, an encounters link no max_group_size
   CHECK(has(
       loadError(contactFile("contact_categories:\n  household:\n    links:\n"
-                            "      - {network: friends}\n",
+                            "      - {network: friends, max_group_size: 5}\n",
                             contacts)),
-      "network"));
+      "max_group_size"));
+  CHECK(has(
+      loadError(contactFile("contact_categories:\n  household:\n    links:\n"
+                            "      - {shared_venue: residence, max_group_size: "
+                            "5, lookback_days: 2}\n",
+                            contacts)),
+      "lookback_days"));
+  CHECK(has(
+      loadError(contactFile("contact_categories:\n  household:\n    links:\n"
+                            "      - {network: friends, shared_venue: work}\n",
+                            contacts)),
+      "exactly one"));
+  CHECK(has(
+      loadError(contactFile("contact_categories:\n  household:\n    links:\n"
+                            "      - {coordinated_encounters: [pub]}\n",
+                            contacts)),
+      "lookback_days"));
+  CHECK(has(
+      loadError(contactFile("contact_categories:\n  household:\n    links:\n"
+                            "      - {coordinated_encounters: [], "
+                            "lookback_days: 3}\n",
+                            contacts)),
+      "at least one encounter name"));
+  CHECK(has(
+      loadError(contactFile("contact_categories:\n  household:\n    links:\n"
+                            "      - {coordinated_encounters: [pub], "
+                            "lookback_days: 0}\n",
+                            contacts)),
+      "at least 1"));
+  CHECK(has(loadError(std::string("contact_history_days: 0\n") +
+                      contactFile(kCategories, contacts)),
+            "contact_history_days"));
   CHECK(has(
       loadError(contactFile("contact_categories:\n  household:\n    links:\n"
                             "      - {shared_venue: residence, max_group_size: "
@@ -2059,4 +2093,376 @@ TEST_CASE("Seeds - already_infected_days is read, and refused where unread") {
   } catch (const std::exception& e) {
     CHECK(has(e.what(), "already_infected_days"));
   }
+}
+
+// =============================================================================
+// The Contact window and links through networks and encounters
+// =============================================================================
+
+namespace {
+
+ContactCategory encounterCategory(const std::string& name,
+                                  std::vector<std::string> types,
+                                  int lookback_days) {
+  ContactCategory c;
+  c.name = name;
+  ContactLink link;
+  link.kind = ContactLink::Encounters;
+  link.encounter_types = std::move(types);
+  link.lookback_days = lookback_days;
+  c.links.push_back(std::move(link));
+  return c;
+}
+
+ContactCategory networkCategory(const std::string& name,
+                                const std::string& network) {
+  ContactCategory c;
+  c.name = name;
+  ContactLink link;
+  link.kind = ContactLink::Network;
+  link.network = network;
+  c.links.push_back(std::move(link));
+  return c;
+}
+
+EncounterRecord attended(int32_t day, uint8_t slot, uint8_t type,
+                         std::vector<PersonId> who) {
+  EncounterRecord r;
+  r.day = day;
+  r.slot = slot;
+  r.type = type;
+  r.attendees = std::move(who);
+  return r;
+}
+
+// Every person gets the partners listed for them, in a network called "friends"
+void addFriends(
+    Setup& s,
+    const std::vector<std::pair<PersonId, std::vector<PersonId>>>& partners) {
+  WorldState& w = s.world;
+  w.network_names = {"friends"};
+  for (Person& p : w.people) {
+    p.network_meta_start = static_cast<uint32_t>(w.network_meta.size());
+    p.network_meta_count = 0;
+    for (const auto& [id, list] : partners)
+      if (id == p.id) {
+        w.network_meta.push_back(
+            {0, static_cast<uint32_t>(w.network_partners.size()),
+             static_cast<uint32_t>(list.size())});
+        w.network_partners.insert(w.network_partners.end(), list.begin(),
+                                  list.end());
+        p.network_meta_count = 1;
+      }
+  }
+  w.buildIndices();
+}
+
+}  // namespace
+
+TEST_CASE("Response file - network and encounter links and the history floor") {
+  ScopedTestFiles files("june_response_loader");
+  const auto file = files.write(
+      "case_response.yaml",
+      contactFile("contact_history_days: 20\ncontact_categories:\n  close:\n"
+                  "    links:\n"
+                  "      - {network: friends}\n"
+                  "      - {coordinated_encounters: [pub, gym], "
+                  "lookback_days: 5}\n",
+                  "    subjects: {contacts: close}\n"));
+  Disease disease = DiseaseLoader::loadFromYAML(kDiseaseFile);
+  const CaseResponseConfig config =
+      CaseResponseLoader::load(file.string(), disease);
+  CHECK(config.contact_history_days == 20);
+  REQUIRE(config.contact_categories.size() == 1);
+  REQUIRE(config.contact_categories[0].links.size() == 2);
+  const ContactLink& net = config.contact_categories[0].links[0];
+  CHECK(net.kind == ContactLink::Network);
+  CHECK(net.network == "friends");
+  const ContactLink& enc = config.contact_categories[0].links[1];
+  CHECK(enc.kind == ContactLink::Encounters);
+  CHECK(enc.encounter_types == std::vector<std::string>{"pub", "gym"});
+  CHECK(enc.lookback_days == 5);
+}
+
+TEST_CASE(
+    "Window - an encounters link offers who attended with the index case") {
+  Setup s(12);
+  s.world.encounter_type_names = {"pub", "gym"};
+  s.categories = {encounterCategory("close", {"pub"}, 3)};
+  s.build({regimen("course", 0, 0, 0, 5)}, {},
+          {contactResponse("offer", s.id("mild"), {gate(1.0)}, 1)});
+  s.runner->resolveContacts();
+  REQUIRE(s.runner->windowActive());
+  auto& window = s.runner->window();
+  window.add(attended(5, 0, 0, {4, 5, 6}), s.world);  // today
+  window.add(attended(4, 1, 0, {5, 7}), s.world);     // yesterday
+  window.add(attended(2, 0, 0, {5, 8}), s.world);     // reaches day 2
+  window.add(attended(1, 0, 0, {5, 9}), s.world);     // before the lookback
+  window.add(attended(5, 1, 1, {5, 10}), s.world);    // another type
+  window.add(attended(5, 2, 0, {1, 2}), s.world);     // without the index case
+  triggerAll(s, {5}, 5);
+  s.runner->runDailyPass(5);
+  CHECK(s.stats().contacts_offered == 4);
+  for (PersonId id : {4, 6, 7, 8}) CHECK(s.world.people[id].drug_courses);
+  for (PersonId id : {1, 2, 9, 10, 11})
+    CHECK_FALSE(s.world.people[id].drug_courses);
+  CHECK_FALSE(s.world.people[5].drug_courses);
+}
+
+TEST_CASE(
+    "Window - a lookback counts back from the response day when nothing else "
+    "is said") {
+  Setup s(12);
+  s.world.encounter_type_names = {"pub"};
+  s.categories = {encounterCategory("close", {"pub"}, 2)};
+  s.build({regimen("course", 0, 0, 0, 5)}, {},
+          {contactResponse("offer", s.id("mild"), {}, 1)});
+  s.runner->resolveContacts();
+  s.runner->window().add(attended(3, 0, 0, {5, 6}), s.world);  // day 3 reaches
+  s.runner->window().add(attended(2, 0, 0, {5, 7}),
+                         s.world);  // one day too old
+  triggerAll(s, {5}, 5);
+  CHECK(s.stats().contacts_offered == 1);
+}
+
+TEST_CASE(
+    "Window - the least days kept are the longest lookback plus the longest "
+    "wait") {
+  const auto make = [](Setup& s, int lookback, int gate_days, int result_days) {
+    s.world.encounter_type_names = {"pub"};
+    s.categories = {encounterCategory("close", {"pub"}, lookback)};
+    s.tests = {testSpec("assay", 0.0, 1.0, 0.0, result_days)};
+    ResponseSpec ask = testRequest("sample", s.id("mild"), 1);
+    ask.gates = {gate(1.0, gate_days)};
+    ResponseSpec trace = onPositive("trace", {0}, 2, true);
+    s.build({regimen("course", 0, 0, 0, 5)}, {}, {ask, trace});
+  };
+  Setup a(4);
+  make(a, 7, 2, 3);
+  a.runner->resolveContacts();
+  CHECK(a.runner->retentionFloor() == 7 + 2 + 3);
+  CHECK(a.runner->window().retention() == 12);
+  // A longer wait or result delay raises it, a different lookback too
+  Setup b(4);
+  make(b, 4, 5, 1);
+  b.runner->resolveContacts();
+  CHECK(b.runner->retentionFloor() == 4 + 5 + 1);
+  // A response that starts on entering a stage has no wait before it
+  Setup c(4);
+  c.world.encounter_type_names = {"pub"};
+  c.categories = {encounterCategory("close", {"pub"}, 6)};
+  c.build({regimen("course", 0, 0, 0, 5)}, {},
+          {contactResponse("offer", c.id("mild"), {gate(1.0, 4)}, 1)});
+  c.runner->resolveContacts();
+  CHECK(c.runner->retentionFloor() == 6);
+}
+
+TEST_CASE("Window - contact_history_days may only raise the floor") {
+  const auto build = [](Setup& s, int history) {
+    s.world.encounter_type_names = {"pub"};
+    s.categories = {encounterCategory("close", {"pub"}, 6)};
+    s.history_days = history;
+    s.build({regimen("course", 0, 0, 0, 5)}, {},
+            {contactResponse("offer", s.id("mild"), {}, 1)});
+  };
+  Setup more(4);
+  build(more, 15);
+  more.runner->resolveContacts();
+  CHECK(more.runner->retentionFloor() == 6);
+  CHECK(more.runner->window().retention() == 15);
+  Setup less(4);
+  build(less, 5);
+  try {
+    less.runner->resolveContacts();
+    FAIL("a history shorter than the floor must stop startup");
+  } catch (const std::runtime_error& e) {
+    CHECK(has(e.what(), "contact_history_days"));
+    CHECK(has(e.what(), "6"));
+  }
+  // Nothing reads the window, so a history is a mistake
+  Setup none(4);
+  none.history_days = 9;
+  none.build({regimen("course", 0, 0, 0, 5)}, {},
+             {response("treat", {none.id("mild")}, {}, 1)});
+  try {
+    none.runner->resolveContacts();
+    FAIL("a history with no encounter link must stop startup");
+  } catch (const std::runtime_error& e) {
+    CHECK(has(e.what(), "no response reads encounter attendance"));
+  }
+}
+
+TEST_CASE(
+    "Window - a lookback past the retention is counted and does not stop the "
+    "run") {
+  Setup s(12);
+  s.world.encounter_type_names = {"pub"};
+  s.categories = {encounterCategory("close", {"pub"}, 4)};
+  s.tests = {testSpec("assay", 0.0, 1.0, 1.0)};  // still positive on day 20
+  ResponseSpec trace = onPositive("trace", {0}, 2, true);
+  trace.lookback_onset = true;
+  trace.if_no_onset = IfNoOnset::SampleDay;
+  s.build({regimen("course", 0, 0, 0, 5)}, {},
+          {testRequest("sample", s.id("mild"), 1), trace});
+  s.runner->resolveContacts();
+  CHECK(s.runner->window().retention() == 4 + 1 + 1);
+  // Infected on day 1: the onset is day 3. The window keeps days 14 on at
+  // day 20, so a lookback from day 3 reaches days already forgotten.
+  s.world.people[0].infection = s.infect(s.world.people[0], "plain", 1.0);
+  s.runner->window().add(attended(20, 0, 0, {0, 1}), s.world);
+  triggerAll(s, {0}, 20);
+  s.runner->runDailyPass(20);  // sample
+  s.runner->runDailyPass(21);  // result, contacts looked up
+  CHECK(s.stats(1).lookbacks_past_retention == 1);
+  CHECK(s.stats(1).triggered == 1);
+}
+
+TEST_CASE(
+    "Network - a link reaches the partners, once each, the index left out") {
+  Setup s(10);
+  addFriends(s, {{3, {7, 2, 7, 3}}, {5, {1}}});
+  s.categories = {networkCategory("friends", "friends")};
+  s.build({regimen("course", 0, 0, 0, 5)}, {},
+          {contactResponse("offer", s.id("mild"), {gate(1.0)}, 1)});
+  s.runner->resolveContacts();
+  CHECK(s.runner->contactsOf(s.world.people[3], 0) ==
+        std::vector<PersonId>{2, 7});
+  CHECK(s.runner->contactsOf(s.world.people[4], 0).empty());
+  triggerAll(s, {3}, 5);
+  s.runner->runDailyPass(5);
+  CHECK(s.stats().contacts_offered == 2);
+  CHECK(s.world.people[2].drug_courses);
+  CHECK(s.world.people[7].drug_courses);
+}
+
+TEST_CASE("Network - a link names a network the world has") {
+  Setup s(4);
+  addFriends(s, {});
+  s.categories = {networkCategory("kin", "relatives")};
+  s.build({regimen("course", 0, 0, 0, 5)}, {},
+          {contactResponse("offer", s.id("mild"), {}, 1)});
+  try {
+    s.runner->resolveContacts();
+    FAIL("an unknown network must stop startup");
+  } catch (const std::runtime_error& e) {
+    CHECK(has(e.what(), "relatives"));
+  }
+}
+
+TEST_CASE("Window - an unknown encounter type stops startup naming it") {
+  Setup s(4);
+  s.world.encounter_type_names = {"pub"};
+  s.categories = {encounterCategory("close", {"pub", "karaoke"}, 3)};
+  s.build({regimen("course", 0, 0, 0, 5)}, {},
+          {contactResponse("offer", s.id("mild"), {}, 1)});
+  try {
+    s.runner->resolveContacts();
+    FAIL("an unknown encounter type must stop startup");
+  } catch (const std::runtime_error& e) {
+    CHECK(has(e.what(), "karaoke"));
+  }
+}
+
+TEST_CASE(
+    "Contacts - a request for someone no rank holds is an error, not dropped") {
+  // Friends 40 and 41 are on no rank of this one rank world
+  Setup s(10);
+  addFriends(s, {{3, {2, 40}}});
+  s.categories = {networkCategory("friends", "friends")};
+  s.build({regimen("course", 0, 0, 0, 5)}, {},
+          {contactResponse("offer", s.id("mild"), {gate(1.0)}, 1)});
+  s.runner->resolveContacts();
+  triggerAll(s, {3}, 5);
+  CHECK(s.runner->outboxSize() == 1);
+  try {
+    s.runner->runDailyPass(5);
+    FAIL("a contact on no rank must stop the run");
+  } catch (const std::runtime_error& e) {
+    CHECK(has(e.what(), "no rank holds"));
+  }
+}
+
+TEST_CASE("Window - the window hash sees the window") {
+  Setup s(6);
+  s.world.encounter_type_names = {"pub"};
+  s.categories = {encounterCategory("close", {"pub"}, 3)};
+  s.build({regimen("course", 0, 0, 0, 5)}, {},
+          {contactResponse("offer", s.id("mild"), {}, 1)});
+  s.runner->resolveContacts();
+  const uint64_t before = s.runner->windowHash();
+  s.runner->window().add(attended(0, 0, 0, {1, 2}), s.world);
+  CHECK(s.runner->windowHash() != before);
+}
+
+TEST_CASE("Checkpoint - the Contact window survives a restore") {
+  using namespace june::simulator_fixture;
+  ScopedTestFiles files{"june_window_checkpoint"};
+  const auto file = files.write(
+      "case_response.yaml",
+      "drugs:\n"
+      "  av:\n"
+      "    regimens:\n"
+      "      treatment: {days_to_effective: 1, days_to_waning: 5, "
+      "days_to_finished: 5}\n"
+      "contact_categories:\n"
+      "  close:\n"
+      "    links: [{coordinated_encounters: [pub], lookback_days: 3}]\n"
+      "responses:\n"
+      "  trace:\n"
+      "    when: {enters: [mild]}\n"
+      "    subjects: {contacts: close}\n"
+      "    action: {give_drug: {drug: av, regimen: treatment}}\n"
+      "    priority: 1\n"
+      "    cooldown_days: 7\n");
+  const auto makeConfig = [&](WorldState& world) {
+    world.encounter_type_names = {"pub"};
+    Config config = makeSmallWorldConfig(world, "2020-01-10");
+    config.simulation.case_response_file = file.string();
+    return config;
+  };
+  std::vector<EncounterRecord> records;
+  uint64_t hash = 0;
+  {
+    WorldState world;
+    buildSmallWorld(world);
+    Config config = makeConfig(world);
+    Simulator simulator(world, config, nullptr,
+                        "tests/configs/simulator_infection_seeds.yaml",
+                        (files.directory() / "written.h5").string());
+    ResponseRunner* runner = simulator.getResponseRunner();
+    REQUIRE(runner);
+    REQUIRE(runner->windowActive());
+    runner->window().add(attended(3, 0, 0, {1, 2, 5}), world);
+    runner->window().add(attended(4, 2, 0, {5, 7}), world);
+    runner->window().add(attended(4, 1, 0, {8, 9}), world);
+    runner->beginDay(4);
+    records = runner->window().sortedRecords();
+    REQUIRE(records.size() == 3);
+    hash = runner->windowHash();
+    CHECK(hash != 0);
+    simulator.writeCheckpoint(4, "2020-01-05");
+  }
+  WorldState world;
+  buildSmallWorld(world);
+  Config config = makeConfig(world);
+  Simulator simulator(world, config, nullptr,
+                      "tests/configs/simulator_infection_seeds.yaml",
+                      (files.directory() / "restored.h5").string());
+  simulator.restoreFromCheckpoint(
+      (files.directory() / "checkpoints" / "checkpoint_20200105_day004")
+          .string());
+  ResponseRunner* runner = simulator.getResponseRunner();
+  REQUIRE(runner);
+  runner->beginDay(4);
+  const auto restored = runner->window().sortedRecords();
+  REQUIRE(restored.size() == records.size());
+  for (size_t i = 0; i < records.size(); ++i) {
+    CHECK(restored[i].day == records[i].day);
+    CHECK(restored[i].slot == records[i].slot);
+    CHECK(restored[i].type == records[i].type);
+    CHECK(restored[i].attendees == records[i].attendees);
+  }
+  CHECK(runner->windowHash() == hash);
+  CHECK(runner->window().contactsOf(5, 0, 4, {0}) ==
+        std::vector<PersonId>{1, 2, 7});
 }

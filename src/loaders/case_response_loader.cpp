@@ -164,12 +164,67 @@ void parseContactCategories(const YAML::Node& node,
       throw std::runtime_error(where +
                                " needs 'links', a list of at least one");
     for (const auto& link : links) {
-      rejectUnknownKeys(link, {"shared_venue", "max_group_size", "venue_types"},
+      rejectUnknownKeys(link,
+                        {"shared_venue", "max_group_size", "venue_types",
+                         "network", "coordinated_encounters", "lookback_days"},
                         where + " link: ");
-      if (!link["shared_venue"] || !link["shared_venue"].IsScalar())
+      const int kinds = (link["shared_venue"] ? 1 : 0) +
+                        (link["network"] ? 1 : 0) +
+                        (link["coordinated_encounters"] ? 1 : 0);
+      if (kinds != 1)
+        throw std::runtime_error(
+            where +
+            " link needs exactly one of 'shared_venue' (an activity name), "
+            "'network' (a network name) or 'coordinated_encounters' (a list "
+            "of encounter names)");
+      const auto refuse = [&](const char* key, const char* kind) {
+        if (link[key])
+          throw std::runtime_error(where + " link: '" + key +
+                                   "' belongs to a " + kind + " link only");
+      };
+      ContactLink parsed;
+      if (link["network"]) {
+        if (!link["network"].IsScalar())
+          throw std::runtime_error(where +
+                                   " link 'network' must be a network name");
+        refuse("max_group_size", "shared_venue");
+        refuse("venue_types", "shared_venue");
+        refuse("lookback_days", "coordinated_encounters");
+        parsed.kind = ContactLink::Network;
+        parsed.network = link["network"].Scalar();
+        category.links.push_back(std::move(parsed));
+        continue;
+      }
+      if (link["coordinated_encounters"]) {
+        const YAML::Node& types = link["coordinated_encounters"];
+        if (!types.IsSequence() || types.size() == 0)
+          throw std::runtime_error(
+              where +
+              " link 'coordinated_encounters' must be a list of at least one "
+              "encounter name");
+        refuse("max_group_size", "shared_venue");
+        refuse("venue_types", "shared_venue");
+        parsed.kind = ContactLink::Encounters;
+        for (const auto& type : types)
+          parsed.encounter_types.push_back(type.as<std::string>());
+        if (!link["lookback_days"])
+          throw std::runtime_error(
+              where + " link 'coordinated_encounters' needs 'lookback_days'");
+        try {
+          parsed.lookback_days = link["lookback_days"].as<int>();
+        } catch (const YAML::Exception&) {
+          parsed.lookback_days = 0;
+        }
+        if (parsed.lookback_days < 1)
+          throw std::runtime_error(
+              where + " link lookback_days must be a whole number, at least 1");
+        category.links.push_back(std::move(parsed));
+        continue;
+      }
+      refuse("lookback_days", "coordinated_encounters");
+      if (!link["shared_venue"].IsScalar())
         throw std::runtime_error(
             where + " link needs 'shared_venue', an activity name");
-      ContactLink parsed;
       parsed.activity = link["shared_venue"].Scalar();
       // A shared venue is only a contact list if it is small enough to offer
       // to everyone in it, so the author states how large one may be
@@ -471,8 +526,10 @@ CaseResponseConfig load(const std::string& path, const Disease& disease) {
     const YAML::Node root = YAML::LoadFile(path);
     CaseResponseConfig config;
     if (!root) return config;
-    rejectUnknownKeys(
-        root, {"drugs", "tests", "contact_categories", "responses"}, "");
+    rejectUnknownKeys(root,
+                      {"drugs", "tests", "contact_categories",
+                       "contact_history_days", "responses"},
+                      "");
 
     // Drug names first, so compatible_with can point at any of them
     std::vector<std::string> names;
@@ -543,6 +600,16 @@ CaseResponseConfig load(const std::string& path, const Disease& disease) {
     }
     parseTests(root["tests"], config);
     parseContactCategories(root["contact_categories"], config);
+    if (root["contact_history_days"]) {
+      try {
+        config.contact_history_days = root["contact_history_days"].as<int>();
+      } catch (const YAML::Exception&) {
+        config.contact_history_days = 0;
+      }
+      if (config.contact_history_days < 1)
+        throw std::runtime_error(
+            "contact_history_days must be a whole number of days, at least 1");
+    }
     parseResponses(root["responses"], config, disease,
                    std::filesystem::path(path).parent_path());
     return config;
