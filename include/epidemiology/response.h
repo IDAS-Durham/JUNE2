@@ -25,6 +25,7 @@ struct ContactLink {
   int max_group_size = 0;
   std::vector<std::string> venue_types;  // empty: every type
   std::vector<uint8_t> venue_type_ids;   // venue_types in the world
+  int table = -1;  // the runner's member table for this link, once resolved
   bool countsVenueType(uint8_t type) const {
     return venue_type_ids.empty() ||
            std::find(venue_type_ids.begin(), venue_type_ids.end(), type) !=
@@ -117,6 +118,9 @@ struct ResponseSpec {
   int priority = 0;
   // A person this response requested fewer than this many days ago is skipped
   int cooldown_days = 0;
+  // Days a request for a drug with a stock waits for it, 0 drops it at once.
+  // -1 when the drug has no stock.
+  int max_wait_days = -1;
 
   // Days from the trigger to the course starting
   int minDaysToAction() const {

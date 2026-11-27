@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <optional>
 #include <ostream>
 #include <set>
 #include <stdexcept>
@@ -14,12 +15,23 @@
 
 namespace june {
 
+// An optional stockpile of one drug, shared by every response that gives it.
+// Unspent courses carry over. `priority` lists every response that gives the
+// drug (indices), served strictly in that order.
+struct DrugStock {
+  int64_t initial = 0;
+  int64_t resupply_courses = 0;  // 0 when the pile is never refilled
+  int resupply_every_days = 0;
+  std::vector<int> priority;
+};
+
 // One drug as the case response file names it: its regimens and, per regimen,
 // what a treated person does next.
 struct DrugSpec {
   std::string name;
   std::vector<Regimen> regimens;
   std::vector<std::vector<TreatedRule>> treated_paths;  // parallel to regimens
+  std::optional<DrugStock> stock;  // none means the supply is unlimited
 };
 
 struct CaseResponseConfig {

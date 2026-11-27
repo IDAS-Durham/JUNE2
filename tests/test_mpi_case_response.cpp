@@ -7,7 +7,9 @@
 #ifdef USE_MPI
 #include <mpi.h>
 
+#include <algorithm>
 #include <memory>
+#include <set>
 #include <vector>
 
 #include "core/world_state.h"
@@ -114,7 +116,219 @@ struct Rank {
   }
 };
 
+// Twelve people, person i on rank i % size, registered to workplaces for the
+// activity "work". Workplace 100 holds 0 2 4 6 7, 101 holds 1 3 5 8, 102 holds
+// 9 and 10, and person 11 has none. Workplace v is owned by rank v % size, so
+// most members are on other ranks than their workplace.
+struct Work {
+  Disease disease =
+      DiseaseLoader::loadFromYAML("tests/configs/simulator_disease.yaml");
+  WorldState world;
+  EventLogger logger;
+  std::unique_ptr<Epidemiology> epi;
+  std::unique_ptr<DrugManager> drugs;
+  std::unique_ptr<ResponseRunner> runner;
+
+  explicit Work(int max_group_size) {
+    world.activity_names = {"work"};
+    world.venue_type_names = {"office"};
+    const std::vector<std::vector<PersonId>> venues = {
+        {0, 2, 4, 6, 7}, {1, 3, 5, 8}, {9, 10}};
+    std::vector<VenueId> venue_of(12, -1);
+    for (size_t v = 0; v < venues.size(); ++v) {
+      world.setGlobalVenueType(100 + static_cast<VenueId>(v), 0);
+      for (const PersonId id : venues[v]) venue_of[id] = 100 + (VenueId)v;
+    }
+    for (PersonId id = 0; id < 12; ++id) {
+      if (id % sizeOf() != rankOf()) continue;
+      auto& p = world.people.emplace_back();
+      p.id = id;
+      p.age = 30.0f;
+      p.geo_unit_id = -1;
+      p.activity_meta_start = static_cast<uint32_t>(world.activity_meta.size());
+      if (venue_of[id] < 0) continue;
+      Person::ActivityMeta meta;
+      meta.activity_index = 0;
+      meta.venue_start = static_cast<uint32_t>(world.activity_venues.size());
+      meta.venue_count = 1;
+      world.activity_meta.push_back(meta);
+      world.activity_venues.push_back({venue_of[id], 0});
+      p.activity_meta_count = 1;
+    }
+    world.buildIndices();
+
+    CaseResponseConfig config;
+    DrugSpec drug;
+    drug.name = "av";
+    Regimen r;
+    r.name = "course";
+    r.days_to_effective = 1;
+    r.days_to_waning = 5;
+    r.days_to_finished = 5;
+    drug.regimens.push_back(r);
+    drug.treated_paths.resize(1);
+    config.drugs.push_back(std::move(drug));
+    ContactCategory category;
+    category.name = "colleagues";
+    ContactLink link;
+    link.activity = "work";
+    link.max_group_size = max_group_size;
+    category.links.push_back(link);
+    config.contact_categories.push_back(category);
+    ResponseSpec response;
+    response.name = "offer";
+    response.enters = {disease.getSymptomId("mild")};
+    response.contact_category = 0;
+    response.drug_index = 0;
+    response.regimen_index = 0;
+    response.priority = 1;
+    config.responses.push_back(response);
+    drugs = std::make_unique<DrugManager>(std::move(config));
+    epi = std::make_unique<Epidemiology>(world, &disease, &logger);
+    runner = std::make_unique<ResponseRunner>(*drugs, *epi, world, disease, 7);
+    epi->setResponseRunner(runner.get());
+    runner->setRankOf([](PersonId id) { return id % sizeOf(); });
+    runner->setVenueRankOf([](VenueId v) { return v % sizeOf(); });
+    runner->resolveContacts();
+  }
+
+  void enterMild(PersonId id) {
+    const std::vector<std::pair<double, uint16_t>> t = {
+        {0.0, disease.getSymptomId("exposed")},
+        {1.0, disease.getSymptomId("mild")}};
+    if (world.getPerson(id)) runner->onEnter(id, t, 1);
+  }
+
+  // Everyone who holds a course, wherever they live, in ascending order
+  std::vector<PersonId> everyoneOffered() const {
+    std::vector<int32_t> mine;
+    for (const Person& p : world.people)
+      if (p.drug_courses) mine.push_back(p.id);
+    std::vector<int32_t> all(12, 0);
+    for (const int32_t id : mine) all[id] = 1;
+    MPI_Allreduce(MPI_IN_PLACE, all.data(), 12, MPI_INT32_T, MPI_MAX,
+                  MPI_COMM_WORLD);
+    std::vector<PersonId> out;
+    for (PersonId id = 0; id < 12; ++id)
+      if (all[id]) out.push_back(id);
+    return out;
+  }
+};
+
+// Thirty people, person i on rank i % size, and a drug with a stock. One
+// response gives it to anyone who enters mild, and waits `wait` days.
+struct Pile {
+  Disease disease =
+      DiseaseLoader::loadFromYAML("tests/configs/simulator_disease.yaml");
+  WorldState world;
+  EventLogger logger;
+  std::unique_ptr<Epidemiology> epi;
+  std::unique_ptr<DrugManager> drugs;
+  std::unique_ptr<ResponseRunner> runner;
+  static constexpr int kPeople = 30;
+
+  Pile(int64_t initial, int64_t resupply, int every, int wait) {
+    for (PersonId id = 0; id < kPeople; ++id) {
+      if (id % sizeOf() != rankOf()) continue;
+      auto& p = world.people.emplace_back();
+      p.id = id;
+      p.age = 30.0f;
+      p.geo_unit_id = -1;
+    }
+    world.buildIndices();
+    CaseResponseConfig config;
+    DrugSpec drug;
+    drug.name = "av";
+    Regimen r;
+    r.name = "course";
+    r.days_to_effective = 1;
+    r.days_to_waning = 5;
+    r.days_to_finished = 5;
+    drug.regimens.push_back(r);
+    drug.treated_paths.resize(1);
+    drug.stock = DrugStock{initial, resupply, every, {0}};
+    config.drugs.push_back(std::move(drug));
+    ResponseSpec response;
+    response.name = "give";
+    response.enters = {disease.getSymptomId("mild")};
+    response.drug_index = 0;
+    response.regimen_index = 0;
+    response.priority = 1;
+    response.max_wait_days = wait;
+    config.responses.push_back(response);
+    drugs = std::make_unique<DrugManager>(std::move(config));
+    epi = std::make_unique<Epidemiology>(world, &disease, &logger);
+    runner = std::make_unique<ResponseRunner>(*drugs, *epi, world, disease, 7);
+    epi->setResponseRunner(runner.get());
+  }
+
+  void enterMild(PersonId id) {
+    const std::vector<std::pair<double, uint16_t>> t = {
+        {0.0, disease.getSymptomId("exposed")},
+        {1.0, disease.getSymptomId("mild")}};
+    if (world.getPerson(id)) runner->onEnter(id, t, 1);
+  }
+
+  std::set<PersonId> served() const {
+    std::vector<int32_t> all(kPeople, 0);
+    for (const Person& p : world.people)
+      if (p.drug_courses) all[p.id] = 1;
+    MPI_Allreduce(MPI_IN_PLACE, all.data(), kPeople, MPI_INT32_T, MPI_MAX,
+                  MPI_COMM_WORLD);
+    std::set<PersonId> out;
+    for (PersonId id = 0; id < kPeople; ++id)
+      if (all[id]) out.insert(id);
+    return out;
+  }
+};
+
+// The n people of `ids` with the lowest keys in the cell (tier 0, day)
+std::set<PersonId> lowest(const std::vector<PersonId>& ids, size_t n, int day) {
+  std::vector<std::pair<uint64_t, PersonId>> keyed;
+  for (const PersonId id : ids)
+    keyed.push_back({ResponseRunner::stockKey(7, id, 0, 0, day), id});
+  std::sort(keyed.begin(), keyed.end());
+  std::set<PersonId> out;
+  for (size_t i = 0; i < n; ++i) out.insert(keyed[i].second);
+  return out;
+}
+
 }  // namespace
+
+TEST_CASE("A pile that runs out serves the same people at any rank count") {
+  Pile pile(11, 0, 0, 0);
+  pile.runner->beginDay(5);
+  std::vector<PersonId> everyone;
+  for (PersonId id = 0; id < Pile::kPeople; ++id) {
+    everyone.push_back(id);
+    pile.enterMild(id);
+  }
+  pile.runner->runDailyPass(5);
+  CHECK(pile.served() == lowest(everyone, 11, 5));
+  CHECK(pile.runner->stockLevel(0) == 0);
+  int64_t expired = pile.runner->counters().responses[0].expired_no_stock;
+  MPI_Allreduce(MPI_IN_PLACE, &expired, 1, MPI_INT64_T, MPI_SUM,
+                MPI_COMM_WORLD);
+  CHECK(expired == 19);
+}
+
+TEST_CASE("Waiting requests are served oldest first at any rank count") {
+  Pile pile(0, 4, 3, 10);
+  std::vector<PersonId> first, second;
+  for (PersonId id = 0; id < 10; ++id) first.push_back(id);
+  for (PersonId id = 10; id < 20; ++id) second.push_back(id);
+  for (int d = 1; d <= 6; ++d) {
+    pile.runner->beginDay(d);
+    if (d == 1)
+      for (const PersonId id : first) pile.enterMild(id);
+    if (d == 2)
+      for (const PersonId id : second) pile.enterMild(id);
+    pile.runner->runDailyPass(d);
+    if (d == 2) CHECK(pile.served().empty());
+    if (d == 3) CHECK(pile.served() == lowest(first, 4, 1));
+  }
+  CHECK(pile.served() == lowest(first, 8, 1));
+}
 
 TEST_CASE("Contact requests reach the rank that holds the contact, once") {
   Rank rank({1, 2, 3, 4, 5});
@@ -148,6 +362,44 @@ TEST_CASE("A contact no rank holds stops every rank with the same message") {
   }
   CHECK(message.find("no rank holds") != std::string::npos);
   // The same text everywhere: compare its hash across ranks
+  int64_t h = static_cast<int64_t>(std::hash<std::string>{}(message) >> 2);
+  int64_t lo = h, hi = h;
+  MPI_Allreduce(MPI_IN_PLACE, &lo, 1, MPI_INT64_T, MPI_MIN, MPI_COMM_WORLD);
+  MPI_Allreduce(MPI_IN_PLACE, &hi, 1, MPI_INT64_T, MPI_MAX, MPI_COMM_WORLD);
+  CHECK(lo == hi);
+}
+
+TEST_CASE("A workplace is offered to the same people at any rank count") {
+  Work w(10);
+  w.runner->beginDay(5);
+  w.enterMild(0);
+  w.runner->runDailyPass(5);
+  CHECK(w.everyoneOffered() == std::vector<PersonId>{2, 4, 6, 7});
+  int64_t offered = w.runner->counters().responses[0].contacts_offered;
+  MPI_Allreduce(MPI_IN_PLACE, &offered, 1, MPI_INT64_T, MPI_SUM,
+                MPI_COMM_WORLD);
+  CHECK(offered == 4);
+}
+
+TEST_CASE("Two index cases in different workplaces, one in none") {
+  Work w(10);
+  w.runner->beginDay(5);
+  w.enterMild(3);
+  w.enterMild(10);
+  w.enterMild(11);  // registered nowhere: nobody to offer
+  w.runner->runDailyPass(5);
+  CHECK(w.everyoneOffered() == std::vector<PersonId>{1, 5, 8, 9});
+}
+
+TEST_CASE("A workplace over max_group_size stops every rank with one message") {
+  std::string message;
+  try {
+    Work w(4);  // workplace 100 holds five
+  } catch (const std::runtime_error& e) {
+    message = e.what();
+  }
+  CHECK(message.find("venue 100 holds 5 people") != std::string::npos);
+  CHECK(message.find("max_group_size 4") != std::string::npos);
   int64_t h = static_cast<int64_t>(std::hash<std::string>{}(message) >> 2);
   int64_t lo = h, hi = h;
   MPI_Allreduce(MPI_IN_PLACE, &lo, 1, MPI_INT64_T, MPI_MIN, MPI_COMM_WORLD);

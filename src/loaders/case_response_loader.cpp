@@ -459,7 +459,8 @@ void parseResponses(const YAML::Node& node, CaseResponseConfig& config,
                                  "', which the file does not define");
     } else {
       const YAML::Node& give = action["give_drug"];
-      rejectUnknownKeys(give, {"drug", "regimen"}, where + " give_drug: ");
+      rejectUnknownKeys(give, {"drug", "regimen", "max_wait_days"},
+                        where + " give_drug: ");
       for (const char* required : {"drug", "regimen"})
         if (!give[required])
           throw std::runtime_error(where + " give_drug needs '" + required +
@@ -482,6 +483,18 @@ void parseResponses(const YAML::Node& node, CaseResponseConfig& config,
                                  "', which the drug does not have");
     }
 
+    if (r.drug_index >= 0) {
+      const YAML::Node& wait = action["give_drug"]["max_wait_days"];
+      const DrugSpec& drug = config.drugs[static_cast<size_t>(r.drug_index)];
+      if (drug.stock && !wait)
+        throw std::runtime_error(where + " gives drug '" + drug.name +
+                                 "', which has a stock, so give_drug needs "
+                                 "'max_wait_days' (0 drops a request at once)");
+      if (!drug.stock && wait)
+        throw std::runtime_error(where + " sets max_wait_days, but drug '" +
+                                 drug.name + "' has no stock to wait for");
+      if (wait) r.max_wait_days = readDays(wait, where + " max_wait_days", 0);
+    }
     r.priority = readDays(n["priority"], where + " priority", 0);
     r.cooldown_days = readDays(n["cooldown_days"], where + " cooldown_days", 0);
     const auto taken = priorities.emplace(r.priority, r.name);
@@ -515,6 +528,44 @@ void parseResponses(const YAML::Node& node, CaseResponseConfig& config,
     }
   }
 }
+// Turn each stock's list of response names into indices. Every response that
+// gives the drug must be listed, once, and no other response may be.
+void resolveStockPriority(
+    CaseResponseConfig& config,
+    const std::map<std::string, std::vector<std::string>>& names) {
+  for (size_t d = 0; d < config.drugs.size(); ++d) {
+    DrugSpec& drug = config.drugs[d];
+    if (!drug.stock) continue;
+    const std::string where = "drug '" + drug.name + "' stock priority";
+    const auto listed = names.find(drug.name);
+    if (listed == names.end()) throw std::runtime_error(where + " is missing");
+    for (const std::string& name : listed->second) {
+      int found = -1;
+      for (size_t r = 0; r < config.responses.size(); ++r)
+        if (config.responses[r].name == name) found = static_cast<int>(r);
+      if (found < 0)
+        throw std::runtime_error(where + " names '" + name +
+                                 "', which is not a response of the file");
+      if (config.responses[static_cast<size_t>(found)].drug_index !=
+          static_cast<int>(d))
+        throw std::runtime_error(where + " names '" + name +
+                                 "', which does not give this drug");
+      if (std::find(drug.stock->priority.begin(), drug.stock->priority.end(),
+                    found) != drug.stock->priority.end())
+        throw std::runtime_error(where + " names '" + name + "' twice");
+      drug.stock->priority.push_back(found);
+    }
+    for (size_t r = 0; r < config.responses.size(); ++r)
+      if (config.responses[r].drug_index == static_cast<int>(d) &&
+          std::find(drug.stock->priority.begin(), drug.stock->priority.end(),
+                    static_cast<int>(r)) == drug.stock->priority.end())
+        throw std::runtime_error(
+            where + " leaves out response '" + config.responses[r].name +
+            "', which gives the drug. Every response that gives a drug with a "
+            "stock must be listed");
+  }
+}
+
 }  // namespace
 
 CaseResponseConfig load(const std::string& path, const Disease& disease) {
@@ -531,6 +582,8 @@ CaseResponseConfig load(const std::string& path, const Disease& disease) {
                        "contact_history_days", "responses"},
                       "");
 
+    // The responses each stock lists, resolved once the responses are known
+    std::map<std::string, std::vector<std::string>> stock_priority;
     // Drug names first, so compatible_with can point at any of them
     std::vector<std::string> names;
     if (root["drugs"])
@@ -540,9 +593,38 @@ CaseResponseConfig load(const std::string& path, const Disease& disease) {
     for (const auto& drug_kv : root["drugs"]) {
       const std::string drug_name = drug_kv.first.as<std::string>();
       const std::string drug_where = "drug '" + drug_name + "'";
-      rejectUnknownKeys(drug_kv.second, {"regimens"}, drug_where + ": ");
+      rejectUnknownKeys(drug_kv.second, {"regimens", "stock"},
+                        drug_where + ": ");
       DrugSpec drug;
       drug.name = drug_name;
+      if (drug_kv.second["stock"]) {
+        const YAML::Node& n = drug_kv.second["stock"];
+        const std::string where = drug_where + " stock";
+        rejectUnknownKeys(n, {"initial", "resupply", "priority"}, where + ": ");
+        for (const char* required : {"initial", "priority"})
+          if (!n[required])
+            throw std::runtime_error(where + " needs '" + required + "'");
+        DrugStock stock;
+        stock.initial = readDays(n["initial"], where + " initial", 0);
+        if (n["resupply"]) {
+          rejectUnknownKeys(n["resupply"], {"courses", "per_days"},
+                            where + " resupply: ");
+          for (const char* required : {"courses", "per_days"})
+            if (!n["resupply"][required])
+              throw std::runtime_error(where + " resupply needs '" + required +
+                                       "'");
+          stock.resupply_courses = readDays(n["resupply"]["courses"],
+                                            where + " resupply courses", 1);
+          stock.resupply_every_days = readDays(n["resupply"]["per_days"],
+                                               where + " resupply per_days", 1);
+        }
+        if (!n["priority"].IsSequence())
+          throw std::runtime_error(
+              where + " priority must be a list of response names");
+        for (const auto& name : n["priority"])
+          stock_priority[drug_name].push_back(name.as<std::string>());
+        drug.stock = stock;
+      }
       const int drug_index = static_cast<int>(config.drugs.size());
       const YAML::Node& regimens = drug_kv.second["regimens"];
       if (!regimens || !regimens.IsMap() || regimens.size() == 0)
@@ -612,6 +694,7 @@ CaseResponseConfig load(const std::string& path, const Disease& disease) {
     }
     parseResponses(root["responses"], config, disease,
                    std::filesystem::path(path).parent_path());
+    resolveStockPriority(config, stock_priority);
     return config;
   } catch (const std::exception& e) {
     throw std::runtime_error("Error loading case response file '" + path +

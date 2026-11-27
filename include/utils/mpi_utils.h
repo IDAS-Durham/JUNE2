@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <vector>
 
 #ifdef USE_MPI
 #include <mpi.h>
@@ -45,6 +46,19 @@ inline int64_t globalSum(int64_t local) {
                   MPI_COMM_WORLD);
 #endif
   return local;
+}
+
+// The same sum, element by element, over a vector of the same length on every
+// rank. Collective.
+inline void globalSumInPlace(std::vector<int64_t>& values) {
+#ifdef USE_MPI
+  const State s = state();
+  if (s.active && s.size > 1 && !values.empty())
+    MPI_Allreduce(MPI_IN_PLACE, values.data(), static_cast<int>(values.size()),
+                  MPI_INT64_T, MPI_SUM, MPI_COMM_WORLD);
+#else
+  (void)values;
+#endif
 }
 
 // Smallest of one integer over all ranks, with the same rules as globalSum.

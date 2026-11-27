@@ -236,7 +236,9 @@ void dumpDayHashIfEnabled(int day, int rank, const WorldState& world,
   uint64_t h_imm = 0;
   uint64_t h_trans = 0;
   // Pending response requests and cooldowns, then every drug course
-  uint64_t h_resp = h_requests;
+  // The stock levels are the same on every rank, so one rank adds them
+  uint64_t h_resp =
+      h_requests ^ (runner && rank == 0 ? runner->stockHash() : 0);
   uint64_t h_last = 0;
   uint64_t h_onset = 0;
   // Who attended encounters with whom, over the days still kept
@@ -584,23 +586,6 @@ Simulator::Simulator(WorldState& world, Config& config,
                                                      current_simulation_time_);
   }
 
-  // Responses of the case response file. Needs the world's properties and
-  // schedule types, since a gate may filter on them.
-  if (drug_manager_ && !drug_manager_->config().responses.empty()) {
-    response_runner_ = std::make_unique<ResponseRunner>(
-        *drug_manager_, *epidemiology_, world_, *disease_,
-        config_.simulation.random_seed);
-    response_runner_->resolveGates();
-    response_runner_->resolveContacts();
-    if (getRank() == 0) response_runner_->printStartup(std::cout);
-    epidemiology_->setResponseRunner(response_runner_.get());
-#ifdef USE_MPI
-    if (domain_mgr_)
-      response_runner_->setRankOf(
-          [this](PersonId id) { return domain_mgr_->getPersonRank(id); });
-#endif
-  }
-
   // Set policy manager in coordinated encounter manager
 
   // Pre-compute schedules
@@ -644,6 +629,30 @@ Simulator::Simulator(WorldState& world, Config& config,
   // OTF pools (now precomputed), so free them. The all-venue type_map used for
   // cross-rank type lookups stays.
   world_.dropGlobalVenueMaps();
+
+  // Responses of the case response file. Needs the world's properties and
+  // schedule types, since a gate may filter on them.
+  if (drug_manager_ && !drug_manager_->config().responses.empty()) {
+    response_runner_ = std::make_unique<ResponseRunner>(
+        *drug_manager_, *epidemiology_, world_, *disease_,
+        config_.simulation.random_seed);
+    response_runner_->resolveGates();
+#ifdef USE_MPI
+    if (domain_mgr_) {
+      response_runner_->setRankOf(
+          [this](PersonId id) { return domain_mgr_->getPersonRank(id); });
+      response_runner_->setVenueRankOf(
+          [this](VenueId id) { return domain_mgr_->getVenueRank(id); });
+    }
+#endif
+    // Needs the rule for venues made on the fly, so it comes after the
+    // allocator is made
+    response_runner_->resolveContacts([this](const std::string& activity) {
+      return on_the_fly_allocator_ && on_the_fly_allocator_->hasRule(activity);
+    });
+    if (getRank() == 0) response_runner_->printStartup(std::cout);
+    epidemiology_->setResponseRunner(response_runner_.get());
+  }
 
   // Initialize events filename based on rank
 #ifdef USE_MPI

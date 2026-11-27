@@ -763,6 +763,23 @@ void Simulator::writeCheckpointStateFile(const fs::path& tmp, int completed_day,
     writeVec(f, "/policy_triggers/unit_rows", unit_rows,
              H5::PredType::NATIVE_INT64, 0);
   }
+  // The courses left in each stock. One number per drug, the same on every
+  // rank, so a resume at any rank count reads the same level.
+  if (response_runner_ && drug_manager_) {
+    std::vector<std::string> drug_names;
+    std::vector<int64_t> levels;
+    const auto& drugs = drug_manager_->config().drugs;
+    for (size_t d = 0; d < drugs.size(); ++d) {
+      if (!drugs[d].stock) continue;
+      drug_names.push_back(drugs[d].name);
+      levels.push_back(response_runner_->stockLevel(static_cast<int>(d)));
+    }
+    if (!drug_names.empty()) {
+      f.createGroup("/drug_stock");
+      writeStrs(f, "/drug_stock/names", drug_names);
+      writeVec(f, "/drug_stock/levels", levels, H5::PredType::NATIVE_INT64, 0);
+    }
+  }
   f.close();
 }
 

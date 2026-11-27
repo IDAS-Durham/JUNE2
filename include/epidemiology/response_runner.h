@@ -31,10 +31,13 @@ class ResponseRunner {
   // One request waiting for its day. A Gate request is a person who has to
   // pass gate `gate` of response `response`. A TreatedPath request is a course
   // that reaches its onset: the drug and regimen, and the day the course began.
+  // A Waiting request has passed its last gate and waits for the stock of its
+  // drug: `due` is the last day it can be served, the request was made
+  // `max_wait_days` before it.
   // A Result is a test whose sample was taken (trigger_day is the sample day)
   // and whose result, already decided, comes back on `due`.
   struct Pending {
-    enum Kind : uint8_t { Gate = 0, TreatedPath = 1, Result = 2 };
+    enum Kind : uint8_t { Gate = 0, TreatedPath = 1, Result = 2, Waiting = 3 };
     static constexpr uint8_t kPositive = 1;  // Result: the result is positive
     static constexpr uint8_t kInfected = 2;  // Result: they were infected
     Kind kind = Gate;
@@ -73,6 +76,7 @@ class ResponseRunner {
       int64_t lookbacks_past_retention = 0;  // reached days already forgotten
       int64_t not_selected = 0;  // contacts the selection filter refused
       int64_t requested = 0;
+      int64_t expired_no_stock = 0;  // waited for the stock and ran out of days
       int64_t blocked_by_course = 0;
       int64_t courses_started = 0;
       int64_t started_on_infected = 0;
@@ -94,6 +98,10 @@ class ResponseRunner {
     int64_t paths_no_future = 0;
     int64_t paths_skipped_not_infected = 0;
     int64_t paths_skipped_dead = 0;
+    // Messages for venues owned by another rank: members asked for, and the
+    // ids that came back, counted on the rank that answers
+    int64_t venue_asks = 0;
+    int64_t venue_ids_sent = 0;
   };
 
   ResponseRunner(DrugManager& drugs, Epidemiology& epidemiology,
@@ -106,20 +114,29 @@ class ResponseRunner {
   void resolveGates();
 
   // Collective. Resolves each contact link's activity against the world and
-  // each response's selection filter, and checks that every venue named by a
-  // link is held whole by one rank. Every rank throws the same message.
-  void resolveContacts();
+  // each response's selection filter. For a shared venue link it sends every
+  // registration to the rank that owns the venue, which keeps the members of
+  // its venues, and checks max_group_size over each venue with its people
+  // added up over the ranks. An activity with no fixed members (made on the
+  // fly, or a transport line) is refused with its name. Every rank throws the
+  // same message. `on_the_fly` says whether an activity has a rule for venues
+  // made on the fly.
+  void resolveContacts(
+      std::function<bool(const std::string&)> on_the_fly = nullptr);
 
   // The people `index` is in contact with through the links of `category`,
   // once each, in ascending id order: those registered to one of the index's
-  // venues for a linked activity (all on this rank), their partners in a linked
+  // venues for a linked activity, their partners in a linked
   // Network, and those who attended a linked kind of encounter with them since
   // `from_day` (`lookback_days` of a link before `anchor_day`). A contact may
   // be on another rank. `past_retention` is set when an encounters link wanted
-  // days the window has already forgotten.
-  std::vector<PersonId> contactsOf(const Person& index, int category,
-                                   int32_t anchor_day = 0,
-                                   bool* past_retention = nullptr) const;
+  // days the window has already forgotten. A venue owned by another rank is
+  // not read here: with `remote` it is added there as (link table, venue) for
+  // the caller to ask its owner, and without it that is an error.
+  std::vector<PersonId> contactsOf(
+      const Person& index, int category, int32_t anchor_day = 0,
+      bool* past_retention = nullptr,
+      std::vector<std::pair<int, VenueId>>* remote = nullptr) const;
 
   // True when some response reads encounter attendance, so the simulator must
   // record it
@@ -163,12 +180,30 @@ class ResponseRunner {
   void setRankOf(std::function<int(PersonId)> rank_of) {
     rank_of_ = std::move(rank_of);
   }
+  void setVenueRankOf(std::function<int(VenueId)> venue_rank_of) {
+    venue_rank_of_ = std::move(venue_rank_of);
+  }
 
   // Collective when contacts may be on other ranks, and every rank calls it:
-  // sends each request made for a person on another rank to the rank that holds
-  // them, rank to rank. Every request must land on exactly one rank, or every
-  // rank throws.
+  // first asks the owner of each venue another rank holds for its members and
+  // finishes the triggers that were waiting for them, then sends each request
+  // made for a person on another rank to the rank that holds them, rank to
+  // rank. Every request must land on exactly one rank, or every rank throws.
   void exchangeRemoteRequests();
+
+  // Courses left in the stock of `drug`. Only drugs with a stock have a level.
+  int64_t stockLevel(int drug) const {
+    return stock_level_.at(static_cast<size_t>(drug));
+  }
+  // A checkpoint restore: the level every rank holds
+  void restoreStockLevel(int drug, int64_t level);
+  // The level of every stock, for the day hash. The same on every rank, so a
+  // caller XORing over ranks counts it on one rank only.
+  uint64_t stockHash() const;
+  // A person's place in the lottery of one cell of a drug's stock: the lowest
+  // keys are served first
+  static uint64_t stockKey(uint64_t seed, PersonId person, int drug, int tier,
+                           int32_t request_day);
 
   // Collective, every rank calls it, rank 0 prints
   void printRunSummary(std::ostream& out) const;
@@ -226,8 +261,25 @@ class ResponseRunner {
   uint64_t pathKey(int drug, int regimen, PersonId person,
                    int32_t course_start) const;
   void serveGate(const Pending& p, int day);
+  // Start the course a response gives, from the day after `day`, and schedule
+  // its treated path. False when the person may not take it.
+  bool giveCourse(Person& person, int response, int day);
+  // End of the pass: refill the stocks, and serve the waiting requests of each
+  // drug with a stock from what is left. Collective.
+  void allocateStock(int day);
   void applyPath(Person& person, int drug, int regimen, int32_t course_start,
                  uint8_t moment);
+
+  // The rank that owns a venue, -1 when none does
+  int ownerOfVenue(VenueId venue) const;
+  // Everyone registered to `venue` for the link's activity, in ascending id
+  // order. Only for a venue this rank owns.
+  std::vector<PersonId> membersOf(int table, VenueId venue) const;
+  // Hand the request to each contact: this rank's pending queue, or the outbox
+  void offerTo(const Pending& request, size_t r, PersonId index,
+               std::vector<PersonId> contacts);
+  // Ask the owners of the venues the waiting triggers need, in two rounds
+  void resolveWaiting();
 
   // The least days of attendance the responses can look back, from the longest
   // lookback and the longest wait before a trace
@@ -242,8 +294,22 @@ class ResponseRunner {
   std::vector<Pending> pending_;
   // Requests for contacts held by other ranks, until the next exchange
   std::vector<Pending> outbox_;
+  // A trigger whose contacts include venues owned by another rank, until the
+  // exchange has the members. Empty whenever a checkpoint is written.
+  struct Waiting {
+    Pending request;
+    size_t response;
+    PersonId index;
+    std::vector<PersonId> contacts;
+    std::vector<std::pair<int, VenueId>> asks;
+  };
+  std::vector<Waiting> waiting_;
+  // Per shared venue link: (venue, person) pairs for the venues this rank
+  // owns, sorted, one per registration
+  std::vector<std::vector<std::pair<VenueId, PersonId>>> members_;
   ContactWindow window_;
   std::function<int(PersonId)> rank_of_;
+  std::function<int(VenueId)> venue_rank_of_;
   bool window_active_ = false;
   // Some category has a link whose contacts can be on another rank
   bool remote_contacts_ = false;
@@ -251,6 +317,8 @@ class ResponseRunner {
   // Per response: the day this response last requested for a person
   std::vector<std::unordered_map<PersonId, int32_t>> last_request_;
   Counters counters_;
+  // Per drug, courses left. Meaningful for drugs with a stock.
+  std::vector<int64_t> stock_level_;
 };
 
 }  // namespace june

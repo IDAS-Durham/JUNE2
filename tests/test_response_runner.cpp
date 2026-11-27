@@ -8,6 +8,7 @@
 #include <cmath>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -19,6 +20,7 @@
 #include "epidemiology/epidemiology.h"
 #include "epidemiology/infection_seed.h"
 #include "epidemiology/response_runner.h"
+#include "epidemiology/vaccination_allocation.h"
 #include "loaders/case_response_loader.h"
 #include "loaders/disease_loader.h"
 #include "simulation/simulator.h"
@@ -137,6 +139,7 @@ struct Setup {
   std::vector<ContactCategory> categories;
   std::vector<TestSpec> tests;
   int history_days = 0;
+  std::optional<DrugStock> stock;
 
   explicit Setup(int people = 20)
       : disease(DiseaseLoader::loadFromYAML(
@@ -168,6 +171,7 @@ struct Setup {
     drug.regimens = std::move(regimens);
     drug.treated_paths = std::move(paths);
     drug.treated_paths.resize(drug.regimens.size());
+    drug.stock = stock;
     config.drugs.push_back(std::move(drug));
     config.responses = std::move(responses);
     config.contact_categories = categories;
@@ -944,11 +948,38 @@ TEST_CASE("Contacts - startup refuses a link it cannot answer") {
   };
   CHECK(message([](Setup&) {}) == "");
   CHECK(has(message([](Setup&) {}, "nonesuch"), "nonesuch"));
-  // A person whose venue is in another geographical unit: the venue is split
-  const auto split =
-      message([](Setup& s) { s.world.people[9].geo_unit_id = 7; });
-  CHECK(has(split, "person 9"));
-  CHECK(has(split, "held whole"));
+  // A person whose venue is in another geographical unit is no longer a
+  // problem: the members of a venue are looked up wherever it is held
+  CHECK(message([](Setup& s) { s.world.people[9].geo_unit_id = 7; }) == "");
+  // An activity that has a rule for venues made on the fly has no fixed members
+  const auto onTheFly = [](Setup& s) {
+    s.categories = {category("colleagues", {"work"})};
+  };
+  {
+    Setup s(12);
+    addHouseholds(s, {4, 3, 5}, 2);
+    onTheFly(s);
+    s.build({regimen("course", 0, 0, 0, 5)}, {},
+            {contactResponse("offer", s.id("mild"), {}, 1)});
+    CHECK_THROWS_WITH_AS(s.runner->resolveContacts(
+                             [](const std::string& a) { return a == "work"; }),
+                         doctest::Contains("work"), std::runtime_error);
+    CHECK_NOTHROW(s.runner->resolveContacts(
+        [](const std::string& a) { return a == "residence"; }));
+  }
+  // A transport line: its registrations carry boarding and alighting times
+  {
+    Setup s(12);
+    addHouseholds(s, {4, 3, 5}, 2);
+    onTheFly(s);
+    s.world.membership_field_names = {"t_board"};
+    s.world.membership_field_values.resize(1);
+    s.world.membership_field_values[0][3] = 5.0f;  // the fourth registration
+    s.build({regimen("course", 0, 0, 0, 5)}, {},
+            {contactResponse("offer", s.id("mild"), {}, 1)});
+    CHECK_THROWS_WITH_AS(s.runner->resolveContacts(),
+                         doctest::Contains("fixed"), std::runtime_error);
+  }
   // An activity nobody is registered for, such as one made on the fly
   const auto nobody = message(
       [](Setup& s) { s.world.activity_names.push_back("pop_up"); }, "pop_up");
@@ -2465,4 +2496,396 @@ TEST_CASE("Checkpoint - the Contact window survives a restore") {
   CHECK(runner->windowHash() == hash);
   CHECK(runner->window().contactsOf(5, 0, 4, {0}) ==
         std::vector<PersonId>{1, 2, 7});
+}
+
+// =============================================================================
+// Stock
+// =============================================================================
+
+namespace {
+
+// A response that gives regimen `regimen_index` of drug 0 and, when the drug
+// has a stock, waits up to `wait` days for it
+ResponseSpec stocked(const std::string& name, uint16_t stage, int priority,
+                     int wait, int regimen_index = 0) {
+  ResponseSpec r =
+      response(name, {stage}, {gate(1.0)}, priority, 0, 0, regimen_index);
+  r.max_wait_days = wait;
+  return r;
+}
+
+DrugStock stockOf(int64_t initial, std::vector<int> priority,
+                  int64_t resupply = 0, int every = 0) {
+  DrugStock st;
+  st.initial = initial;
+  st.priority = std::move(priority);
+  st.resupply_courses = resupply;
+  st.resupply_every_days = every;
+  return st;
+}
+
+std::set<PersonId> withCourse(const Setup& s) {
+  std::set<PersonId> out;
+  for (const Person& p : s.world.people)
+    if (p.drug_courses) out.insert(p.id);
+  return out;
+}
+
+// The `n` people of `ids` with the lowest keys in the cell (tier, day)
+std::set<PersonId> lowestKeys(const std::vector<PersonId>& ids, size_t n,
+                              int tier, int day, uint64_t seed = 99) {
+  std::vector<std::pair<uint64_t, PersonId>> keyed;
+  for (const PersonId id : ids)
+    keyed.push_back({ResponseRunner::stockKey(seed, id, 0, tier, day), id});
+  std::sort(keyed.begin(), keyed.end());
+  std::set<PersonId> out;
+  for (size_t i = 0; i < n; ++i) out.insert(keyed[i].second);
+  return out;
+}
+
+std::vector<PersonId> range(PersonId from, PersonId to) {
+  std::vector<PersonId> out;
+  for (PersonId i = from; i < to; ++i) out.push_back(i);
+  return out;
+}
+
+void enter(Setup& s, PersonId id, const char* stage, int day) {
+  const Transitions t = {{0.0, s.id("exposed")}, {1.0, s.id(stage)}};
+  s.runner->beginDay(day);
+  s.runner->onEnter(id, t, 1);
+}
+
+}  // namespace
+
+TEST_CASE("Stock - a pile that runs out serves the lowest keys in the cell") {
+  const auto served = [](std::vector<PersonId> order) {
+    Setup s(20);
+    s.stock = stockOf(6, {0});
+    s.build({regimen("course", 0, 0, 0, 5)}, {},
+            {stocked("a", s.id("mild"), 1, 0)});
+    triggerAll(s, std::move(order), 5);
+    s.runner->runDailyPass(5);
+    CHECK(s.stats().requested == 20);
+    CHECK(s.stats().courses_started == 6);
+    CHECK(s.stats().expired_no_stock == 14);
+    CHECK(s.runner->stockLevel(0) == 0);
+    return withCourse(s);
+  };
+  const auto forward = served(range(0, 20));
+  auto backward = range(0, 20);
+  std::reverse(backward.begin(), backward.end());
+  CHECK(forward.size() == 6);
+  CHECK(forward == served(backward));
+  CHECK(forward == lowestKeys(range(0, 20), 6, 0, 5));
+}
+
+TEST_CASE("Stock - the earliest request goes first inside a response") {
+  Setup s(6);
+  // Nothing at first, then two courses on days 4 and 8
+  s.stock = stockOf(0, {0}, 2, 4);
+  s.build({regimen("course", 0, 0, 0, 5)}, {},
+          {stocked("a", s.id("mild"), 1, 6)});
+  for (int d = 1; d <= 8; ++d) {
+    if (d == 2)
+      for (PersonId id : {0, 1, 2}) enter(s, id, "mild", d);
+    if (d == 4)
+      for (PersonId id : {3, 4, 5}) enter(s, id, "mild", d);
+    s.runner->runDailyPass(d);
+    if (d == 3) CHECK(s.started() == 0);
+    if (d == 4) {
+      // Two courses for the three who asked on day 2, none for the later ones
+      CHECK(withCourse(s) == lowestKeys({0, 1, 2}, 2, 0, 2));
+      CHECK(s.runner->stockLevel(0) == 0);
+    }
+  }
+  // Day 8: the one still waiting from day 2 (its last day) goes first, then
+  // one of the three from day 4
+  const auto got = withCourse(s);
+  CHECK(got.size() == 4);
+  for (PersonId id : {0, 1, 2}) CHECK(got.count(id) == 1);
+  CHECK(s.stats().expired_no_stock == 0);
+  CHECK(s.stats().courses_started == 4);
+}
+
+TEST_CASE("Stock - a response is served fully before the next gets any") {
+  const auto run = [](int64_t initial) {
+    Setup s(12);
+    // The response that came first in the file is last in the stock's order
+    s.stock = stockOf(initial, {1, 0});
+    s.build({regimen("course", 0, 0, 0, 5)}, {},
+            {stocked("a", s.id("mild"), 1, 0),
+             stocked("b", s.id("hospitalised"), 2, 0)});
+    for (PersonId id : range(0, 6)) enter(s, id, "mild", 5);
+    for (PersonId id : range(6, 12)) enter(s, id, "hospitalised", 5);
+    s.runner->runDailyPass(5);
+    return std::make_pair(s.stats(0).courses_started,
+                          s.stats(1).courses_started);
+  };
+  CHECK(run(4) == std::make_pair<int64_t, int64_t>(0, 4));
+  CHECK(run(6) == std::make_pair<int64_t, int64_t>(0, 6));
+  CHECK(run(8) == std::make_pair<int64_t, int64_t>(2, 6));
+}
+
+TEST_CASE("Stock - a resupply arrives on its day and the rest carries over") {
+  Setup s(10);
+  s.stock = stockOf(0, {0}, 3, 3);
+  s.build({regimen("course", 0, 0, 0, 5)}, {},
+          {stocked("a", s.id("mild"), 1, 20)});
+  for (PersonId id : range(0, 10)) enter(s, id, "mild", 1);
+  for (int d = 1; d <= 10; ++d) {
+    s.runner->runDailyPass(d);
+    const int expected = d < 3 ? 0 : d < 6 ? 3 : d < 9 ? 6 : 9;
+    CHECK(s.started() == expected);
+  }
+  CHECK(s.runner->stockLevel(0) == 0);
+  // A pile nobody asks for carries over
+  Setup t(2);
+  t.stock = stockOf(5, {0}, 1, 2);
+  t.build({regimen("course", 0, 0, 0, 5)}, {},
+          {stocked("a", t.id("mild"), 1, 0)});
+  for (int d = 1; d <= 4; ++d) t.runner->runDailyPass(d);
+  CHECK(t.runner->stockLevel(0) == 7);
+}
+
+TEST_CASE("Stock - a request waits its days and then expires, counted") {
+  Setup s(4);
+  s.stock = stockOf(0, {0, 1}, 3, 6);
+  s.build({regimen("course", 0, 0, 0, 5)}, {},
+          {stocked("wait2", s.id("mild"), 1, 2),
+           stocked("now", s.id("hospitalised"), 2, 0)});
+  for (PersonId id : {0, 1}) enter(s, id, "mild", 1);
+  for (PersonId id : {2, 3}) enter(s, id, "hospitalised", 1);
+  s.runner->runDailyPass(1);
+  // Wait 0 is dropped the day it is made, wait 2 is still waiting
+  CHECK(s.stats(1).expired_no_stock == 2);
+  CHECK(s.stats(0).expired_no_stock == 0);
+  s.runner->runDailyPass(2);
+  CHECK(s.stats(0).expired_no_stock == 0);
+  s.runner->runDailyPass(3);  // its last day: day 1 and 2 more
+  CHECK(s.stats(0).expired_no_stock == 2);
+  CHECK(s.runner->sortedPending().empty());
+}
+
+TEST_CASE("Stock - a person already on a course does not use the pile") {
+  Setup s(4);
+  s.stock = stockOf(2, {0, 1});
+  s.build({regimen("course", 0, 0, 0, 5)}, {},
+          {stocked("a", s.id("mild"), 1, 3),
+           stocked("b", s.id("hospitalised"), 2, 3)});
+  // Person 0 is on a course already
+  REQUIRE(s.drugs->startCourse(s.world.people[0],
+                               s.drugs->config().drugs[0].regimens[0], 5.0));
+  enter(s, 0, "mild", 5);
+  enter(s, 1, "mild", 5);
+  // Person 2 asks twice, through both responses
+  enter(s, 2, "mild", 5);
+  enter(s, 2, "hospitalised", 5);
+  s.runner->runDailyPass(5);
+  CHECK(s.stats(0).blocked_by_course == 1);
+  // The pile of two went to persons 1 and 2, one each
+  CHECK(s.runner->stockLevel(0) == 0);
+  CHECK(withCourse(s) == std::set<PersonId>{0, 1, 2});
+  // The second request of person 2 stays waiting until its turn comes, and is
+  // then found blocked, without using anything
+  s.runner->runDailyPass(6);
+  CHECK(s.stats(1).blocked_by_course == 1);
+  CHECK(s.runner->stockLevel(0) == 0);
+}
+
+TEST_CASE("Stock - a dead person in the queue is dropped and counted") {
+  Setup s(2);
+  s.stock = stockOf(0, {0}, 1, 3);
+  s.build({regimen("course", 0, 0, 0, 5)}, {},
+          {stocked("a", s.id("mild"), 1, 9)});
+  enter(s, 0, "mild", 1);
+  s.runner->runDailyPass(1);
+  s.world.people[0].is_dead = true;
+  s.runner->runDailyPass(2);
+  CHECK(s.stats().dropped_dead == 1);
+  s.runner->runDailyPass(3);  // the delivery: nobody is left to take it
+  CHECK(s.started() == 0);
+  CHECK(s.runner->stockLevel(0) == 1);
+}
+
+TEST_CASE("Stock - the state hash sees the level and the waiting queue") {
+  const auto hashes = [](int64_t initial, bool request) {
+    Setup s(3);
+    s.stock = stockOf(initial, {0});
+    s.build({regimen("course", 0, 0, 0, 5)}, {},
+            {stocked("a", s.id("mild"), 1, 5)});
+    if (request) enter(s, 1, "mild", 1);
+    s.runner->runDailyPass(1);
+    return std::make_pair(s.runner->stockHash(), s.runner->stateHash());
+  };
+  CHECK(hashes(3, false).first != hashes(0, false).first);
+  CHECK(hashes(0, true).second != hashes(0, false).second);
+  CHECK(hashes(0, true) == hashes(0, true));
+}
+
+namespace {
+
+// A drug with a stock and two responses that give it
+const char* kStockFile =
+    "drugs:\n"
+    "  av:\n"
+    "    stock: {initial: 50, resupply: {courses: 5, per_days: 7}, priority: "
+    "[second, first]}\n"
+    "    regimens:\n"
+    "      treatment: {days_to_effective: 1, days_to_waning: 5, "
+    "days_to_finished: 5}\n"
+    "responses:\n"
+    "  first:\n"
+    "    when: {enters: [mild]}\n"
+    "    subjects: self\n"
+    "    action: {give_drug: {drug: av, regimen: treatment, max_wait_days: "
+    "3}}\n"
+    "    priority: 1\n"
+    "    cooldown_days: 7\n"
+    "  second:\n"
+    "    when: {enters: [hospitalised]}\n"
+    "    subjects: self\n"
+    "    action: {give_drug: {drug: av, regimen: treatment, max_wait_days: "
+    "0}}\n"
+    "    priority: 2\n"
+    "    cooldown_days: 7\n";
+
+std::string stockError(const std::string& from, const std::string& to) {
+  std::string body = kStockFile;
+  const size_t at = body.find(from);
+  REQUIRE(at != std::string::npos);
+  body.replace(at, from.size(), to);
+  return loadError(body);
+}
+
+}  // namespace
+
+TEST_CASE("Response file - a stock loads with its order and its waits") {
+  ScopedTestFiles files("june_response_loader");
+  const auto file = files.write("case_response.yaml", kStockFile);
+  Disease disease = DiseaseLoader::loadFromYAML(kDiseaseFile);
+  const CaseResponseConfig config =
+      CaseResponseLoader::load(file.string(), disease);
+  REQUIRE(config.drugs[0].stock);
+  const DrugStock& stock = *config.drugs[0].stock;
+  CHECK(stock.initial == 50);
+  CHECK(stock.resupply_courses == 5);
+  CHECK(stock.resupply_every_days == 7);
+  CHECK(stock.priority == std::vector<int>{1, 0});
+  CHECK(config.responses[0].max_wait_days == 3);
+  CHECK(config.responses[1].max_wait_days == 0);
+}
+
+TEST_CASE("Response file - every bad stock is refused with a reason") {
+  CHECK(stockError("priority: [second, first]}", "priority: [first]}")
+            .find("leaves out response 'second'") != std::string::npos);
+  CHECK(has(stockError("priority: [second, first]}", "priority: [second, "
+                                                       "first, first]}"),
+            "'first' twice"));
+  CHECK(has(stockError("priority: [second, first]}", "priority: [second, "
+                                                       "first, ghost]}"),
+            "ghost"));
+  CHECK(has(stockError(", priority: [second, first]}", "}"), "priority"));
+  CHECK(has(stockError("initial: 50, ", ""), "initial"));
+  CHECK(has(stockError("initial: 50", "initial: -1"), "initial"));
+  CHECK(has(stockError("per_days: 7", "per_days: 0"), "per_days"));
+  CHECK(has(stockError("courses: 5", "courses: 0"), "courses"));
+  CHECK(has(stockError("per_days: 7}", "per_dayz: 7}"), "per_dayz"));
+  CHECK(has(stockError("regimen: treatment, max_wait_days: 3", "regimen: "
+                                                               "treatment"),
+            "max_wait_days"));
+  CHECK(has(stockError("max_wait_days: 3", "max_wait_days: -1"),
+            "max_wait_days"));
+  // A wait for a drug that has no stock
+  CHECK(has(stockError("    stock: {initial: 50, resupply: {courses: 5, "
+                       "per_days: 7}, priority: [second, first]}\n",
+                       ""),
+            "no stock to wait for"));
+}
+
+TEST_CASE("Response file - a response outside the priority list is refused") {
+  // The list names the other drug's response
+  std::string body = kStockFile;
+  body.replace(body.find("    regimens:"), 0,
+               "");  // keep the file as it is
+  body +=
+      "  third:\n"
+      "    when: {enters: [asymptomatic]}\n"
+      "    subjects: self\n"
+      "    action: {give_drug: {drug: av, regimen: treatment, "
+      "max_wait_days: 1}}\n"
+      "    priority: 3\n"
+      "    cooldown_days: 7\n";
+  CHECK(has(loadError(body), "leaves out response 'third'"));
+}
+
+TEST_CASE("Checkpoint - waiting requests and the stock level survive a restore") {
+  using namespace june::simulator_fixture;
+  ScopedTestFiles files{"june_stock_checkpoint"};
+  std::string body = kStockFile;
+  body.replace(body.find("initial: 50, resupply: {courses: 5, per_days: 7}"),
+               std::string("initial: 50, resupply: {courses: 5, per_days: 7}")
+                   .size(),
+               "initial: 1");
+  body.replace(body.find("max_wait_days: 3"), 16, "max_wait_days: 9");
+  const auto file = files.write("case_response.yaml", body);
+  const auto makeConfig = [&](WorldState& world, const std::string& path) {
+    Config config = makeSmallWorldConfig(world, "2020-01-10");
+    config.simulation.case_response_file = path;
+    return config;
+  };
+
+  std::vector<ResponseRunner::Pending> pending;
+  {
+    WorldState world;
+    buildSmallWorld(world);
+    Config config = makeConfig(world, file.string());
+    Simulator simulator(world, config, nullptr,
+                        "tests/configs/simulator_infection_seeds.yaml",
+                        (files.directory() / "written.h5").string());
+    ResponseRunner* runner = simulator.getResponseRunner();
+    REQUIRE(runner);
+    const Disease disease = DiseaseLoader::loadFromYAML(kDiseaseFile);
+    const Transitions mild = {{0.0, disease.getSymptomId("exposed")},
+                              {1.0, disease.getSymptomId("mild")}};
+    runner->beginDay(4);
+    for (PersonId id : {3, 7, 12}) runner->onEnter(id, mild, 1);
+    runner->runDailyPass(4);
+    pending = runner->sortedPending();
+    // One course went out, two requests wait for the next delivery
+    REQUIRE(std::count_if(pending.begin(), pending.end(), [](const auto& p) {
+              return p.kind == ResponseRunner::Pending::Waiting;
+            }) == 2);
+    CHECK(runner->stockLevel(0) == 0);
+    simulator.writeCheckpoint(4, "2020-01-05");
+  }
+  const auto cp =
+      (files.directory() / "checkpoints" / "checkpoint_20200105_day004")
+          .string();
+  {
+    WorldState world;
+    buildSmallWorld(world);
+    Config config = makeConfig(world, file.string());
+    Simulator simulator(world, config, nullptr,
+                        "tests/configs/simulator_infection_seeds.yaml",
+                        (files.directory() / "restored.h5").string());
+    simulator.restoreFromCheckpoint(cp);
+    ResponseRunner* runner = simulator.getResponseRunner();
+    CHECK(runner->sortedPending() == pending);
+    CHECK(runner->stockLevel(0) == 0);
+  }
+  // The same checkpoint read by a run whose drug has no stock is refused
+  std::string unlimited = kGoodFile;
+  const auto other = files.write("other.yaml", unlimited);
+  WorldState world;
+  buildSmallWorld(world);
+  Config config = makeConfig(world, other.string());
+  Simulator simulator(world, config, nullptr,
+                      "tests/configs/simulator_infection_seeds.yaml",
+                      (files.directory() / "refused.h5").string());
+  try {
+    simulator.restoreFromCheckpoint(cp);
+    FAIL("a checkpoint with a stock was read by a run with none");
+  } catch (const std::exception& e) {
+    CHECK(has(e.what(), "stock of drugs [av]"));
+  }
 }

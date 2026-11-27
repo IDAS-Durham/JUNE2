@@ -605,6 +605,40 @@ void Simulator::restoreCheckpointStateFile(const fs::path& cp) {
   if (!cst.empty()) current_simulation_time_ = cst[0];
   auto dtc = readVec<int32_t>(f, "/scalars/day_type_counts", I32);
   day_type_counts_.assign(dtc.begin(), dtc.end());
+  restoreDrugStock(cp);
+}
+
+// The courses left in each stock. The checkpoint must hold exactly the drugs
+// that have a stock now, or the run would restart a pile it cannot rebuild.
+void Simulator::restoreDrugStock(const fs::path& cp) {
+  H5::H5File f((cp / "state.h5").string(), H5F_ACC_RDONLY);
+  std::vector<std::string> names;
+  std::vector<int64_t> levels;
+  if (H5Lexists(f.getId(), "/drug_stock", H5P_DEFAULT) > 0) {
+    names = readStrs(f, "/drug_stock/names");
+    levels =
+        readVec<int64_t>(f, "/drug_stock/levels", H5::PredType::NATIVE_INT64);
+  }
+  std::vector<std::string> wanted;
+  if (drug_manager_)
+    for (const auto& drug : drug_manager_->config().drugs)
+      if (drug.stock) wanted.push_back(drug.name);
+  if (names != wanted || levels.size() != names.size()) {
+    const auto join = [](const std::vector<std::string>& v) {
+      std::string out;
+      for (const auto& n : v) out += (out.empty() ? "" : ", ") + n;
+      return out.empty() ? std::string("none") : out;
+    };
+    throw std::runtime_error(
+        "restoreFromCheckpoint: the checkpoint holds the stock of drugs [" +
+        join(names) + "] but this run's case_response_file has stocks for [" +
+        join(wanted) + "] (" + (cp / "state.h5").string() + ")");
+  }
+  const auto& drugs = drug_manager_->config().drugs;
+  for (size_t i = 0; i < names.size(); ++i)
+    for (size_t d = 0; d < drugs.size(); ++d)
+      if (drugs[d].name == names[i])
+        response_runner_->restoreStockLevel(static_cast<int>(d), levels[i]);
 }
 
 void Simulator::restoreFromCheckpoint(const std::string& checkpoint_dir) {

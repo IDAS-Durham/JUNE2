@@ -300,6 +300,7 @@ class Simulator {
   // Per-rank manager state (lpt, frozen_states) is overlaid from the shards,
   // not from here.
   void restoreCheckpointStateFile(const std::filesystem::path& cp);
+  void restoreDrugStock(const std::filesystem::path& cp);
 
   // Throw if --days / end_date leaves nothing to simulate after a resume.
   // --days is anchored to the ORIGINAL start_date, not the checkpoint, so a
