@@ -1630,9 +1630,16 @@ static std::unique_ptr<Disease> createMinimalDisease(
   TransmissionParams tx;
   OutcomeRates rates;
 
+  // One path through every stage, each long, so a person can be placed in any
+  // of them with a start stage
+  TrajectoryDefinition all;
+  all.selection_key = "all";
+  for (const auto& name : symptom_names)
+    all.stages.push_back({name, {"constant", {{"value", 1000.0}}}});
+
   return std::make_unique<Disease>("test_disease", tags, settings,
-                                   std::vector<TrajectoryDefinition>{}, rates,
-                                   tx);
+                                   std::vector<TrajectoryDefinition>{all},
+                                   rates, tx);
 }
 
 /**
@@ -1643,8 +1650,9 @@ static std::unique_ptr<Disease> createMinimalDisease(
 static void infect(Person& p, Disease* disease, uint16_t symptom_id,
                    double time) {
   // Create a minimal infection using the Disease constructor
-  p.infection = std::make_unique<Infection>(disease, time, &p, 42,
-                                            kNoTransmissionContext);
+  p.infection = std::make_unique<Infection>(
+      disease, time, &p, 42, kNoTransmissionContext, nullptr, "", -1, "all",
+      disease->getSymptomName(symptom_id));
   // Override the trajectory with a single fixed stage
   // Access the internal trajectory by creating a new infection with known state
   // Since Infection's trajectory is private, we'll use a workaround:
@@ -1753,8 +1761,7 @@ TEST_CASE(
     "host with enough accepting friends transmits and a pair is cancelled") {
   auto run = [](int min_attendees, int invites) {
     auto tw = buildEncounterWorld(
-        6, 1, "pub", "friendships", "social_encounters", false, "",
-        {"leisure"},
+        6, 1, "pub", "friendships", "social_encounters", false, "", {"leisure"},
         InviteDistribution{DistributionType::FIXED, 1.0, 0.5, invites}, 1.0,
         1.0);
     addScheduleToAll(tw, "open",
@@ -1779,8 +1786,8 @@ TEST_CASE(
         if (e.slot == slot) in_slot.push_back(e);
       }
       auto locations = initLocations(tw.world);
-      injected += simulateEncounterInjection(in_slot, slot, locations,
-                                             tw.world, tw.config, nullptr, 5.0)
+      injected += simulateEncounterInjection(in_slot, slot, locations, tw.world,
+                                             tw.config, nullptr, 5.0)
                       .size();
       for (const auto& e : in_slot) {
         largest = std::max(largest, e.participants.size());

@@ -594,33 +594,31 @@ InfectionTrajectory Infection::generateTrajectoryFromRates(
     const TransmissionRecord& transmission, const std::string& venue_type,
     int venue_id, const std::string& trajectory_key_override,
     const std::string& start_symptom_override) {
-  if (!person) {
-    std::cerr
-        << "WARNING: person pointer is null in generateTrajectoryFromRates"
-        << std::endl;
-    InfectionTrajectory traj;
-    traj.infection_time = infection_time_;
-    return traj;
-  }
+  if (!person)
+    throw std::runtime_error(
+        "Infection for disease '" + disease_->getName() +
+        "' was built with no person, so no path can be chosen for it");
 
   InfectionTrajectory traj;
   traj.infection_time = infection_time_;
 
   const auto& trajectories = disease_->getTrajectories();
-  if (trajectories.empty()) {
-    std::cerr << "WARNING: No trajectories defined for disease: "
-              << disease_->getName() << std::endl;
-    return traj;
-  }
+  if (trajectories.empty())
+    throw std::runtime_error("disease '" + disease_->getName() +
+                             "' defines no Trajectories, so an infection "
+                             "has no path to follow");
 
   if (!trajectory_key_override.empty()) {
     if (auto forced = tryBuildForcedTrajectory(trajectory_key_override,
                                                start_symptom_override, rng)) {
       return std::move(*forced);
     }
-    std::cerr << "WARNING: trajectory_key_override '" << trajectory_key_override
-              << "' not found; falling back to rate-based selection."
-              << std::endl;
+    std::string known;
+    for (const auto& t : trajectories)
+      known += (known.empty() ? "" : ", ") + t.selection_key;
+    throw std::runtime_error("trajectory_key '" + trajectory_key_override +
+                             "' names no Trajectory of disease '" +
+                             disease_->getName() + "'. Known: " + known);
   }
 
   InfectionContext infection_ctx =
