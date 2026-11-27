@@ -159,6 +159,18 @@ EpiSlotStats Epidemiology::updateInfectionStates(
         person->immunity.natural_level = immunity_params.level;
         person->immunity.natural_acquisition_time = current_simulation_time;
         person->immunity.natural_waning_rate = immunity_params.waning_rate;
+        // Remember which infection this was
+        const InfectionTrajectory& ended = person->infection->getTrajectory();
+        if (ended.trajectory_index >= Immunity::kNoTrajectory)
+          throw std::runtime_error(
+              "Trajectory " + std::to_string(ended.trajectory_index) +
+              " does not fit the one byte last infection record");
+        person->immunity.last_start_day =
+            static_cast<float>(person->infection->getInfectionTime());
+        person->immunity.last_trajectory =
+            ended.trajectory_index < 0
+                ? Immunity::kNoTrajectory
+                : static_cast<uint8_t>(ended.trajectory_index);
 
         // Clear infection
         person->infection.reset();

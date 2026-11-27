@@ -17,8 +17,8 @@ class Epidemiology;
 
 // Runs the responses of a case response file. A hook in the infection replay
 // notes who triggered a response during the day. The daily pass, after the last
-// slot, decides the gates, starts courses and applies treated paths. Whatever it
-// produces acts from the next day.
+// slot, decides the gates, starts courses and applies treated paths. Whatever
+// it produces acts from the next day.
 //
 // Every random choice is a pure function of the run seed, the response name,
 // the gate position, the person, the index case and the trigger day. Requests
@@ -36,10 +36,10 @@ class ResponseRunner {
     PersonId person = -1;
     PersonId index_case = -1;  // -1 when the person is their own subject
     int32_t trigger_day = 0;
-    int32_t due = 0;       // the daily pass that handles it
-    int32_t response = -1;  // Gate
-    int32_t drug = -1;      // TreatedPath
-    int32_t regimen = -1;   // TreatedPath
+    int32_t due = 0;           // the daily pass that handles it
+    int32_t response = -1;     // Gate
+    int32_t drug = -1;         // TreatedPath
+    int32_t regimen = -1;      // TreatedPath
     int32_t course_start = 0;  // TreatedPath
 
     friend bool operator==(const Pending& a, const Pending& b) {
@@ -57,6 +57,8 @@ class ResponseRunner {
       std::vector<int64_t> failed_gate;  // one per gate
       int64_t dropped_dead = 0;
       int64_t cooldown_skips = 0;
+      int64_t contacts_offered = 0;  // requests made for contacts
+      int64_t not_selected = 0;      // contacts the selection filter refused
       int64_t requested = 0;
       int64_t blocked_by_course = 0;
       int64_t courses_started = 0;
@@ -80,11 +82,24 @@ class ResponseRunner {
   // every person on every rank has a row. Every rank throws the same message.
   void resolveGates();
 
+  // Collective. Resolves each contact link's activity against the world and
+  // each response's selection filter, and checks that every venue named by a
+  // link is held whole by one rank. Every rank throws the same message.
+  void resolveContacts();
+
+  // The people `index` is in contact with through the links of `category`:
+  // every other person registered to one of the index's venues for a linked
+  // activity, once each, in ascending id order. All of them are on this rank.
+  std::vector<PersonId> contactsOf(const Person& index, int category) const;
+
   // Startup lines: each response and the days it takes, from trigger to action
   void printStartup(std::ostream& out) const;
 
   // The day being simulated, for the trigger day of what fires in it
-  void beginDay(int day) { day_ = day; }
+  void beginDay(int day) {
+    day_ = day;
+    world_.clock = day;
+  }
 
   // A person has entered the stage at `index` of their transitions. Fires each
   // response that lists the stage and whose listed stages the person has not
@@ -99,8 +114,7 @@ class ResponseRunner {
 
   // Position in `transitions` of the stage a person is in at `time`
   static size_t stageIndexAt(
-      const std::vector<std::pair<double, uint16_t>>& transitions,
-      double time);
+      const std::vector<std::pair<double, uint16_t>>& transitions, double time);
 
   // End of the day `day`, after the last slot
   void runDailyPass(int day);

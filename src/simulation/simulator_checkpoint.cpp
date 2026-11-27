@@ -94,8 +94,8 @@ void writeShardPopulation(H5::H5File& f, const std::vector<uint32_t>& ord,
                           const std::vector<Person>& people,
                           const PolicyManager& policy_manager, int comp) {
   std::vector<int32_t> ids, geo, hop, ret, tslot, hop_rep;
-  std::vector<double> imm_l, imm_a, imm_w, death_t;
-  std::vector<uint8_t> dead;
+  std::vector<double> imm_l, imm_a, imm_w, death_t, last_start;
+  std::vector<uint8_t> dead, last_traj;
   std::vector<PolicyMask> m_ps, m_pt, m_ds, m_dt;
   ids.reserve(ord.size());
   for (uint32_t idx : ord) {
@@ -105,6 +105,8 @@ void writeShardPopulation(H5::H5File& f, const std::vector<uint32_t>& ord,
     imm_l.push_back(p.immunity.natural_level);
     imm_a.push_back(p.immunity.natural_acquisition_time);
     imm_w.push_back(p.immunity.natural_waning_rate);
+    last_start.push_back(p.immunity.last_start_day);
+    last_traj.push_back(p.immunity.last_trajectory);
     dead.push_back(p.is_dead ? 1 : 0);
     death_t.push_back(p.death_time);
     const ApplicablePolicyMasks policy_masks =
@@ -139,6 +141,8 @@ void writeShardPopulation(H5::H5File& f, const std::vector<uint32_t>& ord,
   writeVec(f, "/population/immunity_natural_acquisition_time", imm_a, F64,
            comp);
   writeVec(f, "/population/immunity_natural_waning_rate", imm_w, F64, comp);
+  writeVec(f, "/population/immunity_last_start_day", last_start, F64, comp);
+  writeVec(f, "/population/immunity_last_trajectory", last_traj, U8, comp);
   writeVec(f, "/population/is_dead", dead, U8, comp);
   writeVec(f, "/population/death_time", death_t, F64, comp);
   writeMasks(f, "/population/active_symptom_policy_participation", m_ps, comp);

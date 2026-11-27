@@ -1,11 +1,12 @@
-// The response runner: gates, delays, cooldowns, requests served in an order the
-// data fixes, the `enters` trigger, treated paths on the onset day and at
+// The response runner: gates, delays, cooldowns, requests served in an order
+// the data fixes, the `enters` trigger, treated paths on the onset day and at
 // infection, and the file that declares responses.
 
 #include <yaml-cpp/yaml.h>
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <memory>
 #include <set>
 #include <string>
@@ -61,9 +62,9 @@ std::string diseaseYaml() {
     - {name: dead_home, value: 4}
   trajectories:
 )") +
-         trajectory("plain", 0.5,
-                    stage("exposed", 2) + stage("mild", 5) +
-                        stage("recovered", 0)) +
+         trajectory(
+             "plain", 0.5,
+             stage("exposed", 2) + stage("mild", 5) + stage("recovered", 0)) +
          trajectory("hospital", 0.5,
                     stage("exposed", 2) + stage("mild", 2) +
                         stage("hospitalised", 3) + stage("mild", 4) +
@@ -128,6 +129,7 @@ struct Setup {
   std::unique_ptr<Epidemiology> epi;
   std::unique_ptr<DrugManager> drugs;
   std::unique_ptr<ResponseRunner> runner;
+  std::vector<ContactCategory> categories;
 
   explicit Setup(int people = 20)
       : disease(DiseaseLoader::loadFromYAML(
@@ -161,10 +163,11 @@ struct Setup {
     drug.treated_paths.resize(drug.regimens.size());
     config.drugs.push_back(std::move(drug));
     config.responses = std::move(responses);
+    config.contact_categories = categories;
     drugs = std::make_unique<DrugManager>(std::move(config));
     epi = std::make_unique<Epidemiology>(world, &disease, &logger);
-    runner = std::make_unique<ResponseRunner>(*drugs, *epi, world, disease,
-                                              seed);
+    runner =
+        std::make_unique<ResponseRunner>(*drugs, *epi, world, disease, seed);
     epi->setResponseRunner(runner.get());
   }
 
@@ -204,6 +207,124 @@ void triggerAll(Setup& s, std::vector<PersonId> order, int day = 5) {
   for (PersonId p : order) s.runner->onEnter(p, t, 1);
 }
 
+bool has(const std::string& message, const std::string& text) {
+  return message.find(text) != std::string::npos;
+}
+
+// Puts the people of `s` into households of the given sizes, in id order, as
+// activity "residence". With `work_sites` > 0 each person is also registered to
+// one of that many workplaces (by id) for activity "work". `reverse` lists each
+// venue's subset members from the highest id down. Every venue is in
+// geographical unit 0 and so is every person.
+void addHouseholds(Setup& s, const std::vector<int>& sizes, int work_sites = 0,
+                   bool reverse = false,
+                   const std::vector<PersonId>& also_listed = {}) {
+  WorldState& w = s.world;
+  w.activity_names = {"residence", "work"};
+  w.venue_type_names = {"home", "work"};
+  w.geo_level_names = {"city"};
+  GeographicalUnit unit;
+  unit.id = 0;
+  unit.name = "unit";
+  unit.level_id = 0;
+  unit.parent_id = -1;
+  w.geo_units.push_back(unit);
+  const auto addVenue = [&](VenueId id, uint8_t type,
+                            const std::vector<PersonId>& members) {
+    Venue v;
+    v.id = id;
+    v.type_id = type;
+    v.geo_unit_id = 0;
+    v.is_residence = type == 0;
+    v.subset_start = static_cast<uint32_t>(w.subsets.size());
+    v.subset_count = 1;
+    Subset sub;
+    sub.venue_id = id;
+    sub.subset_index = 0;
+    sub.subset_type_id = 0;
+    sub.member_start = static_cast<uint32_t>(w.subset_members.size());
+    sub.member_count = static_cast<uint32_t>(members.size());
+    w.subset_members.insert(w.subset_members.end(), members.begin(),
+                            members.end());
+    w.subsets.push_back(sub);
+    w.venues.push_back(v);
+  };
+  std::vector<VenueId> home(w.people.size()), work(w.people.size(), -1);
+  VenueId next = 0;
+  PersonId first = 0;
+  for (const int size : sizes) {
+    std::vector<PersonId> members;
+    for (PersonId i = first; i < first + size; ++i) {
+      members.push_back(i);
+      home[static_cast<size_t>(i)] = next;
+    }
+    if (reverse) std::reverse(members.begin(), members.end());
+    // Staff who live elsewhere show up in a venue's subsets
+    if (next == 0)
+      members.insert(members.end(), also_listed.begin(), also_listed.end());
+    addVenue(next++, 0, members);
+    first += size;
+  }
+  const VenueId first_work = next;
+  for (int k = 0; k < work_sites; ++k) {
+    std::vector<PersonId> members;
+    for (const Person& p : w.people)
+      if (p.id % work_sites == k) {
+        members.push_back(p.id);
+        work[static_cast<size_t>(p.id)] = next;
+      }
+    addVenue(next++, 1, members);
+  }
+  (void)first_work;
+  for (Person& p : w.people) {
+    p.geo_unit_id = 0;
+    p.activity_meta_start = static_cast<uint32_t>(w.activity_meta.size());
+    p.activity_meta_count = work_sites > 0 ? 2 : 1;
+    const auto add = [&](int16_t activity, VenueId venue) {
+      Person::ActivityMeta meta;
+      meta.activity_index = activity;
+      meta.venue_start = static_cast<uint32_t>(w.activity_venues.size());
+      meta.venue_count = 1;
+      w.activity_meta.push_back(meta);
+      w.activity_venues.push_back({venue, 0});
+    };
+    add(0, home[static_cast<size_t>(p.id)]);
+    if (work_sites > 0) add(1, work[static_cast<size_t>(p.id)]);
+  }
+  w.buildIndices();
+}
+
+SelectionCriterion criterion(const std::string& path, const std::string& op,
+                             PropertyValue value) {
+  SelectionCriterion c;
+  c.property_path = path;
+  c.operator_type = op;
+  c.value = std::move(value);
+  return c;
+}
+
+ContactCategory category(const std::string& name,
+                         std::vector<std::string> activities) {
+  ContactCategory c;
+  c.name = name;
+  for (auto& a : activities) {
+    ContactLink link;
+    link.activity = std::move(a);
+    link.max_group_size = 1000;
+    c.links.push_back(std::move(link));
+  }
+  return c;
+}
+
+ResponseSpec contactResponse(const std::string& name, uint16_t stage,
+                             std::vector<ResponseGate> gates, int priority,
+                             int cooldown = 0) {
+  ResponseSpec r =
+      response(name, {stage}, std::move(gates), priority, cooldown);
+  r.contact_category = 0;
+  return r;
+}
+
 }  // namespace
 
 TEST_CASE("Response gates - the share that passes is the probability") {
@@ -222,9 +343,9 @@ TEST_CASE("Response gates - the share that passes is the probability") {
 
   SUBCASE("two gates multiply") {
     Setup two(20000);
-    two.build({regimen("course", 0, 0, 0, 5)}, {},
-              {response("two_gates", {two.id("mild")},
-                        {gate(0.5), gate(0.4)}, 1)});
+    two.build(
+        {regimen("course", 0, 0, 0, 5)}, {},
+        {response("two_gates", {two.id("mild")}, {gate(0.5), gate(0.4)}, 1)});
     triggerAll(two, everyone);
     two.runner->runDailyPass(5);
     // The second gate is decided a day later
@@ -370,8 +491,8 @@ TEST_CASE("Response - the lower priority number is served first") {
             {},
             {response(first_name, {s.id("mild")}, {gate(1.0)}, first_priority,
                       0, 0, 0),
-             response(second_name, {s.id("mild")}, {gate(1.0)},
-                      second_priority, 0, 0, 1)});
+             response(second_name, {s.id("mild")}, {gate(1.0)}, second_priority,
+                      0, 0, 1)});
     triggerAll(s, {0});
     s.runner->runDailyPass(5);
     *blocked = s.stats(0).blocked_by_course + s.stats(1).blocked_by_course;
@@ -553,7 +674,8 @@ TEST_CASE("Response - a stage with no rule is counted and left alone") {
   CHECK(s.epi->treatedPathNoRuleByStage().at(s.id("mild")) == 1);
 }
 
-TEST_CASE("Response - a course already past its onset acts on a new infection") {
+TEST_CASE(
+    "Response - a course already past its onset acts on a new infection") {
   Setup s(1);
   s.build({regimen("course", 0, 0, 1, 20)},
           {{s.rules("- {if_in: exposed, then: [{stage: recovered}]}\n")}},
@@ -607,6 +729,337 @@ TEST_CASE("Response - the state hash sees pending requests and cooldowns") {
   CHECK(some != none);
   CHECK(some == hashOf({2, 0, 1}));
   CHECK(some != hashOf({0, 1, 3}));
+}
+
+// =============================================================================
+// Contacts through residence
+// =============================================================================
+
+TEST_CASE(
+    "Contacts - the household and only the household, the index left out") {
+  Setup s(12);
+  addHouseholds(s, {4, 3, 5}, 2);
+  s.categories = {category("household", {"residence"})};
+  s.build({regimen("course", 0, 0, 0, 5)}, {},
+          {contactResponse("offer", s.id("mild"), {}, 1)});
+  s.runner->resolveContacts();
+  // Person 5 is in the household of ids 4, 5, 6. Person 1 and 3 share their
+  // workplace and must not appear.
+  CHECK(s.runner->contactsOf(s.world.people[5], 0) ==
+        std::vector<PersonId>{4, 6});
+  CHECK(s.runner->contactsOf(s.world.people[0], 0) ==
+        std::vector<PersonId>{1, 2, 3});
+  // A workplace link reaches the workmates instead
+  Setup w(12);
+  addHouseholds(w, {4, 3, 5}, 2);
+  w.categories = {category("colleagues", {"work"})};
+  w.build({regimen("course", 0, 0, 0, 5)}, {},
+          {contactResponse("offer", w.id("mild"), {}, 1)});
+  w.runner->resolveContacts();
+  CHECK(w.runner->contactsOf(w.world.people[5], 0) ==
+        std::vector<PersonId>{1, 3, 7, 9, 11});
+}
+
+TEST_CASE(
+    "Contacts - each once, whatever the order of the venue or the links") {
+  Setup s(12);
+  addHouseholds(s, {4, 3, 5}, 0, true);
+  // The same activity twice must not repeat anybody
+  s.categories = {category("household", {"residence", "residence"})};
+  s.build({regimen("course", 0, 0, 0, 5)}, {},
+          {contactResponse("offer", s.id("mild"), {}, 1)});
+  s.runner->resolveContacts();
+  CHECK(s.runner->contactsOf(s.world.people[8], 0) ==
+        std::vector<PersonId>{7, 9, 10, 11});
+}
+
+TEST_CASE("Contacts - a trigger offers the contacts, not the person") {
+  Setup s(12);
+  addHouseholds(s, {4, 3, 5});
+  s.categories = {category("household", {"residence"})};
+  s.build({regimen("course", 0, 0, 0, 5)}, {},
+          {contactResponse("offer", s.id("mild"), {gate(1.0)}, 1)});
+  s.runner->resolveContacts();
+  triggerAll(s, {5});
+  s.runner->runDailyPass(5);
+  CHECK(s.world.people[4].drug_courses);
+  CHECK(s.world.people[6].drug_courses);
+  CHECK_FALSE(s.world.people[5].drug_courses);
+  CHECK_FALSE(s.world.people[7].drug_courses);
+  CHECK(s.stats().triggered == 1);
+  CHECK(s.stats().contacts_offered == 2);
+  CHECK(s.stats().courses_started == 2);
+  CHECK(s.startDay(4) == 6.0);
+}
+
+TEST_CASE("Contacts - two index cases in one household, one course each") {
+  Setup s(12);
+  addHouseholds(s, {4, 3, 5});
+  s.categories = {category("household", {"residence"})};
+  s.build({regimen("course", 0, 0, 0, 5)}, {},
+          {contactResponse("offer", s.id("mild"), {}, 1)});
+  s.runner->resolveContacts();
+  triggerAll(s, {4, 5});
+  s.runner->runDailyPass(5);
+  // 4 asks for 5 and 6, 5 asks for 4 and 6. Person 6 is asked twice.
+  CHECK(s.stats().requested == 4);
+  CHECK(s.stats().courses_started == 3);
+  CHECK(s.stats().blocked_by_course == 1);
+  CHECK(s.started() == 3);
+}
+
+TEST_CASE("Contacts - the selection filter runs on the contact when decided") {
+  Setup s(12);
+  addHouseholds(s, {4, 3, 5});
+  s.world.people[4].age = 10.0f;
+  s.world.people[6].age = 40.0f;
+  s.categories = {category("household", {"residence"})};
+  ResponseSpec r = contactResponse("offer", s.id("mild"), {gate(1.0)}, 1);
+  r.selection.push_back(criterion("age", ">=", PropertyValue(18)));
+  s.build({regimen("course", 0, 0, 0, 5)}, {}, {r});
+  s.runner->resolveContacts();
+  triggerAll(s, {5});
+  s.runner->runDailyPass(5);
+  CHECK_FALSE(s.world.people[4].drug_courses);
+  CHECK(s.world.people[6].drug_courses);
+  CHECK(s.stats().not_selected == 1);
+  CHECK(s.stats().requested == 1);
+}
+
+TEST_CASE(
+    "Contacts - a venue over max_group_size stops startup, one of another type "
+    "does not count") {
+  const auto message = [](int limit, const std::vector<std::string>& types,
+                          bool big_is_work) {
+    Setup s(12);
+    addHouseholds(s, {4, 3, 5});
+    if (big_is_work) s.world.venues[2].type_id = 1;
+    ContactCategory c = category("household", {"residence"});
+    c.links[0].max_group_size = limit;
+    c.links[0].venue_types = types;
+    s.categories = {c};
+    s.build({regimen("course", 0, 0, 0, 5)}, {},
+            {contactResponse("offer", s.id("mild"), {}, 1)});
+    try {
+      s.runner->resolveContacts();
+    } catch (const std::exception& e) {
+      return std::string(e.what());
+    }
+    return std::string();
+  };
+  CHECK(message(5, {}, false) == "");
+  const std::string over = message(4, {}, false);
+  CHECK(has(over, "venue 2 holds 5 people"));
+  CHECK(has(over, "max_group_size 4"));
+  CHECK(has(over, "1 venues are over"));
+  // The five person venue is a work venue, which the link does not count
+  CHECK(message(4, {"home"}, true) == "");
+  CHECK(has(message(4, {"nonesuch"}, false), "nonesuch"));
+}
+
+TEST_CASE("Contacts - venue_types limits the link to venues of those types") {
+  Setup s(12);
+  addHouseholds(s, {4, 3, 5});
+  s.world.venues[2].type_id = 1;  // the last household is a work venue
+  ContactCategory c = category("household", {"residence"});
+  c.links[0].venue_types = {"home"};
+  s.categories = {c};
+  s.build({regimen("course", 0, 0, 0, 5)}, {},
+          {contactResponse("offer", s.id("mild"), {}, 1)});
+  s.runner->resolveContacts();
+  CHECK(s.runner->contactsOf(s.world.people[0], 0) ==
+        std::vector<PersonId>{1, 2, 3});
+  CHECK(s.runner->contactsOf(s.world.people[8], 0).empty());
+}
+
+TEST_CASE(
+    "Contacts - exclude removes people who match, and keeps the never "
+    "infected") {
+  Setup s(12);
+  addHouseholds(s, {4, 3, 5});
+  s.world.people[1].immunity.natural_acquisition_time = 5.0;  // 1 day ago
+  s.world.people[2].immunity.natural_acquisition_time = 1.0;  // 5 days ago
+  // person 3 never recovered
+  s.categories = {category("household", {"residence"})};
+  ResponseSpec r = contactResponse("offer", s.id("mild"), {gate(1.0)}, 1);
+  r.exclude.push_back(criterion("days_since_recovery", "<", PropertyValue(3)));
+  s.build({regimen("course", 0, 0, 0, 5)}, {}, {r});
+  s.runner->resolveContacts();
+  triggerAll(s, {0});
+  s.runner->runDailyPass(5);
+  CHECK_FALSE(s.world.people[1].drug_courses);
+  CHECK(s.world.people[2].drug_courses);
+  CHECK(s.world.people[3].drug_courses);
+  CHECK(s.stats().not_selected == 1);
+}
+
+TEST_CASE("Contacts - the same people pass in any trigger order") {
+  const auto passers = [](bool reverse) {
+    Setup s(3000);
+    addHouseholds(s, std::vector<int>(1000, 3));
+    s.categories = {category("household", {"residence"})};
+    s.build({regimen("course", 0, 0, 0, 5)}, {},
+            {contactResponse("offer", s.id("mild"), {gate(0.5)}, 1)});
+    s.runner->resolveContacts();
+    std::vector<PersonId> order;
+    for (PersonId i = 0; i < 3000; i += 3) order.push_back(i);
+    if (reverse) std::reverse(order.begin(), order.end());
+    triggerAll(s, order);
+    s.runner->runDailyPass(5);
+    std::set<PersonId> out;
+    for (const auto& p : s.world.people)
+      if (p.drug_courses) out.insert(p.id);
+    return out;
+  };
+  const auto forward = passers(false);
+  CHECK(forward.size() > 500);
+  CHECK(forward == passers(true));
+}
+
+TEST_CASE("Contacts - startup refuses a link it cannot answer") {
+  const auto message = [](const std::function<void(Setup&)>& change,
+                          const std::string& activity = "residence") {
+    Setup s(12);
+    addHouseholds(s, {4, 3, 5});
+    s.categories = {category("household", {activity})};
+    change(s);
+    s.build({regimen("course", 0, 0, 0, 5)}, {},
+            {contactResponse("offer", s.id("mild"), {}, 1)});
+    try {
+      s.runner->resolveContacts();
+    } catch (const std::exception& e) {
+      return std::string(e.what());
+    }
+    return std::string();
+  };
+  CHECK(message([](Setup&) {}) == "");
+  CHECK(has(message([](Setup&) {}, "nonesuch"), "nonesuch"));
+  // A person whose venue is in another geographical unit: the venue is split
+  const auto split =
+      message([](Setup& s) { s.world.people[9].geo_unit_id = 7; });
+  CHECK(has(split, "person 9"));
+  CHECK(has(split, "held whole"));
+  // An activity nobody is registered for, such as one made on the fly
+  const auto nobody = message(
+      [](Setup& s) { s.world.activity_names.push_back("pop_up"); }, "pop_up");
+  CHECK(has(nobody, "pop_up"));
+  CHECK(has(nobody, "no one"));
+  // A selection property this world cannot answer
+  Setup bad(12);
+  addHouseholds(bad, {4, 3, 5});
+  bad.categories = {category("household", {"residence"})};
+  ResponseSpec r = contactResponse("offer", bad.id("mild"), {}, 1);
+  r.selection.push_back(criterion("no_such_property", ">", PropertyValue(1)));
+  bad.build({regimen("course", 0, 0, 0, 5)}, {}, {r});
+  CHECK_THROWS_WITH_AS(bad.runner->resolveContacts(),
+                       doctest::Contains("no_such_property"),
+                       std::runtime_error);
+}
+
+// =============================================================================
+// The last infection record and days_since_recovery
+// =============================================================================
+
+TEST_CASE(
+    "Last infection - set at recovery, absent before and for the never "
+    "infected") {
+  Setup s(2);
+  s.build({regimen("course", 0, 0, 0, 5)}, {}, {});
+  Person& person = s.world.people[0];
+  CHECK(person.immunity.last_trajectory == Immunity::kNoTrajectory);
+  person.infection = s.infect(person, "hospital", 1.0);
+  const int expected = person.infection->getTrajectory().trajectory_index;
+  REQUIRE(expected >= 0);
+  s.epi->trackInfection(person.id);
+  s.day(5);  // still infected: nothing recorded yet
+  REQUIRE(person.infection);
+  CHECK(person.immunity.last_trajectory == Immunity::kNoTrajectory);
+  s.day(12);  // hospital path ends at day 12
+  REQUIRE_FALSE(person.infection);
+  CHECK(person.immunity.last_trajectory == expected);
+  CHECK(person.immunity.last_start_day == 1.0f);
+  CHECK(s.world.people[1].immunity.last_trajectory == Immunity::kNoTrajectory);
+}
+
+TEST_CASE("days_since_recovery - counts from the end of the last infection") {
+  Setup s(3);
+  s.build({regimen("course", 0, 0, 0, 5)}, {}, {});
+  s.world.people[0].immunity.natural_acquisition_time = 3.0;  // recovered
+  s.world.people[1].immunity.natural_acquisition_time = 9.5;  // recently
+  // person 2 never recovered
+  s.world.clock = 10.0;
+  const auto matches = [&](const char* op, double days) {
+    SelectionCriterion c =
+        criterion("days_since_recovery", op, PropertyValue(days));
+    c.resolveOrThrow(s.world, "test");
+    std::set<PersonId> out;
+    for (const auto& p : s.world.people)
+      if (c.evaluate(p, &s.world)) out.insert(p.id);
+    return out;
+  };
+  CHECK(matches(">=", 7.0) == std::set<PersonId>{0});
+  CHECK(matches("<", 1.0) == std::set<PersonId>{1});
+  CHECK(matches("<", 100.0) == std::set<PersonId>{0, 1});
+  CHECK(matches("==", 7.0) == std::set<PersonId>{0});
+  // Never infected: no value, so no condition matches, not even "!="
+  CHECK(matches("!=", 7.0) == std::set<PersonId>{1});
+  s.world.clock = 20.0;
+  CHECK(matches(">=", 7.0) == std::set<PersonId>{0, 1});
+  // A number and a comparison are required
+  SelectionCriterion text =
+      criterion("days_since_recovery", "==", PropertyValue(std::string("x")));
+  CHECK_THROWS_AS(text.resolveOrThrow(s.world, "test"), std::runtime_error);
+  SelectionCriterion in =
+      criterion("days_since_recovery", "in", PropertyValue(1.0));
+  CHECK_THROWS_AS(in.resolveOrThrow(s.world, "test"), std::runtime_error);
+}
+
+TEST_CASE(
+    "Contacts - days_since_recovery in a selection skips the never infected") {
+  Setup s(12);
+  addHouseholds(s, {4, 3, 5});
+  s.world.people[4].immunity.natural_acquisition_time = 1.0;  // 5 days ago
+  s.world.people[6].immunity.natural_acquisition_time = 5.0;  // 1 day ago
+  s.categories = {category("household", {"residence"})};
+  ResponseSpec r = contactResponse("offer", s.id("mild"), {gate(1.0)}, 1);
+  r.selection.push_back(
+      criterion("days_since_recovery", ">=", PropertyValue(3)));
+  s.build({regimen("course", 0, 0, 0, 5)}, {}, {r});
+  s.runner->resolveContacts();
+  triggerAll(s, {5});  // the household's third member never recovered
+  s.runner->runDailyPass(5);
+  CHECK(s.world.people[4].drug_courses);
+  CHECK_FALSE(s.world.people[6].drug_courses);
+  CHECK(s.stats().not_selected == 1);
+}
+
+TEST_CASE("Checkpoint - the last infection record survives a restore") {
+  using namespace june::simulator_fixture;
+  ScopedTestFiles files{"june_last_infection_checkpoint"};
+  {
+    WorldState world;
+    buildSmallWorld(world);
+    Config config = makeSmallWorldConfig(world, "2020-01-10");
+    Simulator simulator(world, config, nullptr,
+                        "tests/configs/simulator_infection_seeds.yaml",
+                        (files.directory() / "written.h5").string());
+    world.people[3].immunity.last_start_day = 2.5f;
+    world.people[3].immunity.last_trajectory = 1;
+    world.people[3].immunity.natural_acquisition_time = 7.0;
+    simulator.writeCheckpoint(2, "2020-01-03");
+  }
+  WorldState world;
+  buildSmallWorld(world);
+  Config config = makeSmallWorldConfig(world, "2020-01-10");
+  Simulator simulator(world, config, nullptr,
+                      "tests/configs/simulator_infection_seeds.yaml",
+                      (files.directory() / "restored.h5").string());
+  simulator.restoreFromCheckpoint(
+      (files.directory() / "checkpoints" / "checkpoint_20200103_day002")
+          .string());
+  CHECK(world.people[3].immunity.last_start_day == 2.5f);
+  CHECK(world.people[3].immunity.last_trajectory == 1);
+  CHECK(world.people[4].immunity.last_trajectory == Immunity::kNoTrajectory);
 }
 
 // =============================================================================
@@ -666,10 +1119,6 @@ std::string swapped(const std::string& from, const std::string& to) {
   return loadError(body);
 }
 
-bool has(const std::string& message, const std::string& text) {
-  return message.find(text) != std::string::npos;
-}
-
 }  // namespace
 
 TEST_CASE("Response file - a good file loads with every field") {
@@ -681,8 +1130,9 @@ TEST_CASE("Response file - a good file loads with every field") {
   REQUIRE(config.responses.size() == 2);
   const ResponseSpec& r = config.responses[0];
   CHECK(r.name == "treat_cases");
-  CHECK(r.enters == std::vector<uint16_t>{disease.getSymptomId("mild"),
-                                          disease.getSymptomId("hospitalised")});
+  CHECK(r.enters ==
+        std::vector<uint16_t>{disease.getSymptomId("mild"),
+                              disease.getSymptomId("hospitalised")});
   REQUIRE(r.gates.size() == 2);
   CHECK(r.gates[0].days_after == 2);
   CHECK(r.gates[0].probability.rows.at(0).probability == 0.5);
@@ -713,20 +1163,107 @@ TEST_CASE("Response file - every bad response is refused with a reason") {
   CHECK(has(swapped("{probability: 0.5, days_after: 2}",
                     "{probabilty: 0.5, days_after: 2}"),
             "probabilty"));
-  CHECK(has(swapped("subjects: self\n    gates", "subjects: contacts\n    gates"),
-            "contacts"));
-  CHECK(has(swapped("when: {enters: [asymptomatic]}",
-                    "when: {test_positive: any}"),
-            "test_positive"));
+  CHECK(
+      has(swapped("subjects: self\n    gates", "subjects: contacts\n    gates"),
+          "contacts"));
+  CHECK(has(
+      swapped("when: {enters: [asymptomatic]}", "when: {test_positive: any}"),
+      "test_positive"));
   CHECK(has(swapped("action: {give_drug: {drug: av, regimen: treatment}}\n"
                     "    priority: 2",
                     "action: {request_test: pcr}\n    priority: 2"),
             "request_test"));
-  CHECK(has(swapped("    subjects: self\n    action", "    action"),
-            "subjects"));
-  CHECK(has(swapped("    priority: 2\n    cooldown_days: 3\n",
-                    "    priority: 2\n    cooldown_days: 3\n    active_when: x\n"),
-            "active_when"));
+  CHECK(
+      has(swapped("    subjects: self\n    action", "    action"), "subjects"));
+  CHECK(has(
+      swapped("    priority: 2\n    cooldown_days: 3\n",
+              "    priority: 2\n    cooldown_days: 3\n    active_when: x\n"),
+      "active_when"));
+}
+
+namespace {
+
+std::string contactFile(const std::string& categories,
+                        const std::string& subjects) {
+  std::string body = kGoodFile;
+  const std::string head = "responses:\n";
+  body.replace(body.find(head), head.size(), categories + head);
+  const size_t at = body.find("    subjects: self\n    action");
+  REQUIRE(at != std::string::npos);
+  body.replace(at, std::string("    subjects: self\n").size(), subjects);
+  return body;
+}
+
+const char* kCategories =
+    "contact_categories:\n"
+    "  household:\n"
+    "    links:\n"
+    "      - {shared_venue: residence, max_group_size: 50, venue_types: "
+    "[household]}\n";
+
+}  // namespace
+
+TEST_CASE("Response file - contact categories and contact subjects") {
+  ScopedTestFiles files("june_response_loader");
+  const auto file = files.write(
+      "case_response.yaml",
+      contactFile(kCategories,
+                  "    subjects:\n      contacts: household\n      selection:\n"
+                  "        - {property: age, operator: '>=', value: 18}\n"
+                  "      exclude:\n"
+                  "        - {property: days_since_recovery, operator: '<', "
+                  "value: 30}\n"));
+  Disease disease = DiseaseLoader::loadFromYAML(kDiseaseFile);
+  const CaseResponseConfig config =
+      CaseResponseLoader::load(file.string(), disease);
+  REQUIRE(config.contact_categories.size() == 1);
+  CHECK(config.contact_categories[0].name == "household");
+  REQUIRE(config.contact_categories[0].links.size() == 1);
+  CHECK(config.contact_categories[0].links[0].activity == "residence");
+  CHECK(config.contact_categories[0].links[0].max_group_size == 50);
+  CHECK(config.contact_categories[0].links[0].venue_types ==
+        std::vector<std::string>{"household"});
+  CHECK(config.responses[0].contact_category == -1);
+  CHECK(config.responses[1].contact_category == 0);
+  REQUIRE(config.responses[1].selection.size() == 1);
+  CHECK(config.responses[1].selection[0].property_path == "age");
+  REQUIRE(config.responses[1].exclude.size() == 1);
+  CHECK(config.responses[1].exclude[0].property_path == "days_since_recovery");
+}
+
+TEST_CASE("Response file - every bad contact category or subject is refused") {
+  const std::string contacts = "    subjects: {contacts: household}\n";
+  CHECK(loadError(contactFile(kCategories, contacts)) == "");
+  CHECK(has(
+      loadError(contactFile(kCategories, "    subjects: {contacts: nobody}\n")),
+      "nobody"));
+  CHECK(has(loadError(contactFile(kCategories,
+                                  "    subjects: {contacts: household, "
+                                  "lookback_from: onset}\n")),
+            "lookback_from"));
+  CHECK(has(
+      loadError(contactFile(kCategories, "    subjects: {selection: []}\n")),
+      "contacts"));
+  CHECK(has(
+      loadError(contactFile("contact_categories:\n  household:\n    links:\n"
+                            "      - {network: friends}\n",
+                            contacts)),
+      "network"));
+  CHECK(has(
+      loadError(contactFile("contact_categories:\n  household:\n    links:\n"
+                            "      - {shared_venue: residence, max_group_size: "
+                            "5, same_subset: true}\n",
+                            contacts)),
+      "same_subset"));
+  CHECK(
+      has(loadError(contactFile(
+              "contact_categories:\n  household:\n    links: []\n", contacts)),
+          "links"));
+  CHECK(has(loadError(contactFile(std::string(kCategories) +
+                                      "  household:\n    links:\n"
+                                      "      - {shared_venue: work}\n",
+                                  contacts)),
+            "household"));
 }
 
 // =============================================================================

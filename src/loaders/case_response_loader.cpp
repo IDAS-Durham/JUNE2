@@ -93,6 +93,60 @@ int readDays(const YAML::Node& node, const std::string& where, int lowest) {
   return value;
 }
 
+// Read the `contact_categories` block. Only links the engine runs are accepted.
+void parseContactCategories(const YAML::Node& node,
+                            CaseResponseConfig& config) {
+  if (!node) return;
+  if (!node.IsMap())
+    throw std::runtime_error(
+        "contact_categories must be a map keyed by category name");
+  for (const auto& kv : node) {
+    ContactCategory category;
+    category.name = kv.first.as<std::string>();
+    const std::string where = "contact category '" + category.name + "'";
+    for (const auto& other : config.contact_categories)
+      if (other.name == category.name)
+        throw std::runtime_error(where + " is defined twice");
+    rejectUnknownKeys(kv.second, {"links"}, where + ": ");
+    const YAML::Node& links = kv.second["links"];
+    if (!links || !links.IsSequence() || links.size() == 0)
+      throw std::runtime_error(where +
+                               " needs 'links', a list of at least one");
+    for (const auto& link : links) {
+      rejectUnknownKeys(link, {"shared_venue", "max_group_size", "venue_types"},
+                        where + " link: ");
+      if (!link["shared_venue"] || !link["shared_venue"].IsScalar())
+        throw std::runtime_error(
+            where + " link needs 'shared_venue', an activity name");
+      ContactLink parsed;
+      parsed.activity = link["shared_venue"].Scalar();
+      // A shared venue is only a contact list if it is small enough to offer
+      // to everyone in it, so the author states how large one may be
+      if (!link["max_group_size"])
+        throw std::runtime_error(where + " link needs 'max_group_size'");
+      try {
+        parsed.max_group_size = link["max_group_size"].as<int>();
+      } catch (const YAML::Exception&) {
+        parsed.max_group_size = 0;
+      }
+      if (parsed.max_group_size < 1)
+        throw std::runtime_error(
+            where + " link max_group_size must be a whole number, at least 1");
+      if (link["venue_types"]) {
+        if (!link["venue_types"].IsSequence() ||
+            link["venue_types"].size() == 0)
+          throw std::runtime_error(where +
+                                   " link venue_types must be a list of at "
+                                   "least one venue type");
+        for (const auto& type : link["venue_types"])
+          parsed.venue_types.push_back(type.as<std::string>());
+      }
+      category.links.push_back(std::move(parsed));
+    }
+    config.contact_categories.push_back(std::move(category));
+  }
+}
+
 // Read the `responses` block. Only the parts the engine runs are accepted: a
 // key for something not built yet is an error and not a silent no-op.
 void parseResponses(const YAML::Node& node, CaseResponseConfig& config,
@@ -143,11 +197,35 @@ void parseResponses(const YAML::Node& node, CaseResponseConfig& config,
       r.enters.push_back(found->id);
     }
 
-    // subjects: self
-    if (!n["subjects"].IsScalar() || n["subjects"].Scalar() != "self")
-      throw std::runtime_error(where + " subjects '" +
-                               YAML::Dump(n["subjects"]) +
-                               "' is not built yet, only 'self' is");
+    // subjects: self, or a map naming a contact category
+    const YAML::Node& subjects = n["subjects"];
+    if (subjects.IsMap()) {
+      rejectUnknownKeys(subjects, {"contacts", "selection", "exclude"},
+                        where + " subjects: ");
+      if (!subjects["contacts"] || !subjects["contacts"].IsScalar())
+        throw std::runtime_error(where +
+                                 " subjects needs 'contacts', the name of a "
+                                 "contact category");
+      const std::string category = subjects["contacts"].Scalar();
+      for (size_t c = 0; c < config.contact_categories.size(); ++c)
+        if (config.contact_categories[c].name == category)
+          r.contact_category = static_cast<int>(c);
+      if (r.contact_category < 0)
+        throw std::runtime_error(where + " subjects name contact category '" +
+                                 category +
+                                 "', which the file does not define");
+      try {
+        config_detail::parseSelectionCriteria(subjects["selection"],
+                                              r.selection);
+        config_detail::parseSelectionCriteria(subjects["exclude"], r.exclude);
+      } catch (const std::exception& e) {
+        throw std::runtime_error(where +
+                                 " subjects selection or exclude: " + e.what());
+      }
+    } else if (!subjects.IsScalar() || subjects.Scalar() != "self") {
+      throw std::runtime_error(where + " subjects '" + YAML::Dump(subjects) +
+                               "' must be 'self' or a map with 'contacts'");
+    }
 
     // gates
     if (n["gates"]) {
@@ -219,7 +297,7 @@ CaseResponseConfig load(const std::string& path, const Disease& disease) {
     const YAML::Node root = YAML::LoadFile(path);
     CaseResponseConfig config;
     if (!root) return config;
-    rejectUnknownKeys(root, {"drugs", "responses"}, "");
+    rejectUnknownKeys(root, {"drugs", "contact_categories", "responses"}, "");
 
     // Drug names first, so compatible_with can point at any of them
     std::vector<std::string> names;
@@ -288,6 +366,7 @@ CaseResponseConfig load(const std::string& path, const Disease& disease) {
       }
       config.drugs.push_back(std::move(drug));
     }
+    parseContactCategories(root["contact_categories"], config);
     parseResponses(root["responses"], config, disease,
                    std::filesystem::path(path).parent_path());
     return config;

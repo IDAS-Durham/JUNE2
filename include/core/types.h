@@ -10,21 +10,21 @@
 #include <vector>
 
 #include "core/applicable_policy_state.h"
+#include "epidemiology/drug_course.h"
 #include "epidemiology/emission/emission_record.h"
 #include "epidemiology/transmission/transmission_record.h"
-#include "epidemiology/drug_course.h"
 #include "epidemiology/vaccine.h"
 
 namespace june {
 
 // Variant type for dynamic properties
 using PropertyValue =
-    std::variant<std::monostate,       // None/null
-                 bool,                 // Boolean
-                 int32_t,              // Integer
-                 double,               // Double
-                 std::string,          // String
-                 std::vector<int32_t>,     // List of ints (e.g. social_contacts)
+    std::variant<std::monostate,        // None/null
+                 bool,                  // Boolean
+                 int32_t,               // Integer
+                 double,                // Double
+                 std::string,           // String
+                 std::vector<int32_t>,  // List of ints (e.g. social_contacts)
                  std::vector<std::string>  // List of strings (e.g. unit names)
                  >;
 
@@ -165,6 +165,12 @@ struct Immunity {
   double natural_level = 0.0;
   double natural_acquisition_time = -1.0;
   double natural_waning_rate = 0.0;
+
+  // The infection that last ended in recovery: the day it began and the
+  // position of its Trajectory in the disease. kNoTrajectory until then.
+  static constexpr uint8_t kNoTrajectory = 255;
+  float last_start_day = 0.0f;
+  uint8_t last_trajectory = kNoTrajectory;
 
   // Get natural immunity level at given time
   double getNaturalLevel(double current_time) const {
@@ -394,8 +400,9 @@ struct Person {
 };
 
 // Person is held per head of population; guard its size against regressions.
-// 160 before the drug course pointer, 168 with it (10.08 GB at 60 million).
-static_assert(sizeof(Person) == 168, "Person size changed");
+// 160 before the drug course pointer, 168 with it, 176 with the last infection
+// record on Immunity (10.56 GB at 60 million).
+static_assert(sizeof(Person) == 176, "Person size changed");
 
 // =============================================================================
 // Subset - A group of people/roles within a venue (e.g., kids or teachers in a

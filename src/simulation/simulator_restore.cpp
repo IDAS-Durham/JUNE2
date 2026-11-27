@@ -144,6 +144,10 @@ size_t overlayShardPopulation(H5::H5File& f, WorldState& world,
       readVec<double>(f, "/population/immunity_natural_acquisition_time", F64);
   auto imm_w =
       readVec<double>(f, "/population/immunity_natural_waning_rate", F64);
+  auto last_start =
+      readVec<double>(f, "/population/immunity_last_start_day", F64);
+  auto last_traj =
+      readVec<uint8_t>(f, "/population/immunity_last_trajectory", U8);
   auto dead = readVec<uint8_t>(f, "/population/is_dead", U8);
   auto dt = readVec<double>(f, "/population/death_time", F64);
   auto m_ps = readMasks(f, "/population/active_symptom_policy_participation",
@@ -164,6 +168,8 @@ size_t overlayShardPopulation(H5::H5File& f, WorldState& world,
     p->immunity.natural_level = imm_l[i];
     p->immunity.natural_acquisition_time = imm_a[i];
     p->immunity.natural_waning_rate = imm_w[i];
+    p->immunity.last_start_day = static_cast<float>(last_start[i]);
+    p->immunity.last_trajectory = last_traj[i];
     p->is_dead = dead[i] != 0;
     p->death_time = dt[i];
     ApplicablePolicyMasks masks =

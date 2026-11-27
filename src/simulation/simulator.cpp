@@ -234,6 +234,7 @@ void dumpDayHashIfEnabled(int day, int rank, const WorldState& world,
   uint64_t h_trans = 0;
   // Pending response requests and cooldowns, then every drug course
   uint64_t h_resp = h_requests;
+  uint64_t h_last = 0;
   int n_alive = 0;
   int n_infected = 0;
   int n_immune = 0;
@@ -271,6 +272,12 @@ void dumpDayHashIfEnabled(int day, int rank, const WorldState& world,
                   (static_cast<uint64_t>(c.regimen->regimen_index) << 48) ^
                   dbits(c.start_day));
 
+    if (p.immunity.last_trajectory != Immunity::kNoTrajectory)
+      h_last ^=
+          mix64(base ^ 0x1A57ULL ^
+                (static_cast<uint64_t>(p.immunity.last_trajectory) << 32) ^
+                dbits(static_cast<double>(p.immunity.last_start_day)));
+
     if (p.immunity.natural_acquisition_time >= 0.0) {
       n_immune++;
       h_imm ^= mix64(base ^ 0x1EEEEDEDULL ^
@@ -278,13 +285,13 @@ void dumpDayHashIfEnabled(int day, int rank, const WorldState& world,
     }
   }
 
-  uint64_t local_h[5] = {h_dead, h_inf, h_imm, h_trans, h_resp};
-  uint64_t global_h[5] = {h_dead, h_inf, h_imm, h_trans, h_resp};
+  uint64_t local_h[6] = {h_dead, h_inf, h_imm, h_trans, h_resp, h_last};
+  uint64_t global_h[6] = {h_dead, h_inf, h_imm, h_trans, h_resp, h_last};
   int local_n[4] = {n_alive, n_dead, n_infected, n_immune};
   int global_n[4] = {n_alive, n_dead, n_infected, n_immune};
 #ifdef USE_MPI
   if (domain_mgr) {
-    MPI_Allreduce(local_h, global_h, 5, MPI_UINT64_T, MPI_BXOR, MPI_COMM_WORLD);
+    MPI_Allreduce(local_h, global_h, 6, MPI_UINT64_T, MPI_BXOR, MPI_COMM_WORLD);
     MPI_Allreduce(local_n, global_n, 4, MPI_INT, MPI_SUM, MPI_COMM_WORLD);
   }
 #else
@@ -299,7 +306,8 @@ void dumpDayHashIfEnabled(int day, int rank, const WorldState& world,
               << " H_inf=" << std::setw(16) << global_h[1]
               << " H_imm=" << std::setw(16) << global_h[2]
               << " H_trans=" << std::setw(16) << global_h[3]
-              << " H_resp=" << std::setw(16) << global_h[4] << std::endl;
+              << " H_resp=" << std::setw(16) << global_h[4]
+              << " H_last=" << std::setw(16) << global_h[5] << std::endl;
     std::cout.flags(f);
   }
 }
@@ -567,6 +575,7 @@ Simulator::Simulator(WorldState& world, Config& config,
         *drug_manager_, *epidemiology_, world_, *disease_,
         config_.simulation.random_seed);
     response_runner_->resolveGates();
+    response_runner_->resolveContacts();
     if (getRank() == 0) response_runner_->printStartup(std::cout);
     epidemiology_->setResponseRunner(response_runner_.get());
   }

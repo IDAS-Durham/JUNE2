@@ -107,6 +107,10 @@ struct SelectionCriterion {
     // InfectionContext. Paths: "infector_symptom", "transmission_mode".
     INFECTOR_SYMPTOM,
     TRANSMISSION_MODE,
+    // Days from the end of the person's last infection to the world's clock.
+    // A person who never recovered has no value and matches nothing.
+    // Path: "days_since_recovery".
+    DAYS_SINCE_RECOVERY,
   };
 
   // Ancestor-geography membership, one entry per geographical unit, built

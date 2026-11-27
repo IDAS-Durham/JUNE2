@@ -91,6 +91,8 @@ void SelectionCriterion::resolveSyntax() const {
     cached_type = PropertyType::INFECTOR_SYMPTOM;
   } else if (property_path == "transmission_mode") {
     cached_type = PropertyType::TRANSMISSION_MODE;
+  } else if (property_path == "days_since_recovery") {
+    cached_type = PropertyType::DAYS_SINCE_RECOVERY;
   } else if (property_path.compare(0, 19, "partner_in_network(") == 0) {
     size_t open_paren = property_path.find('(');
     size_t close_paren = property_path.find(')', open_paren);
@@ -417,6 +419,13 @@ bool SelectionCriterion::evaluate(
       break;
     case PropertyType::PERSON_ID:
       person_values.push_back(PropertyValue(static_cast<int32_t>(person.id)));
+      break;
+    case PropertyType::DAYS_SINCE_RECOVERY:
+      if (!world) return false;
+      // No value without a recovery, so no operator matches
+      if (person.immunity.natural_acquisition_time >= 0.0)
+        person_values.push_back(PropertyValue(
+            world->clock - person.immunity.natural_acquisition_time));
       break;
     case PropertyType::ACTIVITY_LENGTH:
       if (!world) return false;
@@ -1296,7 +1305,8 @@ void SelectionCriterion::resolveOrThrow(const WorldState& world,
         "properties.<name>, activities.<name>.length, "
         "activities.<name>.venue_type, "
         "networks.<name>.length, partner_in_network(<n>), "
-        "geo_unit.<LEVEL>, infector_symptom, transmission_mode");
+        "geo_unit.<LEVEL>, infector_symptom, transmission_mode, "
+        "days_since_recovery");
   }
   if (!geo_resolve_error.empty()) {
     throw std::runtime_error(context + ": " + geo_resolve_error);
@@ -1321,6 +1331,21 @@ void SelectionCriterion::resolveOrThrow(const WorldState& world,
       throw std::runtime_error(context + ": '" + property_path +
                                "' compares against a name, not a number");
     }
+  }
+  if (cached_type == PropertyType::DAYS_SINCE_RECOVERY) {
+    const bool numeric = std::holds_alternative<int32_t>(value) ||
+                         std::holds_alternative<double>(value);
+    const bool comparison = cached_operator == Operator::EQUAL ||
+                            cached_operator == Operator::NOT_EQUAL ||
+                            cached_operator == Operator::GREATER ||
+                            cached_operator == Operator::LESS ||
+                            cached_operator == Operator::GREATER_EQUAL ||
+                            cached_operator == Operator::LESS_EQUAL;
+    if (!numeric || !comparison)
+      throw std::runtime_error(
+          context +
+          ": 'days_since_recovery' compares a number of days with == != > < "
+          ">= <=");
   }
   if (cached_type == PropertyType::IS_ALIVE) {
     const auto* as_int = std::get_if<int32_t>(&value);

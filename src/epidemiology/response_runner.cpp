@@ -83,11 +83,168 @@ void ResponseRunner::resolveGates() {
     }
 }
 
+void ResponseRunner::resolveContacts() {
+  auto& config = drugs_.config();
+  // One check per link, in file order, so every rank sums the same list
+  struct LinkCheck {
+    int64_t registered = 0;  // people with a venue for the activity
+    int64_t split = 0;       // venue missing or in another geographical unit
+    int64_t lowest = std::numeric_limits<int64_t>::max();
+    int64_t too_big = 0;  // counted venues over max_group_size
+    int64_t big_venue =
+        std::numeric_limits<int64_t>::max();  // lowest id of those
+    int64_t big_size = 0;                     // its people here
+  };
+  std::vector<LinkCheck> checks;
+  for (auto& category : config.contact_categories)
+    for (auto& link : category.links) {
+      const std::string where = "contact category '" + category.name +
+                                "' link 'shared_venue " + link.activity + "'";
+      const int index = world_.getActivityIndex(link.activity);
+      if (index < 0)
+        throw std::runtime_error(where + ": the world has no activity '" +
+                                 link.activity + "'");
+      link.activity_index = static_cast<int16_t>(index);
+      link.venue_type_ids.clear();
+      for (const std::string& type : link.venue_types) {
+        const auto& names = world_.venue_type_names;
+        const auto at = std::find(names.begin(), names.end(), type);
+        if (at == names.end())
+          throw std::runtime_error(where + ": the world has no venue type '" +
+                                   type + "'");
+        link.venue_type_ids.push_back(static_cast<uint8_t>(at - names.begin()));
+      }
+      LinkCheck check;
+      std::vector<VenueId> counted;  // one entry per registration
+      for (const Person& person : world_.people) {
+        const auto venues =
+            world_.getActivityVenues(person, link.activity_index);
+        if (!venues.empty()) ++check.registered;
+        for (const auto& [venue_id, subset] : venues) {
+          const Venue* venue = world_.getVenue(venue_id);
+          // Held whole by one rank means the venue and its people share a
+          // geographical unit, which fails the same way at any rank count
+          if (venue && venue->geo_unit_id == person.geo_unit_id) {
+            if (link.countsVenueType(venue->type_id))
+              counted.push_back(venue_id);
+            continue;
+          }
+          ++check.split;
+          check.lowest = std::min<int64_t>(check.lowest, person.id);
+        }
+      }
+      // A venue is held whole by one rank, so its count here is complete
+      std::sort(counted.begin(), counted.end());
+      for (size_t lo = 0; lo < counted.size();) {
+        size_t hi = lo;
+        while (hi < counted.size() && counted[hi] == counted[lo]) ++hi;
+        if (static_cast<int>(hi - lo) > link.max_group_size) {
+          ++check.too_big;
+          if (counted[lo] < check.big_venue) {
+            check.big_venue = counted[lo];
+            check.big_size = static_cast<int64_t>(hi - lo);
+          }
+        }
+        lo = hi;
+      }
+      checks.push_back(check);
+    }
+  for (auto& response : config.responses) {
+    for (auto& criterion : response.selection)
+      criterion.resolveOrThrow(
+          world_, "response '" + response.name + "' subjects selection");
+    for (auto& criterion : response.exclude)
+      criterion.resolveOrThrow(
+          world_, "response '" + response.name + "' subjects exclude");
+  }
+
+  size_t at = 0;
+  for (const auto& category : config.contact_categories)
+    for (const auto& link : category.links) {
+      LinkCheck& check = checks[at++];
+      check.registered = mpi_runtime::globalSum(check.registered);
+      check.split = mpi_runtime::globalSum(check.split);
+      check.lowest = mpi_runtime::globalMin(check.lowest);
+      check.too_big = mpi_runtime::globalSum(check.too_big);
+      // Only the rank that holds the lowest such venue knows how big it is
+      const int64_t lowest_big = mpi_runtime::globalMin(check.big_venue);
+      check.big_size = mpi_runtime::globalSum(
+          check.big_venue == lowest_big ? check.big_size : 0);
+      check.big_venue = lowest_big;
+      const std::string where = "contact category '" + category.name +
+                                "' link 'shared_venue " + link.activity + "'";
+      if (check.registered == 0)
+        throw std::runtime_error(
+            where + ": nobody is registered to a venue for activity '" +
+            link.activity +
+            "', so it links no one. Venues made on the fly and transport lines "
+            "have no fixed members and cannot be a link.");
+      if (check.too_big > 0)
+        throw std::runtime_error(
+            where + ": venue " + std::to_string(check.big_venue) + " holds " +
+            std::to_string(check.big_size) +
+            " people, more than max_group_size " +
+            std::to_string(link.max_group_size) + ". " +
+            std::to_string(check.too_big) +
+            " venues are over the limit. Raise max_group_size, or limit the "
+            "link to the venue types that are real groups with venue_types.");
+      if (check.split > 0)
+        throw std::runtime_error(
+            where + ": person " + std::to_string(check.lowest) +
+            " is registered for the activity to a venue that is missing or in "
+            "another geographical unit than the person, so the venue is not "
+            "held whole by one rank. " +
+            std::to_string(check.split) + " registrations checked failed.");
+    }
+}
+
+std::vector<PersonId> ResponseRunner::contactsOf(const Person& index,
+                                                 int category) const {
+  std::vector<PersonId> out;
+  const ContactCategory& cat =
+      drugs_.config().contact_categories.at(static_cast<size_t>(category));
+  for (const ContactLink& link : cat.links)
+    for (const auto& [venue_id, subset] :
+         world_.getActivityVenues(index, link.activity_index)) {
+      const Venue* venue = world_.getVenue(venue_id);
+      if (!venue)
+        throw std::runtime_error("contact category '" + cat.name + "': venue " +
+                                 std::to_string(venue_id) + " of person " +
+                                 std::to_string(index.id) +
+                                 " is not on this rank");
+      if (!link.countsVenueType(venue->type_id)) continue;
+      for (const Subset& part : world_.getSubsets(*venue))
+        for (const PersonId id : world_.getSubsetMembers(part)) {
+          if (id == index.id) continue;
+          // A subset can list people from other ranks, such as staff who live
+          // elsewhere. Everyone registered to this venue for a linked activity
+          // is on this rank, which resolveContacts checks, so they are not
+          // contacts through it.
+          const Person* member = world_.getPerson(id);
+          if (!member) continue;
+          // A member may be in the venue's subsets for another activity
+          for (const auto& [theirs, their_subset] :
+               world_.getActivityVenues(*member, link.activity_index))
+            if (theirs == venue_id) {
+              out.push_back(id);
+              break;
+            }
+        }
+    }
+  std::sort(out.begin(), out.end());
+  out.erase(std::unique(out.begin(), out.end()), out.end());
+  return out;
+}
+
 void ResponseRunner::printStartup(std::ostream& out) const {
   for (const auto& r : drugs_.config().responses) {
     out << "[response] " << r.name << ": on entering";
     for (const uint16_t id : r.enters)
       out << " " << disease_.getSymptomName(id);
+    if (r.contact_category >= 0)
+      out << ", to contacts in '"
+          << drugs_.config().contact_categories.at(r.contact_category).name
+          << "'";
     const DrugSpec& drug = drugs_.config().drugs.at(r.drug_index);
     out << ", give " << drug.name << "/"
         << drug.regimens.at(r.regimen_index).name << ", priority " << r.priority
@@ -126,8 +283,24 @@ void ResponseRunner::onEnter(
     p.response = static_cast<int32_t>(r);
     const auto& gates = responses[r].gates;
     p.due = day_ + (gates.empty() ? 1 : gates[0].delayDays()) - 1;
-    pending_.push_back(p);
     ++counters_.responses[r].triggered;
+    if (responses[r].contact_category < 0) {
+      pending_.push_back(p);
+      continue;
+    }
+    // One request for each contact of the person who triggered
+    const Person* index = world_.getPerson(person);
+    if (!index)
+      throw std::runtime_error("response '" + responses[r].name + "': person " +
+                               std::to_string(person) +
+                               " triggered on a rank that does not hold them");
+    p.index_case = person;
+    for (const PersonId contact :
+         contactsOf(*index, responses[r].contact_category)) {
+      p.person = contact;
+      pending_.push_back(p);
+      ++counters_.responses[r].contacts_offered;
+    }
   }
 }
 
@@ -220,6 +393,13 @@ void ResponseRunner::serveGate(const Pending& p, int day) {
     ++stats.dropped_dead;
     return;
   }
+  if (p.gate == 0 &&
+      (!matchesAllCriteria(*person, response.selection, &world_) ||
+       (!response.exclude.empty() &&
+        matchesAllCriteria(*person, response.exclude, &world_)))) {
+    ++stats.not_selected;
+    return;
+  }
   if (p.gate < response.gates.size()) {
     const auto probability =
         response.gates[p.gate].probability.probability(*person, world_);
@@ -284,6 +464,8 @@ void ResponseRunner::serveGate(const Pending& p, int day) {
 }
 
 void ResponseRunner::runDailyPass(int day) {
+  // The pass is the end of the day
+  world_.clock = day + 1.0;
   const auto& responses = drugs_.config().responses;
   std::vector<Pending> due;
   const auto split =
@@ -402,6 +584,8 @@ void ResponseRunner::printRunSummary(std::ostream& out) const {
     for (const int64_t f : c.failed_gate) failed.push_back(total(f));
     const int64_t dropped = total(c.dropped_dead);
     const int64_t skips = total(c.cooldown_skips);
+    const int64_t offered = total(c.contacts_offered);
+    const int64_t refused = total(c.not_selected);
     const int64_t requested = total(c.requested);
     const int64_t blocked = total(c.blocked_by_course);
     const int64_t started = total(c.courses_started);
@@ -410,6 +594,8 @@ void ResponseRunner::printRunSummary(std::ostream& out) const {
     out << "[response] " << responses[r].name << ": triggered " << triggered;
     for (size_t g = 0; g < failed.size(); ++g)
       out << ", failed gate " << g + 1 << ": " << failed[g];
+    if (responses[r].contact_category >= 0)
+      out << ", contacts offered " << offered << ", not selected " << refused;
     out << ", dropped (dead) " << dropped << ", cooldown skips " << skips
         << ", requested " << requested << ", blocked by course " << blocked
         << ", courses started " << started << " (" << on_infected

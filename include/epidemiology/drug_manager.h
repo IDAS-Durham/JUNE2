@@ -24,6 +24,7 @@ struct DrugSpec {
 
 struct CaseResponseConfig {
   std::vector<DrugSpec> drugs;
+  std::vector<ContactCategory> contact_categories;
   std::vector<ResponseSpec> responses;
 };
 
