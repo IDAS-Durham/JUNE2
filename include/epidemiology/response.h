@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "core/config.h"
+#include "epidemiology/vaccine.h"
 
 namespace june {
 
@@ -32,6 +33,34 @@ struct ContactCategory {
   std::vector<ContactLink> links;
 };
 
+// A named kind of test. A person who is infected tests positive with the
+// sensitivity at their days since infection, times the test_height of their
+// Trajectory. A person never infected tests positive at 1 - specificity. The
+// curve has the shape of a vaccine dose: nothing before onset, a ramp to the
+// peak, the peak until waning, a fall to `after_finished` by the finish.
+struct TestSpec {
+  std::string name;
+  double specificity = 1.0;
+  int result_days_after = 1;
+  double days_to_onset = 0.0;
+  double days_to_effective = 0.0;
+  double days_to_waning = 0.0;
+  double days_to_finished = 0.0;
+  double peak = 1.0;
+  double after_finished = 0.0;
+
+  // Every step costs at least a day, so 0 and 1 both mean the next day
+  int resultDelayDays() const { return std::max(result_days_after, 1); }
+  double sensitivity(double days_since_infection) const {
+    return milestoneCurve(days_since_infection, days_to_onset,
+                          days_to_effective, days_to_waning, days_to_finished,
+                          peak, after_finished);
+  }
+};
+
+// Where a lookback counts back from when a person has no symptom onset
+enum class IfNoOnset : uint8_t { SampleDay = 0, ResponseDay = 1 };
+
 // One step a person must pass in a response. The probability takes the forms of
 // a vaccine uptake (a number, filter rows or a CSV), and with none every person
 // passes. `days_after` is the wait before this step is decided, and every step
@@ -50,6 +79,16 @@ struct ResponseSpec {
   std::string name;
   // Symptom tags: the response fires on the first entry into any of them
   std::vector<uint16_t> enters;
+  // Or it fires when a positive test result comes back, for a test requested
+  // by one of `requested_by` (indices of responses) or by any response
+  bool on_test_positive = false;
+  bool requested_by_any = false;
+  std::vector<int> requested_by;
+  // A positive result for someone who has died still traces their contacts
+  bool trace_if_dead = false;
+  // The lookback counts back from the person's symptom onset
+  bool lookback_onset = false;
+  IfNoOnset if_no_onset = IfNoOnset::SampleDay;
   std::vector<ResponseGate> gates;
   // Who is offered: -1 is the person who triggered, otherwise the index of a
   // contact category and the household-style lookup of their contacts
@@ -61,6 +100,8 @@ struct ResponseSpec {
   std::vector<SelectionCriterion> exclude;
   int drug_index = -1;
   int regimen_index = -1;
+  // The action is a test sample when this is set, and no drug is given
+  int test_index = -1;
   // Same day requests for one person are served in this order, lowest first.
   // Unique across responses, so the order never depends on a name.
   int priority = 0;

@@ -93,6 +93,57 @@ int readDays(const YAML::Node& node, const std::string& where, int lowest) {
   return value;
 }
 
+// Read the `tests` block: a specificity, the days from sample to result and a
+// sensitivity curve over days since infection with the shape of a vaccine dose.
+void parseTests(const YAML::Node& node, CaseResponseConfig& config) {
+  if (!node) return;
+  if (!node.IsMap())
+    throw std::runtime_error("tests must be a map keyed by test name");
+  for (const auto& kv : node) {
+    TestSpec t;
+    t.name = kv.first.as<std::string>();
+    const std::string where = "test '" + t.name + "'";
+    for (const auto& other : config.tests)
+      if (other.name == t.name)
+        throw std::runtime_error(where + " is defined twice");
+    rejectUnknownKeys(kv.second,
+                      {"specificity", "result_days_after", "sensitivity"},
+                      where + ": ");
+    for (const char* required :
+         {"specificity", "result_days_after", "sensitivity"})
+      if (!kv.second[required])
+        throw std::runtime_error(where + ": missing required field '" +
+                                 required + "'");
+    t.specificity =
+        readUnitInterval(kv.second["specificity"], where + " specificity");
+    t.result_days_after = readDays(kv.second["result_days_after"],
+                                   where + " result_days_after", 0);
+    const YAML::Node& s = kv.second["sensitivity"];
+    const std::string curve = where + " sensitivity";
+    rejectUnknownKeys(s,
+                      {"peak", "days_to_onset", "days_to_effective",
+                       "days_to_waning", "days_to_finished", "after_finished"},
+                      curve + ": ");
+    for (const char* required :
+         {"peak", "days_to_effective", "days_to_waning", "days_to_finished"})
+      if (!s[required])
+        throw std::runtime_error(curve + ": missing required field '" +
+                                 required + "'");
+    t.peak = readUnitInterval(s["peak"], curve + " peak");
+    if (s["after_finished"])
+      t.after_finished =
+          readUnitInterval(s["after_finished"], curve + " after_finished");
+    t.days_to_effective = requireDays(s, "days_to_effective", curve);
+    t.days_to_waning = requireDays(s, "days_to_waning", curve);
+    t.days_to_finished = requireDays(s, "days_to_finished", curve);
+    if (s["days_to_onset"]) t.days_to_onset = s["days_to_onset"].as<double>();
+    config_detail::checkMilestoneOrder(t.days_to_onset, t.days_to_effective,
+                                       t.days_to_waning, t.days_to_finished,
+                                       curve);
+    config.tests.push_back(std::move(t));
+  }
+}
+
 // Read the `contact_categories` block. Only links the engine runs are accepted.
 void parseContactCategories(const YAML::Node& node,
                             CaseResponseConfig& config) {
@@ -162,46 +213,78 @@ void parseResponses(const YAML::Node& node, CaseResponseConfig& config,
       in_some_trajectory.insert(stage.symptom_tag);
 
   std::map<int, std::string> priorities;
+  std::vector<std::pair<int, std::vector<std::string>>> requested_names;
+  int responses_seen = 0;
   for (const auto& kv : node) {
     ResponseSpec r;
     r.name = kv.first.as<std::string>();
     const std::string where = "response '" + r.name + "'";
     const YAML::Node& n = kv.second;
-    rejectUnknownKeys(
-        n, {"when", "subjects", "gates", "action", "priority", "cooldown_days"},
-        where + ": ");
+    rejectUnknownKeys(n,
+                      {"when", "subjects", "gates", "action", "priority",
+                       "cooldown_days", "trace_if_dead"},
+                      where + ": ");
     for (const char* required :
          {"when", "subjects", "action", "priority", "cooldown_days"})
       if (!n[required])
         throw std::runtime_error(where + ": missing required field '" +
                                  required + "'");
 
-    // when: enters
+    // when: enters, or test_positive
     const YAML::Node& when = n["when"];
-    rejectUnknownKeys(when, {"enters"}, where + " when: ");
-    if (!when["enters"] || !when["enters"].IsSequence() ||
-        when["enters"].size() == 0)
+    rejectUnknownKeys(when, {"enters", "test_positive"}, where + " when: ");
+    if (when["enters"].IsDefined() == when["test_positive"].IsDefined())
       throw std::runtime_error(
-          where + " when needs 'enters', a list of at least one stage");
-    for (const auto& tag_node : when["enters"]) {
-      const std::string tag = tag_node.as<std::string>();
-      const SymptomTag* found = disease.findSymptomTag(tag);
-      if (!found)
-        throw std::runtime_error(where + " enters '" + tag +
-                                 "' is not a stage of disease '" +
-                                 disease.getName() + "'");
-      if (!in_some_trajectory.count(tag))
-        throw std::runtime_error(where + " enters '" + tag +
-                                 "' is in no Trajectory of disease '" +
-                                 disease.getName() + "', so it never fires");
-      r.enters.push_back(found->id);
+          where + " when needs exactly one of 'enters' and 'test_positive'");
+    if (when["test_positive"]) {
+      const YAML::Node& positive = when["test_positive"];
+      r.on_test_positive = true;
+      rejectUnknownKeys(positive, {"requested_by"},
+                        where + " when test_positive: ");
+      const YAML::Node& by = positive["requested_by"];
+      if (!by)
+        throw std::runtime_error(
+            where +
+            " when test_positive needs 'requested_by': a list of the "
+            "responses whose tests count, or the word any. Leaving it out "
+            "would let any test start this response");
+      if (by.IsScalar() && by.Scalar() == "any") {
+        r.requested_by_any = true;
+      } else if (by.IsSequence() && by.size() > 0) {
+        std::vector<std::string> names;
+        for (const auto& name : by) names.push_back(name.as<std::string>());
+        requested_names.push_back({responses_seen, std::move(names)});
+      } else {
+        throw std::runtime_error(
+            where +
+            " requested_by must be a list of response names, or the word any");
+      }
+    } else {
+      if (!when["enters"].IsSequence() || when["enters"].size() == 0)
+        throw std::runtime_error(
+            where + " when needs 'enters', a list of at least one stage");
+      for (const auto& tag_node : when["enters"]) {
+        const std::string tag = tag_node.as<std::string>();
+        const SymptomTag* found = disease.findSymptomTag(tag);
+        if (!found)
+          throw std::runtime_error(where + " enters '" + tag +
+                                   "' is not a stage of disease '" +
+                                   disease.getName() + "'");
+        if (!in_some_trajectory.count(tag))
+          throw std::runtime_error(where + " enters '" + tag +
+                                   "' is in no Trajectory of disease '" +
+                                   disease.getName() + "', so it never fires");
+        r.enters.push_back(found->id);
+      }
     }
 
     // subjects: self, or a map naming a contact category
     const YAML::Node& subjects = n["subjects"];
     if (subjects.IsMap()) {
-      rejectUnknownKeys(subjects, {"contacts", "selection", "exclude"},
-                        where + " subjects: ");
+      rejectUnknownKeys(
+          subjects,
+          {"contacts", "selection", "exclude", "lookback_from", "if_no_onset"},
+          where + " subjects: ");
       if (!subjects["contacts"] || !subjects["contacts"].IsScalar())
         throw std::runtime_error(where +
                                  " subjects needs 'contacts', the name of a "
@@ -222,9 +305,60 @@ void parseResponses(const YAML::Node& node, CaseResponseConfig& config,
         throw std::runtime_error(where +
                                  " subjects selection or exclude: " + e.what());
       }
+      if (subjects["lookback_from"]) {
+        if (subjects["lookback_from"].Scalar() != "onset")
+          throw std::runtime_error(where + " subjects lookback_from '" +
+                                   subjects["lookback_from"].Scalar() +
+                                   "' is not one the engine knows. Known: "
+                                   "onset");
+        if (!subjects["if_no_onset"])
+          throw std::runtime_error(
+              where +
+              " subjects lookback_from: onset needs 'if_no_onset', "
+              "sample_day or response_day, for a person with no onset");
+        r.lookback_onset = true;
+        const std::string fallback = subjects["if_no_onset"].Scalar();
+        if (fallback == "sample_day") {
+          if (!r.on_test_positive)
+            throw std::runtime_error(
+                where +
+                " subjects if_no_onset 'sample_day': a response that fires "
+                "on entering a stage has no sample. Use response_day");
+          r.if_no_onset = IfNoOnset::SampleDay;
+        } else if (fallback == "response_day") {
+          r.if_no_onset = IfNoOnset::ResponseDay;
+        } else {
+          throw std::runtime_error(where + " subjects if_no_onset '" +
+                                   fallback +
+                                   "' is not one the engine knows. Known: "
+                                   "sample_day, response_day");
+        }
+      } else if (subjects["if_no_onset"]) {
+        throw std::runtime_error(where +
+                                 " subjects has 'if_no_onset' without "
+                                 "'lookback_from'");
+      }
     } else if (!subjects.IsScalar() || subjects.Scalar() != "self") {
       throw std::runtime_error(where + " subjects '" + YAML::Dump(subjects) +
                                "' must be 'self' or a map with 'contacts'");
+    }
+    if (n["trace_if_dead"]) {
+      try {
+        r.trace_if_dead = n["trace_if_dead"].as<bool>();
+      } catch (const YAML::Exception&) {
+        throw std::runtime_error(where +
+                                 " trace_if_dead must be true or false");
+      }
+      if (r.trace_if_dead && !r.on_test_positive)
+        throw std::runtime_error(
+            where +
+            " has trace_if_dead, which only a test_positive response "
+            "can use");
+      if (r.trace_if_dead && r.contact_category < 0)
+        throw std::runtime_error(
+            where +
+            " has trace_if_dead but its subjects are 'self': a dead "
+            "person has nothing to trace");
     }
 
     // gates
@@ -248,31 +382,50 @@ void parseResponses(const YAML::Node& node, CaseResponseConfig& config,
       }
     }
 
-    // action: give_drug
+    // action: give_drug, or request_test
     const YAML::Node& action = n["action"];
-    rejectUnknownKeys(action, {"give_drug"}, where + " action: ");
-    const YAML::Node& give = action["give_drug"];
-    if (!give) throw std::runtime_error(where + " action needs 'give_drug'");
-    rejectUnknownKeys(give, {"drug", "regimen"}, where + " give_drug: ");
-    for (const char* required : {"drug", "regimen"})
-      if (!give[required])
-        throw std::runtime_error(where + " give_drug needs '" + required + "'");
-    const std::string drug_name = give["drug"].as<std::string>();
-    const std::string regimen_name = give["regimen"].as<std::string>();
-    for (size_t d = 0; d < config.drugs.size(); ++d) {
-      if (config.drugs[d].name != drug_name) continue;
-      r.drug_index = static_cast<int>(d);
-      for (size_t k = 0; k < config.drugs[d].regimens.size(); ++k)
-        if (config.drugs[d].regimens[k].name == regimen_name)
-          r.regimen_index = static_cast<int>(k);
+    rejectUnknownKeys(action, {"give_drug", "request_test"},
+                      where + " action: ");
+    if (action["give_drug"].IsDefined() == action["request_test"].IsDefined())
+      throw std::runtime_error(
+          where +
+          " action needs exactly one of 'give_drug' and 'request_test'");
+    if (action["request_test"]) {
+      const YAML::Node& request = action["request_test"];
+      rejectUnknownKeys(request, {"test"}, where + " request_test: ");
+      if (!request["test"] || !request["test"].IsScalar())
+        throw std::runtime_error(where + " request_test needs 'test'");
+      const std::string test_name = request["test"].Scalar();
+      for (size_t t = 0; t < config.tests.size(); ++t)
+        if (config.tests[t].name == test_name)
+          r.test_index = static_cast<int>(t);
+      if (r.test_index < 0)
+        throw std::runtime_error(where + " requests test '" + test_name +
+                                 "', which the file does not define");
+    } else {
+      const YAML::Node& give = action["give_drug"];
+      rejectUnknownKeys(give, {"drug", "regimen"}, where + " give_drug: ");
+      for (const char* required : {"drug", "regimen"})
+        if (!give[required])
+          throw std::runtime_error(where + " give_drug needs '" + required +
+                                   "'");
+      const std::string drug_name = give["drug"].as<std::string>();
+      const std::string regimen_name = give["regimen"].as<std::string>();
+      for (size_t d = 0; d < config.drugs.size(); ++d) {
+        if (config.drugs[d].name != drug_name) continue;
+        r.drug_index = static_cast<int>(d);
+        for (size_t k = 0; k < config.drugs[d].regimens.size(); ++k)
+          if (config.drugs[d].regimens[k].name == regimen_name)
+            r.regimen_index = static_cast<int>(k);
+      }
+      if (r.drug_index < 0)
+        throw std::runtime_error(where + " gives drug '" + drug_name +
+                                 "', which the file does not define");
+      if (r.regimen_index < 0)
+        throw std::runtime_error(where + " gives drug '" + drug_name +
+                                 "' regimen '" + regimen_name +
+                                 "', which the drug does not have");
     }
-    if (r.drug_index < 0)
-      throw std::runtime_error(where + " gives drug '" + drug_name +
-                               "', which the file does not define");
-    if (r.regimen_index < 0)
-      throw std::runtime_error(where + " gives drug '" + drug_name +
-                               "' regimen '" + regimen_name +
-                               "', which the drug does not have");
 
     r.priority = readDays(n["priority"], where + " priority", 0);
     r.cooldown_days = readDays(n["cooldown_days"], where + " cooldown_days", 0);
@@ -284,6 +437,27 @@ void parseResponses(const YAML::Node& node, CaseResponseConfig& config,
                                "'. Priorities must differ, so the order never "
                                "depends on a name");
     config.responses.push_back(std::move(r));
+    ++responses_seen;
+  }
+
+  // requested_by names are resolved once every response is known. A response
+  // that requests no test can never have one counted.
+  for (auto& [index, names] : requested_names) {
+    ResponseSpec& r = config.responses[static_cast<size_t>(index)];
+    for (const std::string& name : names) {
+      int found = -1;
+      for (size_t k = 0; k < config.responses.size(); ++k)
+        if (config.responses[k].name == name) found = static_cast<int>(k);
+      if (found < 0)
+        throw std::runtime_error("response '" + r.name +
+                                 "' requested_by names '" + name +
+                                 "', which is not a response of the file");
+      if (config.responses[static_cast<size_t>(found)].test_index < 0)
+        throw std::runtime_error(
+            "response '" + r.name + "' requested_by names '" + name +
+            "', which does not request a test, so none of its tests exist");
+      r.requested_by.push_back(found);
+    }
   }
 }
 }  // namespace
@@ -297,7 +471,8 @@ CaseResponseConfig load(const std::string& path, const Disease& disease) {
     const YAML::Node root = YAML::LoadFile(path);
     CaseResponseConfig config;
     if (!root) return config;
-    rejectUnknownKeys(root, {"drugs", "contact_categories", "responses"}, "");
+    rejectUnknownKeys(
+        root, {"drugs", "tests", "contact_categories", "responses"}, "");
 
     // Drug names first, so compatible_with can point at any of them
     std::vector<std::string> names;
@@ -366,6 +541,7 @@ CaseResponseConfig load(const std::string& path, const Disease& disease) {
       }
       config.drugs.push_back(std::move(drug));
     }
+    parseTests(root["tests"], config);
     parseContactCategories(root["contact_categories"], config);
     parseResponses(root["responses"], config, disease,
                    std::filesystem::path(path).parent_path());

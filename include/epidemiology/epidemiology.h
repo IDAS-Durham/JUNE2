@@ -57,6 +57,7 @@ class Epidemiology {
   // Case responses. Left null when the run has none, so the hooks in the
   // infection replay only test a pointer.
   void setResponseRunner(ResponseRunner* runner) { responses_ = runner; }
+  EventLogger* eventLogger() const { return event_logger_; }
 
   // End of day: scan present state for current metrics, then reduce all
   // active metrics across ranks. No-op when no metric is active.

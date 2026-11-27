@@ -1,5 +1,7 @@
 #include "epidemiology/epidemiology.h"
 
+#include <cmath>
+
 #include "epidemiology/fomite/fomite_sub_bins.h"
 #include "epidemiology/observed_metrics.h"
 #include "epidemiology/policy.h"
@@ -165,8 +167,17 @@ EpiSlotStats Epidemiology::updateInfectionStates(
           throw std::runtime_error(
               "Trajectory " + std::to_string(ended.trajectory_index) +
               " does not fit the one byte last infection record");
-        person->immunity.last_start_day =
-            static_cast<float>(person->infection->getInfectionTime());
+        const double start_day = ended.testStartDay();
+        person->immunity.last_start_day = static_cast<float>(start_day);
+        person->immunity.last_onset_offset = Immunity::kNoOnset;
+        if (const auto onset = ended.onsetTime(current_simulation_time)) {
+          const double offset = std::floor(*onset - start_day);
+          if (offset >= Immunity::kNoOnset)
+            throw std::runtime_error(
+                "the onset of an infection is " + std::to_string(offset) +
+                " days after it began, too long for the last infection record");
+          person->immunity.last_onset_offset = static_cast<uint16_t>(offset);
+        }
         person->immunity.last_trajectory =
             ended.trajectory_index < 0
                 ? Immunity::kNoTrajectory

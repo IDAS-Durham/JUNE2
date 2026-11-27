@@ -96,6 +96,7 @@ void writeShardPopulation(H5::H5File& f, const std::vector<uint32_t>& ord,
   std::vector<int32_t> ids, geo, hop, ret, tslot, hop_rep;
   std::vector<double> imm_l, imm_a, imm_w, death_t, last_start;
   std::vector<uint8_t> dead, last_traj;
+  std::vector<uint16_t> last_onset;
   std::vector<PolicyMask> m_ps, m_pt, m_ds, m_dt;
   ids.reserve(ord.size());
   for (uint32_t idx : ord) {
@@ -107,6 +108,7 @@ void writeShardPopulation(H5::H5File& f, const std::vector<uint32_t>& ord,
     imm_w.push_back(p.immunity.natural_waning_rate);
     last_start.push_back(p.immunity.last_start_day);
     last_traj.push_back(p.immunity.last_trajectory);
+    last_onset.push_back(p.immunity.last_onset_offset);
     dead.push_back(p.is_dead ? 1 : 0);
     death_t.push_back(p.death_time);
     const ApplicablePolicyMasks policy_masks =
@@ -131,6 +133,7 @@ void writeShardPopulation(H5::H5File& f, const std::vector<uint32_t>& ord,
   }
   const auto I32 = H5::PredType::NATIVE_INT32;
   const auto U8 = H5::PredType::NATIVE_UINT8;
+  const auto U16 = H5::PredType::NATIVE_UINT16;
   const auto F64 = H5::PredType::NATIVE_DOUBLE;
   writeVec(f, "/population/ids", ids, I32, comp);
   writeVec(f, "/population/geo_unit_ids", geo, I32, comp);
@@ -143,6 +146,7 @@ void writeShardPopulation(H5::H5File& f, const std::vector<uint32_t>& ord,
   writeVec(f, "/population/immunity_natural_waning_rate", imm_w, F64, comp);
   writeVec(f, "/population/immunity_last_start_day", last_start, F64, comp);
   writeVec(f, "/population/immunity_last_trajectory", last_traj, U8, comp);
+  writeVec(f, "/population/immunity_last_onset_offset", last_onset, U16, comp);
   writeVec(f, "/population/is_dead", dead, U8, comp);
   writeVec(f, "/population/death_time", death_t, F64, comp);
   writeMasks(f, "/population/active_symptom_policy_participation", m_ps, comp);
@@ -166,7 +170,8 @@ void writeShardInfection(H5::H5File& f, const std::vector<uint32_t>& ord,
       inf_lc, inf_cs;
   std::vector<uint16_t> inf_csym;
   std::vector<int64_t> traj_off;
-  std::vector<int32_t> traj_cnt, traj_idx;
+  std::vector<int32_t> traj_cnt, traj_idx, onset_idx;
+  std::vector<double> already_days;
   std::vector<double> traj_time;
   std::vector<uint16_t> traj_sym;
   for (uint32_t idx : ord) {
@@ -183,6 +188,8 @@ void writeShardInfection(H5::H5File& f, const std::vector<uint32_t>& ord,
     inf_tt.push_back(tr.infection_time);
     inf_tf.push_back(tr.infectiousness_factor);
     traj_idx.push_back(tr.trajectory_index);
+    onset_idx.push_back(tr.onset_index);
+    already_days.push_back(tr.already_infected_days);
     inf_lc.push_back(in.ckptLastCheckedTime());
     inf_csym.push_back(in.ckptCachedSymptomId());
     inf_cs.push_back(in.ckptCachedSymptomStartTime());
@@ -206,6 +213,8 @@ void writeShardInfection(H5::H5File& f, const std::vector<uint32_t>& ord,
   writeVec(f, "/infection/traj_infection_time", inf_tt, F64, comp);
   writeVec(f, "/infection/traj_infectiousness_factor", inf_tf, F64, comp);
   writeVec(f, "/infection/trajectory_index", traj_idx, I32, comp);
+  writeVec(f, "/infection/onset_index", onset_idx, I32, comp);
+  writeVec(f, "/infection/already_infected_days", already_days, F64, comp);
   writeVec(f, "/infection/last_checked_time", inf_lc, F64, comp);
   writeVec(f, "/infection/cached_symptom_id", inf_csym, U16, comp);
   writeVec(f, "/infection/cached_symptom_start_time", inf_cs, F64, comp);
@@ -293,9 +302,10 @@ void writeShardDrugCourses(H5::H5File& f, const std::vector<uint32_t>& ord,
 // sorted order. Names are written, not indices, and looked up again on restore.
 void writeShardResponses(H5::H5File& f, const ResponseRunner* runner,
                          const DrugManager* drugs, int comp) {
-  std::vector<uint8_t> kind, gate;
-  std::vector<int32_t> person, index_case, trigger_day, due, course_start;
-  std::vector<std::string> response, drug, regimen;
+  std::vector<uint8_t> kind, gate, flags;
+  std::vector<int32_t> person, index_case, trigger_day, due, course_start,
+      anchor_day;
+  std::vector<std::string> response, drug, regimen, test;
   std::vector<int32_t> cool_person, cool_day;
   std::vector<std::string> cool_response;
   if (runner) {
@@ -307,13 +317,17 @@ void writeShardResponses(H5::H5File& f, const ResponseRunner* runner,
       trigger_day.push_back(p.trigger_day);
       due.push_back(p.due);
       course_start.push_back(p.course_start);
-      const bool is_gate = p.kind == ResponseRunner::Pending::Gate;
-      response.push_back(is_gate ? runner->responseName(p.response) : "");
-      drug.push_back(is_gate ? "" : drugs->config().drugs.at(p.drug).name);
+      flags.push_back(p.flags);
+      anchor_day.push_back(p.anchor_day);
+      const bool is_path = p.kind == ResponseRunner::Pending::TreatedPath;
+      response.push_back(is_path ? "" : runner->responseName(p.response));
+      drug.push_back(is_path ? drugs->config().drugs.at(p.drug).name : "");
       regimen.push_back(
-          is_gate
-              ? ""
-              : drugs->config().drugs.at(p.drug).regimens.at(p.regimen).name);
+          is_path ? drugs->config().drugs.at(p.drug).regimens.at(p.regimen).name
+                  : "");
+      test.push_back(p.kind == ResponseRunner::Pending::Result
+                         ? drugs->config().tests.at(p.test).name
+                         : "");
     }
     for (const auto& c : runner->sortedCooldowns()) {
       cool_response.push_back(runner->responseName(c.response));
@@ -331,6 +345,9 @@ void writeShardResponses(H5::H5File& f, const ResponseRunner* runner,
   writeVec(f, "/case_response/pending_trigger_day", trigger_day, I32, comp);
   writeVec(f, "/case_response/pending_due", due, I32, comp);
   writeVec(f, "/case_response/pending_course_start", course_start, I32, comp);
+  writeVec(f, "/case_response/pending_flags", flags, U8, comp);
+  writeVec(f, "/case_response/pending_anchor_day", anchor_day, I32, comp);
+  writeStrs(f, "/case_response/pending_test", test);
   writeStrs(f, "/case_response/pending_response", response);
   writeStrs(f, "/case_response/pending_drug", drug);
   writeStrs(f, "/case_response/pending_regimen", regimen);

@@ -24,6 +24,7 @@ struct DrugSpec {
 
 struct CaseResponseConfig {
   std::vector<DrugSpec> drugs;
+  std::vector<TestSpec> tests;
   std::vector<ContactCategory> contact_categories;
   std::vector<ResponseSpec> responses;
 };
@@ -52,6 +53,13 @@ class DrugManager {
                                regimen + "'");
     }
     throw std::runtime_error("no drug named '" + drug + "'");
+  }
+
+  // Index of the named test; throws on a name it does not have.
+  int findTest(const std::string& name) const {
+    for (size_t t = 0; t < config_.tests.size(); ++t)
+      if (config_.tests[t].name == name) return static_cast<int>(t);
+    throw std::runtime_error("no test named '" + name + "'");
   }
 
   // May a course of `regimen` start on `day`? Not while a course of the same

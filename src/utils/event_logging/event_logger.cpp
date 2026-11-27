@@ -103,6 +103,20 @@ void EventLogger::logFollow(PersonId host, PersonId follower, double time,
                       .slot = slot});
 }
 
+void EventLogger::logTest(PersonId person_id, uint16_t test_id,
+                          uint16_t response_id, double sample_time,
+                          double result_time, bool infected, bool positive,
+                          bool delivered) {
+  tests_.push_back({.person_id = person_id,
+                    .test_id = test_id,
+                    .response_id = response_id,
+                    .sample_time = sample_time,
+                    .result_time = result_time,
+                    .infected = infected,
+                    .positive = positive,
+                    .delivered = delivered});
+}
+
 void EventLogger::logTreatedPath(PersonId person_id, uint16_t stage,
                                  uint16_t rule_index, double time,
                                  uint8_t moment) {
@@ -139,6 +153,7 @@ void EventLogger::clear() {
   coordinated_encounters_.clear();
   follows_.clear();
   treated_paths_.clear();
+  tests_.clear();
   campaign_days_.clear();
 }
 

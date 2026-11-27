@@ -286,7 +286,8 @@ Infection::Infection(const Disease* disease, double infection_time,
                      const TransmissionRecord& transmission,
                      const WorldState* world, const std::string& venue_type,
                      int venue_id, const std::string& trajectory_key_override,
-                     const std::string& start_symptom_override)
+                     const std::string& start_symptom_override,
+                     double already_infected_days)
     : disease_(disease), infection_time_(infection_time) {
   SplitMix64 rng(random_seed);
 
@@ -300,6 +301,7 @@ Infection::Infection(const Disease* disease, double infection_time,
   trajectory_ = generateTrajectoryFromRates(
       rng, person, world, transmission, venue_type, venue_id,
       trajectory_key_override, start_symptom_override);
+  trajectory_.already_infected_days = already_infected_days;
 
   if (disease_->getTransmissionParams().mode ==
           InfectiousnessMode::TRAJECTORY_DRIVEN &&
@@ -346,6 +348,8 @@ TreatedPathResult Infection::applyTreatedPath(
   // Keep up to the current stage; the next stage's start is where it ends
   const double stage_end = transitions[current + 1].first;
   transitions.resize(current + 1);
+  if (trajectory_.onset_index > static_cast<int>(current))
+    trajectory_.onset_index = -1;  // the marked stage will not be lived
   SplitMix64 durations(mix_seed(key, 2));
   double start = stage_end;
   for (size_t k = 0; k < rule.then.size(); ++k) {
@@ -483,6 +487,8 @@ void Infection::buildTransitionsFromStages(InfectionTrajectory& traj,
   double current_time = infection_time_;
   for (int s = start_stage_idx; s < (int)traj_def.stages.size(); ++s) {
     const auto& stage = traj_def.stages[s];
+    if (stage.onset && traj.onset_index < 0)
+      traj.onset_index = static_cast<int16_t>(s - start_stage_idx);
     traj.transitions.push_back(
         {current_time, disease_->getSymptomId(stage.symptom_tag)});
     current_time += sampleFromDistribution(stage.completion_time, rng);

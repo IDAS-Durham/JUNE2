@@ -130,6 +130,9 @@ struct InfectionSeedEvent {
       "";  // e.g. "pneumonic_perished"; empty = use rates
   std::string start_symptom =
       "";  // e.g. "pneumonia"; empty = trajectory's own start_stage
+  // Days before the seed day the people were infected, for a seed placed in a
+  // later stage. Tests count days since infection from there. 0 = the seed day.
+  double already_infected_days = 0.0;
 
   // Declared Infection Context for the seeded infections: the infector's
   // symptom and the transmission mode, by name. Empty = absent.

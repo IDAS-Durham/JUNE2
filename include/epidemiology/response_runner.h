@@ -29,8 +29,12 @@ class ResponseRunner {
   // One request waiting for its day. A Gate request is a person who has to
   // pass gate `gate` of response `response`. A TreatedPath request is a course
   // that reaches its onset: the drug and regimen, and the day the course began.
+  // A Result is a test whose sample was taken (trigger_day is the sample day)
+  // and whose result, already decided, comes back on `due`.
   struct Pending {
-    enum Kind : uint8_t { Gate = 0, TreatedPath = 1 };
+    enum Kind : uint8_t { Gate = 0, TreatedPath = 1, Result = 2 };
+    static constexpr uint8_t kPositive = 1;  // Result: the result is positive
+    static constexpr uint8_t kInfected = 2;  // Result: they were infected
     Kind kind = Gate;
     uint8_t gate = 0;
     PersonId person = -1;
@@ -41,12 +45,18 @@ class ResponseRunner {
     int32_t drug = -1;         // TreatedPath
     int32_t regimen = -1;      // TreatedPath
     int32_t course_start = 0;  // TreatedPath
+    int32_t test = -1;         // Result
+    uint8_t flags = 0;         // Result
+    // The day a lookback counts back from, for a response that has one
+    int32_t anchor_day = 0;
 
     friend bool operator==(const Pending& a, const Pending& b) {
       return a.kind == b.kind && a.gate == b.gate && a.person == b.person &&
              a.index_case == b.index_case && a.trigger_day == b.trigger_day &&
              a.due == b.due && a.response == b.response && a.drug == b.drug &&
-             a.regimen == b.regimen && a.course_start == b.course_start;
+             a.regimen == b.regimen && a.course_start == b.course_start &&
+             a.test == b.test && a.flags == b.flags &&
+             a.anchor_day == b.anchor_day;
     }
   };
 
@@ -64,7 +74,17 @@ class ResponseRunner {
       int64_t courses_started = 0;
       int64_t started_on_infected = 0;
     };
+    // What each test did, decided when the sample was taken
+    struct PerTest {
+      int64_t samples = 0;
+      int64_t true_positive = 0;
+      int64_t false_positive = 0;
+      int64_t true_negative = 0;
+      int64_t false_negative = 0;
+      int64_t dropped_dead = 0;  // results for people who died before the day
+    };
     std::vector<PerResponse> responses;
+    std::vector<PerTest> tests;
     int64_t paths_applied_at_onset = 0;
     int64_t paths_applied_at_infection = 0;
     int64_t paths_not_drawn = 0;
@@ -151,6 +171,16 @@ class ResponseRunner {
  private:
   uint64_t gateKey(const ResponseSpec& response, uint8_t gate,
                    const Pending& p) const;
+  // Make the requests of response `r` for `person`, one for each contact when
+  // the response is about contacts. They are due `extra_days` after the
+  // response's own first delay would put them.
+  void trigger(size_t r, PersonId person, int32_t trigger_day, int extra_days,
+               int32_t sample_day);
+  int32_t anchorDay(const ResponseSpec& response, const Person& person,
+                    int32_t trigger_day, int32_t sample_day) const;
+  void takeSample(const ResponseSpec& response, const Pending& p,
+                  Person& person, int day);
+  void deliverResult(const Pending& p, int day);
   uint64_t pathKey(int drug, int regimen, PersonId person,
                    int32_t course_start) const;
   void serveGate(const Pending& p, int day);

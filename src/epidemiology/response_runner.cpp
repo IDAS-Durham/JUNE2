@@ -4,6 +4,7 @@
 #include <cmath>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <tuple>
 
@@ -19,6 +20,7 @@ namespace {
 // same number as each other or as any other keyed stream
 constexpr uint64_t kGateTag = 0x6A7E5ULL;
 constexpr uint64_t kPathTag = 0x9A74ULL;
+constexpr uint64_t kTestTag = 0x7E57ULL;
 
 // Gate failures of one kind, counted over the people of this rank
 struct GateCheck {
@@ -40,6 +42,7 @@ ResponseRunner::ResponseRunner(DrugManager& drugs, Epidemiology& epidemiology,
   const auto& responses = drugs_.config().responses;
   last_request_.resize(responses.size());
   counters_.responses.resize(responses.size());
+  counters_.tests.resize(drugs_.config().tests.size());
   for (size_t r = 0; r < responses.size(); ++r)
     counters_.responses[r].failed_gate.assign(responses[r].gates.size(), 0);
 }
@@ -85,6 +88,16 @@ void ResponseRunner::resolveGates() {
 
 void ResponseRunner::resolveContacts() {
   auto& config = drugs_.config();
+  // Every rank reads the same disease, so every rank throws the same text
+  bool any_onset = false;
+  for (const auto& trajectory : disease_.getTrajectories())
+    for (const auto& stage : trajectory.stages) any_onset |= stage.onset;
+  for (const auto& response : config.responses)
+    if (response.lookback_onset && !any_onset)
+      throw std::runtime_error(
+          "response '" + response.name +
+          "' counts its lookback from onset, but no Trajectory of disease '" +
+          disease_.getName() + "' marks a stage with onset: true");
   // One check per link, in file order, so every rank sums the same list
   struct LinkCheck {
     int64_t registered = 0;  // people with a venue for the activity
@@ -237,21 +250,51 @@ std::vector<PersonId> ResponseRunner::contactsOf(const Person& index,
 }
 
 void ResponseRunner::printStartup(std::ostream& out) const {
-  for (const auto& r : drugs_.config().responses) {
-    out << "[response] " << r.name << ": on entering";
-    for (const uint16_t id : r.enters)
-      out << " " << disease_.getSymptomName(id);
+  const auto& config = drugs_.config();
+  for (const auto& t : config.tests)
+    out << "[test] " << t.name << ": specificity " << t.specificity
+        << ", result " << t.resultDelayDays()
+        << " days after the sample, sensitivity peak " << t.peak << " from day "
+        << t.days_to_effective << " to day " << t.days_to_waning << ", down to "
+        << t.after_finished << " by day " << t.days_to_finished << "\n";
+  for (const auto& r : config.responses) {
+    out << "[response] " << r.name << ": on ";
+    if (r.on_test_positive) {
+      out << "a positive result of a test requested by";
+      if (r.requested_by_any) out << " any response";
+      for (const int by : r.requested_by)
+        out << " " << config.responses.at(static_cast<size_t>(by)).name;
+    } else {
+      out << "entering";
+      for (const uint16_t id : r.enters)
+        out << " " << disease_.getSymptomName(id);
+    }
     if (r.contact_category >= 0)
       out << ", to contacts in '"
-          << drugs_.config().contact_categories.at(r.contact_category).name
-          << "'";
-    const DrugSpec& drug = drugs_.config().drugs.at(r.drug_index);
-    out << ", give " << drug.name << "/"
-        << drug.regimens.at(r.regimen_index).name << ", priority " << r.priority
-        << ", cooldown " << r.cooldown_days
-        << " days, minimum days from trigger to action " << r.minDaysToAction()
-        << "\n";
+          << config.contact_categories.at(r.contact_category).name << "'";
+    if (r.test_index >= 0) {
+      out << ", request test " << config.tests.at(r.test_index).name;
+    } else {
+      const DrugSpec& drug = config.drugs.at(r.drug_index);
+      out << ", give " << drug.name << "/"
+          << drug.regimens.at(r.regimen_index).name;
+    }
+    out << ", priority " << r.priority << ", cooldown " << r.cooldown_days
+        << " days, minimum days from trigger to action "
+        << r.minDaysToAction() + (r.on_test_positive ? 1 : 0) << "\n";
   }
+  if (config.responses.empty()) return;
+  std::string none;
+  for (const auto& trajectory : disease_.getTrajectories()) {
+    bool marked = false;
+    for (const auto& stage : trajectory.stages) marked |= stage.onset;
+    if (!marked)
+      none += (none.empty() ? "" : ", ") + (trajectory.selection_key.empty()
+                                                ? trajectory.description
+                                                : trajectory.selection_key);
+  }
+  out << "[onset] Trajectories with no stage marked as the onset: "
+      << (none.empty() ? "none" : none) << "\n";
 }
 
 size_t ResponseRunner::stageIndexAt(
@@ -277,31 +320,56 @@ void ResponseRunner::onEnter(
     for (size_t j = 0; j < index && !entered_before; ++j)
       entered_before = isListed(transitions[j].second);
     if (entered_before) continue;
-    Pending p;
-    p.person = person;
-    p.trigger_day = day_;
-    p.response = static_cast<int32_t>(r);
-    const auto& gates = responses[r].gates;
-    p.due = day_ + (gates.empty() ? 1 : gates[0].delayDays()) - 1;
-    ++counters_.responses[r].triggered;
-    if (responses[r].contact_category < 0) {
-      pending_.push_back(p);
-      continue;
-    }
-    // One request for each contact of the person who triggered
-    const Person* index = world_.getPerson(person);
-    if (!index)
-      throw std::runtime_error("response '" + responses[r].name + "': person " +
-                               std::to_string(person) +
-                               " triggered on a rank that does not hold them");
-    p.index_case = person;
-    for (const PersonId contact :
-         contactsOf(*index, responses[r].contact_category)) {
-      p.person = contact;
-      pending_.push_back(p);
-      ++counters_.responses[r].contacts_offered;
-    }
+    trigger(r, person, day_, 0, day_);
   }
+}
+
+void ResponseRunner::trigger(size_t r, PersonId person, int32_t trigger_day,
+                             int extra_days, int32_t sample_day) {
+  const ResponseSpec& response = drugs_.config().responses[r];
+  const Person* subject = world_.getPerson(person);
+  if (!subject)
+    throw std::runtime_error("response '" + response.name + "': person " +
+                             std::to_string(person) +
+                             " triggered on a rank that does not hold them");
+  Pending p;
+  p.person = person;
+  p.trigger_day = trigger_day;
+  p.response = static_cast<int32_t>(r);
+  p.due = trigger_day + extra_days +
+          (response.gates.empty() ? 1 : response.gates[0].delayDays()) - 1;
+  if (response.lookback_onset)
+    p.anchor_day = anchorDay(response, *subject, trigger_day, sample_day);
+  ++counters_.responses[r].triggered;
+  if (response.contact_category < 0) {
+    pending_.push_back(p);
+    return;
+  }
+  // One request for each contact of the person who triggered
+  p.index_case = person;
+  for (const PersonId contact :
+       contactsOf(*subject, response.contact_category)) {
+    p.person = contact;
+    pending_.push_back(p);
+    ++counters_.responses[r].contacts_offered;
+  }
+}
+
+int32_t ResponseRunner::anchorDay(const ResponseSpec& response,
+                                  const Person& person, int32_t trigger_day,
+                                  int32_t sample_day) const {
+  // Entering a stage is the onset as far as the response is concerned
+  if (!response.on_test_positive) return trigger_day;
+  std::optional<double> onset;
+  if (person.infection)
+    onset = person.infection->getTrajectory().onsetTime(world_.clock);
+  else if (person.immunity.last_trajectory != Immunity::kNoTrajectory &&
+           person.immunity.last_onset_offset != Immunity::kNoOnset)
+    onset = static_cast<double>(person.immunity.last_start_day) +
+            person.immunity.last_onset_offset;
+  if (onset) return static_cast<int32_t>(std::floor(*onset));
+  return response.if_no_onset == IfNoOnset::SampleDay ? sample_day
+                                                      : trigger_day;
 }
 
 uint64_t ResponseRunner::gateKey(const ResponseSpec& response, uint8_t gate,
@@ -380,6 +448,86 @@ void ResponseRunner::onInfection(Person& person) {
               static_cast<int32_t>(c->start_day), 1);
 }
 
+void ResponseRunner::takeSample(const ResponseSpec& response, const Pending& p,
+                                Person& person, int day) {
+  const TestSpec& test = drugs_.config().tests.at(response.test_index);
+  // The sample is taken at the end of the day, and the result is decided now
+  const double now = world_.clock;
+  const auto& trajectories = disease_.getTrajectories();
+  const auto heightOf = [&](int index) {
+    if (index < 0 || static_cast<size_t>(index) >= trajectories.size())
+      throw std::runtime_error(
+          "test '" + test.name + "': person " + std::to_string(person.id) +
+          " has an infection with no Trajectory, so its test_height is "
+          "unknown");
+    return trajectories[static_cast<size_t>(index)].test_height;
+  };
+  bool infected = true;
+  double chance = 0.0;
+  if (person.infection) {
+    // A reinfection is read from the infection they have now
+    const InfectionTrajectory& live = person.infection->getTrajectory();
+    chance = test.sensitivity(now - live.testStartDay()) *
+             heightOf(live.trajectory_index);
+  } else if (person.immunity.last_trajectory != Immunity::kNoTrajectory) {
+    chance = test.sensitivity(now - person.immunity.last_start_day) *
+             heightOf(person.immunity.last_trajectory);
+  } else {
+    infected = false;
+    chance = 1.0 - test.specificity;
+  }
+  SplitMix64 rng(mix_seed(mix_seed(seed_, hash_name(test.name), kTestTag),
+                          static_cast<uint64_t>(person.id),
+                          static_cast<uint64_t>(day),
+                          hash_name(response.name)));
+  const bool positive = uniform01(rng) < chance;
+  auto& stats = counters_.tests.at(static_cast<size_t>(response.test_index));
+  ++stats.samples;
+  ++(infected ? (positive ? stats.true_positive : stats.false_negative)
+              : (positive ? stats.false_positive : stats.true_negative));
+
+  Pending result;
+  result.kind = Pending::Result;
+  result.person = person.id;
+  result.trigger_day = day;
+  result.due = day + test.resultDelayDays();
+  result.response = p.response;
+  result.test = response.test_index;
+  result.flags =
+      (positive ? Pending::kPositive : 0) | (infected ? Pending::kInfected : 0);
+  pending_.push_back(result);
+}
+
+void ResponseRunner::deliverResult(const Pending& p, int day) {
+  const auto& config = drugs_.config();
+  Person* person = world_.getPerson(p.person);
+  if (!person)
+    throw std::runtime_error("a test result for person " +
+                             std::to_string(p.person) +
+                             " is on a rank that does not hold them");
+  const bool positive = p.flags & Pending::kPositive;
+  const bool dead = person->is_dead;
+  if (dead) ++counters_.tests.at(static_cast<size_t>(p.test)).dropped_dead;
+  if (EventLogger* log = epidemiology_.eventLogger())
+    log->logTest(p.person, static_cast<uint16_t>(p.test),
+                 static_cast<uint16_t>(p.response), p.trigger_day + 1.0,
+                 day + 1.0, p.flags & Pending::kInfected, positive, !dead);
+  if (!positive) return;
+  for (size_t r = 0; r < config.responses.size(); ++r) {
+    const ResponseSpec& response = config.responses[r];
+    if (!response.on_test_positive) continue;
+    if (!response.requested_by_any &&
+        std::find(response.requested_by.begin(), response.requested_by.end(),
+                  p.response) == response.requested_by.end())
+      continue;
+    // A result for someone who has died starts nothing for them, and only
+    // traces their contacts when the response says so
+    if (dead && !(response.trace_if_dead && response.contact_category >= 0))
+      continue;
+    trigger(r, p.person, day, 1, p.trigger_day);
+  }
+}
+
 void ResponseRunner::serveGate(const Pending& p, int day) {
   const ResponseSpec& response =
       drugs_.config().responses.at(static_cast<size_t>(p.response));
@@ -433,6 +581,10 @@ void ResponseRunner::serveGate(const Pending& p, int day) {
     last[p.person] = day;
   }
   ++stats.requested;
+  if (response.test_index >= 0) {
+    takeSample(response, p, *person, day);
+    return;
+  }
   const DrugSpec& spec = drugs_.config().drugs.at(response.drug_index);
   const Regimen& regimen = spec.regimens.at(response.regimen_index);
   // The course acts from the next day
@@ -484,7 +636,7 @@ void ResponseRunner::runDailyPass(int day) {
   // of one person are served by priority, lowest first.
   const auto key = [&](const Pending& p) {
     const int priority =
-        p.kind == Pending::Gate
+        p.kind != Pending::TreatedPath
             ? responses.at(static_cast<size_t>(p.response)).priority
             : 0;
     return std::make_tuple(p.person, static_cast<int>(p.kind), priority,
@@ -498,6 +650,10 @@ void ResponseRunner::runDailyPass(int day) {
   for (const Pending& p : due) {
     if (p.kind == Pending::Gate) {
       serveGate(p, day);
+      continue;
+    }
+    if (p.kind == Pending::Result) {
+      deliverResult(p, day);
       continue;
     }
     Person* person = world_.getPerson(p.person);
@@ -525,7 +681,8 @@ std::vector<ResponseRunner::Pending> ResponseRunner::sortedPending() const {
   const auto key = [](const Pending& p) {
     return std::make_tuple(p.person, static_cast<int>(p.kind), p.due,
                            p.response, static_cast<int>(p.gate), p.trigger_day,
-                           p.index_case, p.drug, p.regimen, p.course_start);
+                           p.index_case, p.drug, p.regimen, p.course_start,
+                           p.test, static_cast<int>(p.flags), p.anchor_day);
   };
   std::sort(out.begin(), out.end(), [&](const Pending& a, const Pending& b) {
     return key(a) < key(b);
@@ -555,15 +712,19 @@ uint64_t ResponseRunner::stateHash() const {
   // XOR, so neither the order of the requests nor the split over ranks shows
   uint64_t h = 0;
   for (const Pending& p : pending_)
-    h ^= mix_seed(mix_seed(0x5E9D1A6ULL, static_cast<uint64_t>(p.person),
-                           (static_cast<uint64_t>(p.kind) << 8) | p.gate,
-                           static_cast<uint64_t>(p.due)),
-                  static_cast<uint64_t>(p.trigger_day),
-                  static_cast<uint64_t>(p.response + 1) ^
-                      (static_cast<uint64_t>(p.drug + 1) << 16) ^
-                      (static_cast<uint64_t>(p.regimen + 1) << 32),
-                  static_cast<uint64_t>(p.index_case + 1) ^
-                      (static_cast<uint64_t>(p.course_start) << 32));
+    h ^= mix_seed(
+        mix_seed(mix_seed(0x5E9D1A6ULL, static_cast<uint64_t>(p.person),
+                          (static_cast<uint64_t>(p.kind) << 8) | p.gate,
+                          static_cast<uint64_t>(p.due)),
+                 static_cast<uint64_t>(p.trigger_day),
+                 static_cast<uint64_t>(p.response + 1) ^
+                     (static_cast<uint64_t>(p.drug + 1) << 16) ^
+                     (static_cast<uint64_t>(p.regimen + 1) << 32),
+                 static_cast<uint64_t>(p.index_case + 1) ^
+                     (static_cast<uint64_t>(p.course_start) << 32)),
+        static_cast<uint64_t>(p.test + 1) |
+            (static_cast<uint64_t>(p.flags) << 32),
+        static_cast<uint64_t>(p.anchor_day));
   for (size_t r = 0; r < last_request_.size(); ++r)
     for (const auto& [person, day] : last_request_[r])
       h ^= mix_seed(0xC001D0ULL, r, static_cast<uint64_t>(person),
@@ -600,6 +761,20 @@ void ResponseRunner::printRunSummary(std::ostream& out) const {
         << ", requested " << requested << ", blocked by course " << blocked
         << ", courses started " << started << " (" << on_infected
         << " on people already infected)\n";
+  }
+  for (size_t t = 0; t < counters_.tests.size(); ++t) {
+    const auto& c = counters_.tests[t];
+    const int64_t samples = total(c.samples);
+    const int64_t tp = total(c.true_positive);
+    const int64_t fp = total(c.false_positive);
+    const int64_t tn = total(c.true_negative);
+    const int64_t fn = total(c.false_negative);
+    const int64_t dropped = total(c.dropped_dead);
+    if (print)
+      out << "[test] " << drugs_.config().tests[t].name << ": samples "
+          << samples << ", true positive " << tp << ", false positive " << fp
+          << ", true negative " << tn << ", false negative " << fn
+          << ", results dropped (dead) " << dropped << "\n";
   }
   const int64_t onset = total(counters_.paths_applied_at_onset);
   const int64_t infection = total(counters_.paths_applied_at_infection);

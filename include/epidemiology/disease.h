@@ -61,6 +61,8 @@ struct DistributionParams {
 struct TrajectoryStage {
   std::string symptom_tag;
   DistributionParams completion_time;
+  // The first marked stage a person enters gives their symptom onset
+  bool onset = false;
 };
 
 // =============================================================================
@@ -80,6 +82,10 @@ struct TrajectoryDefinition {
             // (e.g. 0.5 for asymptomatic cases). Trajectory-Driven applies it
             // once at infection; Stage-Driven multiplies every stage curve and
             // fomite deposition of the person by it
+
+  // Scales a test's sensitivity for people on this path. Apart from
+  // infectiousness_factor so retuning transmission never moves test results.
+  double test_height = 1.0;
 
   std::vector<TrajectoryStage> stages;
   std::optional<std::string>
@@ -173,8 +179,8 @@ enum class InfectiousnessMode {
 // person infectiousness). Deposition from infectious people depends on their
 // current symptom stage via deposition_by_symptom.
 struct FomiteConfig {
-  int mode_index = -1;        // Index in TransmissionParams::modes
-  double max_age = 0.0;       // Days a deposit acts for; the loader requires > 0
+  int mode_index = -1;   // Index in TransmissionParams::modes
+  double max_age = 0.0;  // Days a deposit acts for; the loader requires > 0
   double sub_bin_time = 0.0;  // Hours: target sub-bin width (0 = single bin)
 
   // Infectiousness of deposited material as a function of age (days since
@@ -359,8 +365,27 @@ struct InfectionTrajectory {
   // Position in Disease::getTrajectories() of the Trajectory this infection
   // was drawn from. -1 only for a trajectory built by hand.
   int32_t trajectory_index = -1;
+  // Position in `transitions` of the first stage marked as the onset, or -1.
+  // A treated path that replaces the stage drops it, so a stage that was never
+  // lived is never an onset.
+  int16_t onset_index = -1;
+  // Days before infection_time the person was really infected, for a seed
+  // placed in a later stage. Tests count days since infection from there.
+  double already_infected_days = 0.0;
 
   std::vector<std::pair<double, uint16_t>> transitions;  // (time, symptom_id)
+
+  // The day the person's symptoms began, once `time` has reached it
+  std::optional<double> onsetTime(double time) const {
+    if (onset_index < 0 ||
+        static_cast<size_t>(onset_index) >= transitions.size())
+      return std::nullopt;
+    const double at = transitions[onset_index].first;
+    if (at > time) return std::nullopt;
+    return at;
+  }
+  // The day a test counts days since infection from
+  double testStartDay() const { return infection_time - already_infected_days; }
 
   // Get current symptom ID at given time
   uint16_t getCurrentSymptomId(double current_time) const {
@@ -371,7 +396,6 @@ struct InfectionTrajectory {
     }
     return transitions.empty() ? 0 : transitions[0].second;
   }
-
 };
 
 // =============================================================================
@@ -386,7 +410,8 @@ class Infection {
             const WorldState* world = nullptr,
             const std::string& venue_type = "", int venue_id = -1,
             const std::string& trajectory_key_override = "",
-            const std::string& start_symptom_override = "");
+            const std::string& start_symptom_override = "",
+            double already_infected_days = 0.0);
 
   // Getters
   std::string getCurrentSymptom(double current_time) const;
@@ -468,7 +493,8 @@ class Infection {
 
   // Append transitions to `traj` by walking `traj_def.stages` from the first
   // stage whose symptom_tag matches `start_target` (or index 0 if empty; a
-  // start the Trajectory does not have throws), sampling each stage's completion_time from `rng` to advance time.
+  // start the Trajectory does not have throws), sampling each stage's
+  // completion_time from `rng` to advance time.
   void buildTransitionsFromStages(InfectionTrajectory& traj,
                                   const TrajectoryDefinition& traj_def,
                                   const std::string& start_target,

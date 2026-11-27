@@ -185,6 +185,27 @@ inline H5::CompType treatedPath() {
   return type;
 }
 
+inline H5::CompType test() {
+  H5::CompType type(sizeof(TestEvent));
+  type.insertMember("person_id", HOFFSET(TestEvent, person_id),
+                    H5::PredType::NATIVE_INT);
+  type.insertMember("test_id", HOFFSET(TestEvent, test_id),
+                    H5::PredType::NATIVE_UINT16);
+  type.insertMember("response_id", HOFFSET(TestEvent, response_id),
+                    H5::PredType::NATIVE_UINT16);
+  type.insertMember("sample_time", HOFFSET(TestEvent, sample_time),
+                    H5::PredType::NATIVE_DOUBLE);
+  type.insertMember("result_time", HOFFSET(TestEvent, result_time),
+                    H5::PredType::NATIVE_DOUBLE);
+  type.insertMember("infected", HOFFSET(TestEvent, infected),
+                    H5::PredType::NATIVE_UINT8);
+  type.insertMember("positive", HOFFSET(TestEvent, positive),
+                    H5::PredType::NATIVE_UINT8);
+  type.insertMember("delivered", HOFFSET(TestEvent, delivered),
+                    H5::PredType::NATIVE_UINT8);
+  return type;
+}
+
 inline H5::CompType campaignDay() {
   H5::CompType type(sizeof(CampaignDayEvent));
   type.insertMember("day", HOFFSET(CampaignDayEvent, day),

@@ -116,6 +116,36 @@ void InfectionSeedConfigLoader::loadBulkCsvSeeds(const std::string& csv_path,
         "Bulk CSV missing required columns: name, date, type");
   }
 
+  // A column nothing reads would be dropped without a word, so a misspelt
+  // one would quietly seed people differently
+  static const std::vector<std::string> kKnownColumns = {"name",
+                                                         "date",
+                                                         "type",
+                                                         "trajectory_key",
+                                                         "start_symptom",
+                                                         "infector_symptom",
+                                                         "transmission_mode",
+                                                         "geo_level",
+                                                         "geo_unit",
+                                                         "cases",
+                                                         "cases_per_capita"};
+  for (const auto& column : table.value_columns) {
+    if (std::find(kKnownColumns.begin(), kKnownColumns.end(), column) !=
+        kKnownColumns.end())
+      continue;
+    std::string known;
+    for (const auto& k : kKnownColumns)
+      known += (known.empty() ? "" : ", ") + k;
+    throw std::runtime_error(
+        "Bulk seed CSV '" + csv_path + "' has a column '" + column +
+        "' that nothing reads. Known columns: " + known +
+        ", and filter.<property> columns." +
+        (column == "already_infected_days"
+             ? " A bulk row cannot state already_infected_days: write the "
+               "seed in infection_seeds instead."
+             : ""));
+  }
+
   auto get = [](const csv::FilteredRow& r,
                 const std::string& name) -> std::string {
     auto it = r.values.find(name);
@@ -287,12 +317,12 @@ InfectionSeedConfig InfectionSeedConfigLoader::loadFromFile(
       for (const auto& seed_node : root["infection_seeds"]) {
         InfectionSeedEvent seed;
         seed.name = seed_node["name"].as<std::string>();
-        rejectUnknownKeys(seed_node,
-                          {"name", "type", "date", "trajectory_key",
-                           "start_symptom", "infector_symptom",
-                           "transmission_mode", "geo_level", "parameters"},
-                          filename + ": ",
-                          " in infection seed '" + seed.name + "'");
+        rejectUnknownKeys(
+            seed_node,
+            {"name", "type", "date", "trajectory_key", "start_symptom",
+             "infector_symptom", "transmission_mode", "geo_level", "parameters",
+             "already_infected_days"},
+            filename + ": ", " in infection seed '" + seed.name + "'");
         seed.type = parseSeedType(seed_node["type"].as<std::string>());
         seed.date_time = seed_node["date"].as<std::string>();
 
@@ -300,6 +330,16 @@ InfectionSeedConfig InfectionSeedConfigLoader::loadFromFile(
           seed.trajectory_key = seed_node["trajectory_key"].as<std::string>();
         if (seed_node["start_symptom"])
           seed.start_symptom = seed_node["start_symptom"].as<std::string>();
+        if (seed_node["already_infected_days"]) {
+          seed.already_infected_days =
+              seed_node["already_infected_days"].as<double>();
+          if (!std::isfinite(seed.already_infected_days) ||
+              seed.already_infected_days < 0.0)
+            throw std::runtime_error(
+                "Infection seed '" + seed.name +
+                "': already_infected_days must be a number of days, 0 or "
+                "more");
+        }
         if (seed_node["infector_symptom"])
           seed.infector_symptom =
               seed_node["infector_symptom"].as<std::string>();
@@ -996,7 +1036,8 @@ void InfectionSeeder::infectPerson(Person* person,
       disease_, current_simulation_time_, person, infection_seed, transmission,
       &world_,
       "seed",  // venue type
-      INFECTION_SEED_VENUE_ID, seed.trajectory_key, seed.start_symptom);
+      INFECTION_SEED_VENUE_ID, seed.trajectory_key, seed.start_symptom,
+      seed.already_infected_days);
 
   if (event_logger_ != nullptr) {
     event_logger_->logInfection(

@@ -235,6 +235,7 @@ void dumpDayHashIfEnabled(int day, int rank, const WorldState& world,
   // Pending response requests and cooldowns, then every drug course
   uint64_t h_resp = h_requests;
   uint64_t h_last = 0;
+  uint64_t h_onset = 0;
   int n_alive = 0;
   int n_infected = 0;
   int n_immune = 0;
@@ -262,6 +263,9 @@ void dumpDayHashIfEnabled(int day, int rank, const WorldState& world,
       for (const auto& [when, symptom] : traj.transitions)
         t = mix64(t ^ dbits(when)) ^ mix64(symptom + 0x5bd1e995ULL);
       h_trans ^= mix64(t ^ static_cast<uint64_t>(traj.trajectory_index));
+      h_onset ^= mix64(base ^ 0x0A5E7ULL ^
+                       (static_cast<uint64_t>(traj.onset_index + 1) << 40) ^
+                       dbits(traj.already_infected_days));
     }
 
     if (p.drug_courses)
@@ -278,6 +282,9 @@ void dumpDayHashIfEnabled(int day, int rank, const WorldState& world,
                 (static_cast<uint64_t>(p.immunity.last_trajectory) << 32) ^
                 dbits(static_cast<double>(p.immunity.last_start_day)));
 
+    if (p.immunity.last_onset_offset != Immunity::kNoOnset)
+      h_onset ^= mix64(base ^ 0x1A5E7ULL ^ p.immunity.last_onset_offset);
+
     if (p.immunity.natural_acquisition_time >= 0.0) {
       n_immune++;
       h_imm ^= mix64(base ^ 0x1EEEEDEDULL ^
@@ -285,13 +292,15 @@ void dumpDayHashIfEnabled(int day, int rank, const WorldState& world,
     }
   }
 
-  uint64_t local_h[6] = {h_dead, h_inf, h_imm, h_trans, h_resp, h_last};
-  uint64_t global_h[6] = {h_dead, h_inf, h_imm, h_trans, h_resp, h_last};
+  uint64_t local_h[7] = {h_dead, h_inf,  h_imm,  h_trans,
+                         h_resp, h_last, h_onset};
+  uint64_t global_h[7] = {h_dead, h_inf,  h_imm,  h_trans,
+                          h_resp, h_last, h_onset};
   int local_n[4] = {n_alive, n_dead, n_infected, n_immune};
   int global_n[4] = {n_alive, n_dead, n_infected, n_immune};
 #ifdef USE_MPI
   if (domain_mgr) {
-    MPI_Allreduce(local_h, global_h, 6, MPI_UINT64_T, MPI_BXOR, MPI_COMM_WORLD);
+    MPI_Allreduce(local_h, global_h, 7, MPI_UINT64_T, MPI_BXOR, MPI_COMM_WORLD);
     MPI_Allreduce(local_n, global_n, 4, MPI_INT, MPI_SUM, MPI_COMM_WORLD);
   }
 #else
@@ -307,7 +316,8 @@ void dumpDayHashIfEnabled(int day, int rank, const WorldState& world,
               << " H_imm=" << std::setw(16) << global_h[2]
               << " H_trans=" << std::setw(16) << global_h[3]
               << " H_resp=" << std::setw(16) << global_h[4]
-              << " H_last=" << std::setw(16) << global_h[5] << std::endl;
+              << " H_last=" << std::setw(16) << global_h[5]
+              << " H_onset=" << std::setw(16) << global_h[6] << std::endl;
     std::cout.flags(f);
   }
 }

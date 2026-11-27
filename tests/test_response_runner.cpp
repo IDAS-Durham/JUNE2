@@ -17,6 +17,7 @@
 #include "epidemiology/disease.h"
 #include "epidemiology/drug_manager.h"
 #include "epidemiology/epidemiology.h"
+#include "epidemiology/infection_seed.h"
 #include "epidemiology/response_runner.h"
 #include "loaders/case_response_loader.h"
 #include "loaders/disease_loader.h"
@@ -36,16 +37,19 @@ using Transitions = std::vector<std::pair<double, uint16_t>>;
 // hospitalised 3, mild 4 (the second mild), recovered. Times for "hospital":
 // exposed 0, mild 2, hospitalised 4, mild 7, recovered 11.
 std::string diseaseYaml() {
-  const auto stage = [](const char* tag, double days) {
+  const auto stage = [](const char* tag, double days, bool onset = false) {
     return std::string("        - symptom_tag: ") + tag +
            "\n          completion_time: {type: constant, value: " +
-           std::to_string(days) + "}\n";
+           std::to_string(days) + "}\n" +
+           (onset ? "          onset: true\n" : "");
   };
   const auto trajectory = [&](const char* key, double probability,
-                              const std::string& stages) {
+                              const std::string& stages,
+                              const char* height = "1.0") {
     return std::string("    - selection_key: ") + key +
            "\n      probability: " + std::to_string(probability) +
-           "\n      severity: 0.0\n      stages:\n" + stages;
+           "\n      severity: 0.0\n      test_height: " + height +
+           "\n      stages:\n" + stages;
   };
   return std::string(R"(disease:
   name: response_test
@@ -62,13 +66,14 @@ std::string diseaseYaml() {
     - {name: dead_home, value: 4}
   trajectories:
 )") +
-         trajectory(
-             "plain", 0.5,
-             stage("exposed", 2) + stage("mild", 5) + stage("recovered", 0)) +
-         trajectory("hospital", 0.5,
-                    stage("exposed", 2) + stage("mild", 2) +
-                        stage("hospitalised", 3) + stage("mild", 4) +
+         trajectory("plain", 0.5,
+                    stage("exposed", 2) + stage("mild", 5, true) +
                         stage("recovered", 0)) +
+         trajectory("hospital", 0.5,
+                    stage("exposed", 2) + stage("mild", 2, true) +
+                        stage("hospitalised", 3) + stage("mild", 4) +
+                        stage("recovered", 0),
+                    "0.5") +
          R"(  transmission:
     mode: Stage-Driven
     modes:
@@ -130,6 +135,7 @@ struct Setup {
   std::unique_ptr<DrugManager> drugs;
   std::unique_ptr<ResponseRunner> runner;
   std::vector<ContactCategory> categories;
+  std::vector<TestSpec> tests;
 
   explicit Setup(int people = 20)
       : disease(DiseaseLoader::loadFromYAML(
@@ -164,6 +170,7 @@ struct Setup {
     config.drugs.push_back(std::move(drug));
     config.responses = std::move(responses);
     config.contact_categories = categories;
+    config.tests = tests;
     drugs = std::make_unique<DrugManager>(std::move(config));
     epi = std::make_unique<Epidemiology>(world, &disease, &logger);
     runner =
@@ -172,10 +179,11 @@ struct Setup {
   }
 
   std::unique_ptr<Infection> infect(Person& person, const char* key,
-                                    double time, const char* start = "") {
+                                    double time, const char* start = "",
+                                    double already_infected_days = 0.0) {
     return std::make_unique<Infection>(&disease, time, &person, 5,
                                        kNoTransmissionContext, &world, "", -1,
-                                       key, start);
+                                       key, start, already_infected_days);
   }
 
   // One day as the engine runs it: the replay up to midnight, then the pass
@@ -1099,6 +1107,59 @@ const char* kGoodFile =
     "    priority: 2\n"
     "    cooldown_days: 3\n";
 
+const char* kTestFile =
+    "drugs:\n"
+    "  av:\n"
+    "    regimens:\n"
+    "      treatment: {days_to_effective: 1, days_to_waning: 5, "
+    "days_to_finished: 5}\n"
+    "tests:\n"
+    "  assay:\n"
+    "    specificity: 0.98\n"
+    "    result_days_after: 2\n"
+    "    sensitivity: {peak: 0.9, days_to_onset: 1, days_to_effective: 3, "
+    "days_to_waning: 8, days_to_finished: 14, after_finished: 0.1}\n"
+    "contact_categories:\n"
+    "  household:\n"
+    "    links: [{shared_venue: residence, max_group_size: 10}]\n"
+    "responses:\n"
+    "  test_cases:\n"
+    "    when: {enters: [mild]}\n"
+    "    subjects: self\n"
+    "    action: {request_test: {test: assay}}\n"
+    "    priority: 1\n"
+    "    cooldown_days: 7\n"
+    "  trace_cases:\n"
+    "    when: {test_positive: {requested_by: [test_cases]}}\n"
+    "    subjects: {contacts: household, lookback_from: onset, if_no_onset: "
+    "sample_day}\n"
+    "    action: {request_test: {test: assay}}\n"
+    "    trace_if_dead: true\n"
+    "    priority: 2\n"
+    "    cooldown_days: 7\n"
+    "  treat_confirmed:\n"
+    "    when: {test_positive: {requested_by: [test_cases]}}\n"
+    "    subjects: self\n"
+    "    action: {give_drug: {drug: av, regimen: treatment}}\n"
+    "    priority: 3\n"
+    "    cooldown_days: 7\n";
+
+// Only what a simulator needs to take samples
+const char* kSampleFile =
+    "tests:\n"
+    "  assay:\n"
+    "    specificity: 0.98\n"
+    "    result_days_after: 2\n"
+    "    sensitivity: {peak: 0.9, days_to_effective: 3, days_to_waning: 8, "
+    "days_to_finished: 14}\n"
+    "responses:\n"
+    "  test_cases:\n"
+    "    when: {enters: [mild]}\n"
+    "    subjects: self\n"
+    "    action: {request_test: {test: assay}}\n"
+    "    priority: 1\n"
+    "    cooldown_days: 7\n";
+
 std::string loadError(const std::string& body) {
   ScopedTestFiles files("june_response_loader");
   const auto file = files.write("case_response.yaml", body);
@@ -1333,5 +1394,669 @@ TEST_CASE("Checkpoint - pending requests and cooldowns survive a restore") {
   for (size_t i = 0; i < cooldowns.size(); ++i) {
     CHECK(runner->sortedCooldowns()[i].person == cooldowns[i].person);
     CHECK(runner->sortedCooldowns()[i].day == cooldowns[i].day);
+  }
+}
+
+// =============================================================================
+// Tests, confirmed cases and the onset stage
+// =============================================================================
+
+namespace {
+
+// A curve that is 0 before day 1, rises to `peak` at day 3, holds to day 8 and
+// falls to `tail` by day 14
+TestSpec testSpec(const std::string& name, double specificity, double peak,
+                  double tail = 0.0, int result_days = 1) {
+  TestSpec t;
+  t.name = name;
+  t.specificity = specificity;
+  t.result_days_after = result_days;
+  t.days_to_onset = 1;
+  t.days_to_effective = 3;
+  t.days_to_waning = 8;
+  t.days_to_finished = 14;
+  t.peak = peak;
+  t.after_finished = tail;
+  return t;
+}
+
+ResponseSpec testRequest(const std::string& name, uint16_t stage, int priority,
+                         int cooldown = 100) {
+  ResponseSpec r = response(name, {stage}, {}, priority, cooldown, -1, -1);
+  r.test_index = 0;
+  return r;
+}
+
+ResponseSpec onPositive(const std::string& name, std::vector<int> requested_by,
+                        int priority, bool contacts, int cooldown = 100) {
+  ResponseSpec r = response(name, {}, {}, priority, cooldown);
+  r.on_test_positive = true;
+  r.requested_by = std::move(requested_by);
+  if (contacts) r.contact_category = 0;
+  return r;
+}
+
+// The share of `n` people with the given state who test positive when sampled
+// on day `day`. `prepare` puts each person in the state under test.
+double positiveShare(const char* key, int day, const TestSpec& spec,
+                     const std::function<void(Setup&, Person&)>& prepare,
+                     int n = 4000) {
+  Setup s(n);
+  s.tests = {spec};
+  s.build({regimen("course", 0, 0, 0, 5)}, {},
+          {testRequest("sample", s.id("mild"), 1)});
+  std::vector<PersonId> everyone;
+  for (Person& p : s.world.people) {
+    prepare(s, p);
+    everyone.push_back(p.id);
+  }
+  (void)key;
+  triggerAll(s, everyone, day);
+  s.runner->runDailyPass(day);
+  const auto& c = s.runner->counters().tests.at(0);
+  REQUIRE(c.samples == n);
+  return static_cast<double>(c.true_positive + c.false_positive) / n;
+}
+
+// Is `got` within four standard errors of the share `want` over n people?
+bool near(double got, double want, int n = 4000) {
+  return std::abs(got - want) <
+         4.0 * std::sqrt(std::max(want * (1.0 - want), 0.01) / n);
+}
+
+}  // namespace
+
+TEST_CASE("Tests - the positive share follows the sensitivity curve") {
+  const TestSpec spec = testSpec("assay", 0.95, 0.9, 0.1);
+  const auto infected = [](Setup& s, Person& p) {
+    p.infection = s.infect(p, "plain", 0.0);
+  };
+  // Sampled on day 1 the sample time is 2: halfway up the ramp
+  CHECK(near(positiveShare("plain", 1, spec, infected), 0.45));
+  // Day 5, time 6: on the plateau
+  CHECK(near(positiveShare("plain", 5, spec, infected), 0.9));
+  // Day 0, time 1: before the onset of the curve nobody tests positive
+  CHECK(positiveShare("plain", 0, spec, infected) == 0.0);
+  // Day 20, time 21: the tail
+  CHECK(near(positiveShare("plain", 20, spec, infected), 0.1));
+}
+
+TEST_CASE("Tests - test_height of the Trajectory scales the sensitivity") {
+  const TestSpec spec = testSpec("assay", 0.95, 0.9);
+  const auto hospital = [](Setup& s, Person& p) {
+    p.infection = s.infect(p, "hospital", 0.0);
+  };
+  // The hospital Trajectory has a height of 0.5
+  CHECK(near(positiveShare("hospital", 5, spec, hospital), 0.45));
+}
+
+TEST_CASE("Tests - someone never infected tests positive at 1 - specificity") {
+  const TestSpec spec = testSpec("assay", 0.95, 0.9);
+  const auto nothing = [](Setup&, Person&) {};
+  CHECK(near(positiveShare("", 5, spec, nothing), 0.05));
+  // Perfect specificity: nobody
+  CHECK(positiveShare("", 5, testSpec("exact", 1.0, 0.9), nothing) == 0.0);
+}
+
+TEST_CASE("Tests - a recovered person tests by their last infection record") {
+  const TestSpec spec = testSpec("assay", 1.0, 0.9);
+  const auto recovered = [](Setup& s, Person& p) {
+    p.immunity.last_start_day = 0.0f;
+    p.immunity.last_trajectory = static_cast<uint8_t>(1);  // hospital: 0.5
+    (void)s;
+  };
+  CHECK(near(positiveShare("", 5, spec, recovered), 0.45));
+  // After a long time the curve is down to its tail, here nothing
+  CHECK(positiveShare("", 30, spec, recovered) == 0.0);
+}
+
+TEST_CASE("Tests - a reinfection is read from the infection they have now") {
+  const TestSpec spec = testSpec("assay", 1.0, 0.9);
+  const auto again = [](Setup& s, Person& p) {
+    // An old infection that would give 0.9 on day 5 ...
+    p.immunity.last_start_day = 0.0f;
+    p.immunity.last_trajectory = 0;
+    // ... and a new one from day 3, three days old at time 6, half height
+    p.infection = s.infect(p, "hospital", 3.0);
+  };
+  CHECK(near(positiveShare("", 5, spec, again), 0.45));
+}
+
+TEST_CASE("Tests - days since infection count from already_infected_days") {
+  const TestSpec spec = testSpec("assay", 1.0, 0.9);
+  // Placed on day 4 but infected 2 days earlier: at time 6 the infection is 4
+  // days old (the plateau), not 2 (halfway up)
+  const auto seeded = [](Setup& s, Person& p) {
+    p.infection = s.infect(p, "plain", 4.0, "", 2.0);
+  };
+  CHECK(near(positiveShare("", 5, spec, seeded), 0.9));
+  const auto unstated = [](Setup& s, Person& p) {
+    p.infection = s.infect(p, "plain", 4.0);
+  };
+  CHECK(near(positiveShare("", 5, spec, unstated), 0.45));
+}
+
+TEST_CASE("Tests - the same people test positive in any trigger order") {
+  const TestSpec spec = testSpec("assay", 0.9, 0.7);
+  const auto outcome = [&](bool reverse) {
+    Setup s(600);
+    s.tests = {spec};
+    s.build({regimen("course", 0, 0, 0, 5)}, {},
+            {testRequest("sample", s.id("mild"), 1)});
+    std::vector<PersonId> order;
+    for (Person& p : s.world.people) {
+      if (p.id % 2) p.infection = s.infect(p, "plain", 0.0);
+      order.push_back(p.id);
+    }
+    if (reverse) std::reverse(order.begin(), order.end());
+    triggerAll(s, order, 5);
+    s.runner->runDailyPass(5);
+    std::vector<uint8_t> flags;
+    for (const auto& p : s.runner->sortedPending()) flags.push_back(p.flags);
+    return flags;
+  };
+  CHECK(outcome(false) == outcome(true));
+}
+
+TEST_CASE("Tests - a result comes back on the result day and not before") {
+  Setup s(3);
+  s.tests = {testSpec("assay", 0.0, 1.0, 0.0, 3)};  // positive for everyone
+  s.build({regimen("course", 0, 0, 0, 5)}, {},
+          {testRequest("sample", s.id("mild"), 1),
+           onPositive("confirmed", {0}, 2, false)});
+  triggerAll(s, {1}, 5);
+  s.runner->runDailyPass(5);
+  const auto pending = s.runner->sortedPending();
+  REQUIRE(pending.size() == 1);
+  CHECK(pending[0].kind == ResponseRunner::Pending::Result);
+  CHECK(pending[0].trigger_day == 5);  // the sample day
+  CHECK(pending[0].due == 8);
+  s.runner->runDailyPass(6);
+  s.runner->runDailyPass(7);
+  CHECK(s.stats(1).triggered == 0);
+  s.runner->runDailyPass(8);
+  CHECK(s.stats(1).triggered == 1);
+  // and it is logged once, with its sample and result times
+  REQUIRE(s.logger.getTestEvents().size() == 1);
+  CHECK(s.logger.getTestEvents()[0].sample_time == 6.0);
+  CHECK(s.logger.getTestEvents()[0].result_time == 9.0);
+  CHECK(s.logger.getTestEvents()[0].positive == 1);
+  CHECK(s.logger.getTestEvents()[0].delivered == 1);
+}
+
+TEST_CASE("Tests - only the requested_by responses' tests start a response") {
+  Setup s(4);
+  s.tests = {testSpec("assay", 0.0, 1.0)};
+  ResponseSpec other = testRequest("other_sample", s.id("hospitalised"), 2);
+  s.build({regimen("course", 0, 0, 0, 5)}, {},
+          {testRequest("sample", s.id("mild"), 1), other,
+           onPositive("by_first", {0}, 3, false),
+           onPositive("by_any", {}, 4, false)});
+  s.drugs->config().responses[3].requested_by_any = true;
+  // A result of the second response's test
+  const Transitions t = {{0.0, s.id("exposed")}, {1.0, s.id("hospitalised")}};
+  s.runner->beginDay(5);
+  s.runner->onEnter(2, t, 1);
+  s.runner->runDailyPass(5);
+  s.runner->runDailyPass(6);
+  CHECK(s.stats(2).triggered == 0);
+  CHECK(s.stats(3).triggered == 1);
+}
+
+TEST_CASE("Tests - a dead person's result is dropped and counted") {
+  const auto run = [](bool trace_if_dead,
+                      const std::function<void(Setup&)>& check) {
+    Setup s(6);
+    addHouseholds(s, {3, 3});
+    s.categories = {category("household", {"residence"})};
+    s.tests = {testSpec("assay", 0.0, 1.0)};
+    ResponseSpec trace = onPositive("trace", {0}, 2, true);
+    trace.gates = {gate(1.0)};
+    trace.trace_if_dead = trace_if_dead;
+    ResponseSpec own = onPositive("own", {0}, 3, false);
+    own.gates = {gate(1.0)};
+    s.build({regimen("course", 0, 0, 0, 5)}, {},
+            {testRequest("sample", s.id("mild"), 1), trace, own});
+    s.runner->resolveContacts();
+    triggerAll(s, {0}, 5);
+    s.runner->runDailyPass(5);
+    s.world.people[0].is_dead = true;  // before the result day
+    s.runner->runDailyPass(6);
+    s.runner->runDailyPass(7);
+    check(s);
+  };
+  run(false, [](Setup& s) {
+    CHECK(s.runner->counters().tests.at(0).dropped_dead == 1);
+    CHECK(s.stats(1).triggered == 0);
+    CHECK(s.stats(2).triggered == 0);
+    CHECK(s.started() == 0);
+    REQUIRE(s.logger.getTestEvents().size() == 1);
+    CHECK(s.logger.getTestEvents()[0].delivered == 0);
+  });
+  // The contacts are still traced, the dead person is not offered anything
+  run(true, [](Setup& s) {
+    CHECK(s.runner->counters().tests.at(0).dropped_dead == 1);
+    CHECK(s.stats(1).triggered == 1);
+    CHECK(s.stats(1).contacts_offered == 2);
+    CHECK(s.stats(2).triggered == 0);
+    CHECK(s.started() == 2);
+    CHECK_FALSE(s.world.people[0].drug_courses);
+  });
+}
+
+TEST_CASE("Tests - a cascade with a cooldown stops") {
+  Setup s(3);
+  addHouseholds(s, {3});
+  s.categories = {category("household", {"residence"})};
+  s.tests = {testSpec("assay", 1.0, 1.0)};
+  // everyone is infected and every test is positive
+  for (Person& p : s.world.people) p.infection = s.infect(p, "plain", 0.0);
+  ResponseSpec sample = testRequest("sample", s.id("mild"), 1);
+  ResponseSpec spread = onPositive("spread", {0, 1}, 2, true);
+  spread.test_index = 0;
+  spread.gates = {gate(1.0)};
+  s.build({regimen("course", 0, 0, 0, 5)}, {}, {sample, spread});
+  s.runner->resolveContacts();
+  triggerAll(s, {0}, 5);
+  int last = 0;
+  for (int d = 5; d < 40; ++d) {
+    s.runner->runDailyPass(d);
+    if (d == 20)
+      last = static_cast<int>(s.runner->counters().tests.at(0).samples);
+  }
+  const int total = static_cast<int>(s.runner->counters().tests.at(0).samples);
+  // One sample by the first response, then each of the other two housemates
+  // by the second, then the first person again by the second
+  CHECK(total == 4);
+  CHECK(last == total);
+  CHECK(s.stats(1).cooldown_skips > 0);
+  CHECK(s.runner->sortedPending().empty());
+}
+
+TEST_CASE("Tests - the lookback counts from onset, or from the stated day") {
+  const auto anchorOf = [](const std::function<void(Setup&)>& prepare,
+                           IfNoOnset fallback) {
+    Setup s(3);
+    addHouseholds(s, {3});
+    s.categories = {category("household", {"residence"})};
+    s.tests = {testSpec("assay", 0.0, 1.0)};  // positive whoever they are
+    ResponseSpec trace = onPositive("trace", {0}, 2, true);
+    trace.gates = {gate(1.0)};
+    trace.lookback_onset = true;
+    trace.if_no_onset = fallback;
+    s.build({regimen("course", 0, 0, 0, 5)}, {},
+            {testRequest("sample", s.id("mild"), 1), trace});
+    s.runner->resolveContacts();
+    prepare(s);
+    triggerAll(s, {0}, 5);
+    s.runner->runDailyPass(5);
+    s.runner->runDailyPass(6);  // the result comes back, contacts are asked
+    const auto pending = s.runner->sortedPending();
+    REQUIRE(pending.size() == 2);
+    CHECK(pending[0].anchor_day == pending[1].anchor_day);
+    return pending[0].anchor_day;
+  };
+  // Infected on day 1, onset is the first mild stage, 2 days later
+  const auto live = [](Setup& s) {
+    s.world.people[0].infection = s.infect(s.world.people[0], "plain", 1.0);
+  };
+  CHECK(anchorOf(live, IfNoOnset::SampleDay) == 3);
+  // Recovered: the record keeps the onset (start 1, onset 3 days after)
+  const auto recovered = [](Setup& s) {
+    s.world.people[0].immunity.last_start_day = 1.0f;
+    s.world.people[0].immunity.last_trajectory = 0;
+    s.world.people[0].immunity.last_onset_offset = 3;
+  };
+  CHECK(anchorOf(recovered, IfNoOnset::SampleDay) == 4);
+  // Nothing to count from: the sample day (5) or the day the response fired (6)
+  const auto never = [](Setup&) {};
+  CHECK(anchorOf(never, IfNoOnset::SampleDay) == 5);
+  CHECK(anchorOf(never, IfNoOnset::ResponseDay) == 6);
+  // An infection that has not reached its onset has none yet
+  const auto early = [](Setup& s) {
+    s.drugs->config().tests[0].days_to_onset = 0;  // positive from day 0
+    s.drugs->config().tests[0].days_to_effective = 0;
+    s.world.people[0].infection = s.infect(s.world.people[0], "plain", 5.5);
+  };
+  CHECK(anchorOf(early, IfNoOnset::SampleDay) == 5);
+}
+
+TEST_CASE(
+    "Tests - a positive result starts the same offers as entering a stage") {
+  Setup s(8);
+  addHouseholds(s, {4, 4});
+  s.categories = {category("household", {"residence"})};
+  s.tests = {testSpec("assay", 0.0, 1.0)};
+  ResponseSpec offer = onPositive("offer", {0}, 2, true);
+  offer.gates = {gate(1.0)};
+  offer.drug_index = 0;
+  offer.regimen_index = 0;
+  s.build({regimen("course", 0, 0, 0, 5)}, {},
+          {testRequest("sample", s.id("mild"), 1), offer});
+  s.runner->resolveContacts();
+  triggerAll(s, {1}, 5);
+  s.runner->runDailyPass(5);  // sample
+  s.runner->runDailyPass(6);  // result: contacts of person 1 are asked
+  CHECK(s.stats(1).triggered == 1);
+  CHECK(s.stats(1).contacts_offered == 3);
+  s.runner->runDailyPass(7);  // the gate is decided, courses start
+  CHECK(s.started() == 3);
+  for (PersonId id : {0, 2, 3}) CHECK(s.world.people[id].drug_courses);
+  CHECK_FALSE(s.world.people[1].drug_courses);
+  CHECK_FALSE(s.world.people[5].drug_courses);
+}
+
+TEST_CASE("Onset - the first marked stage gives the onset once it is reached") {
+  Setup s(2);
+  s.build({regimen("course", 0, 0, 0, 5)}, {}, {});
+  Person& p = s.world.people[0];
+  auto plain =
+      s.infect(p, "plain", 1.0);  // exposed to day 3, mild (onset) to day 8
+  const auto& t = plain->getTrajectory();
+  CHECK(t.onset_index == 1);
+  CHECK_FALSE(t.onsetTime(2.9).has_value());
+  REQUIRE(t.onsetTime(3.0).has_value());
+  CHECK(*t.onsetTime(30.0) == 3.0);
+  // Starting after the marked stage means no onset
+  auto late = s.infect(p, "hospital", 0.0, "hospitalised");
+  CHECK(late->getTrajectory().onset_index == -1);
+  // Starting in the marked stage means the onset is the start
+  auto at_once = s.infect(p, "hospital", 2.0, "mild");
+  REQUIRE(at_once->getTrajectory().onsetTime(2.0).has_value());
+  CHECK(*at_once->getTrajectory().onsetTime(2.0) == 2.0);
+}
+
+TEST_CASE("Onset - a treated path that replaces the marked stage drops it") {
+  Setup s(2);
+  s.build({regimen("course", 0, 0, 0, 5)}, {}, {});
+  Person& p = s.world.people[0];
+  const auto rules = s.rules(
+      "[{if_in: exposed, then: [{stage: recovered}]},"
+      " {if_in: mild, then: [{stage: recovered}]}]");
+  int rule = -1;
+  // In the stage before the onset: the marked stage is replaced
+  auto before = s.infect(p, "hospital", 0.0);
+  REQUIRE(before->applyTreatedPath(rules, 1.0, 1, rule) ==
+          TreatedPathResult::Applied);
+  CHECK(before->getTrajectory().onset_index == -1);
+  // In the marked stage itself: it was lived and stays
+  auto during = s.infect(p, "hospital", 0.0);
+  REQUIRE(during->applyTreatedPath(rules, 3.0, 1, rule) ==
+          TreatedPathResult::Applied);
+  CHECK(during->getTrajectory().onset_index == 1);
+  CHECK(*during->getTrajectory().onsetTime(3.0) == 2.0);
+}
+
+TEST_CASE("Onset - recovery keeps the onset and the start in the last record") {
+  Setup s(2);
+  s.build({regimen("course", 0, 0, 0, 5)}, {}, {});
+  Person& p = s.world.people[0];
+  p.infection = s.infect(p, "plain", 1.0, "", 1.0);  // really infected on day 0
+  s.epi->trackInfection(p.id);
+  for (int d = 0; d < 12; ++d) s.day(d);
+  REQUIRE_FALSE(p.infection);
+  CHECK(p.immunity.last_start_day == 0.0f);
+  // Onset on day 3, three days after the start of the infection
+  CHECK(p.immunity.last_onset_offset == 3);
+  // Never infected: no record at all
+  CHECK(s.world.people[1].immunity.last_onset_offset == Immunity::kNoOnset);
+}
+
+TEST_CASE("Onset - a lookback from onset needs a Trajectory that marks one") {
+  Setup s(2);
+  ResponseSpec r = testRequest("sample", s.id("mild"), 1);
+  s.tests = {testSpec("assay", 1.0, 1.0)};
+  r.lookback_onset = true;
+  // The fixture marks onset stages, so this loads; then the same file against
+  // a disease with none is refused
+  s.build({regimen("course", 0, 0, 0, 5)}, {}, {r});
+  CHECK_NOTHROW(s.runner->resolveContacts());
+  ScopedTestFiles files{"june_no_onset"};
+  std::string text = diseaseYaml();
+  for (size_t at;
+       (at = text.find("          onset: true\n")) != std::string::npos;)
+    text.erase(at, std::string("          onset: true\n").size());
+  Disease bare =
+      DiseaseLoader::loadFromYAML(files.write("bare.yaml", text).string());
+  CaseResponseConfig config;
+  config.tests = s.tests;
+  config.responses = {r};
+  DrugManager drugs(std::move(config));
+  Epidemiology epi(s.world, &bare, &s.logger);
+  ResponseRunner runner(drugs, epi, s.world, bare, 1);
+  try {
+    runner.resolveContacts();
+    FAIL("a lookback from onset with no onset stage must stop startup");
+  } catch (const std::exception& e) {
+    CHECK(has(e.what(), "no Trajectory"));
+    CHECK(has(e.what(), "onset: true"));
+  }
+}
+
+TEST_CASE("Onset - the disease file marks onset stages and test_height") {
+  ScopedTestFiles files{"june_onset_loader"};
+  const std::string good = diseaseYaml();
+  Disease disease =
+      DiseaseLoader::loadFromYAML(files.write("good.yaml", good).string());
+  const auto& plain = disease.getTrajectories().at(0);
+  CHECK(plain.stages.at(1).onset);
+  CHECK_FALSE(plain.stages.at(0).onset);
+  CHECK(plain.test_height == 1.0);
+  CHECK(disease.getTrajectories().at(1).test_height == 0.5);
+  const auto refused = [&](const std::string& from, const std::string& to) {
+    std::string text = good;
+    const size_t at = text.find(from);
+    REQUIRE(at != std::string::npos);
+    text.replace(at, from.size(), to);
+    try {
+      DiseaseLoader::loadFromYAML(files.write("bad.yaml", text).string());
+    } catch (const std::exception& e) {
+      return std::string(e.what());
+    }
+    return std::string();
+  };
+  CHECK(has(refused("onset: true", "onset: maybe"), "onset must be true"));
+  CHECK(has(refused("test_height: 0.5", "test_height: 1.5"), "test_height"));
+  CHECK(has(refused("test_height: 0.5", "test_height: -0.1"), "test_height"));
+}
+
+TEST_CASE(
+    "Checkpoint - onset, prior infection days and pending samples survive") {
+  using namespace june::simulator_fixture;
+  ScopedTestFiles files{"june_test_checkpoint_samples"};
+  const auto file = files.write("case_response.yaml", kSampleFile);
+  Disease disease = DiseaseLoader::loadFromYAML(kDiseaseFile);
+  const auto makeConfig = [&](WorldState& world) {
+    Config config = makeSmallWorldConfig(world, "2020-01-10");
+    config.simulation.case_response_file = file.string();
+    return config;
+  };
+  std::vector<ResponseRunner::Pending> pending;
+  {
+    WorldState world;
+    buildSmallWorld(world);
+    Config config = makeConfig(world);
+    Simulator simulator(world, config, nullptr,
+                        "tests/configs/simulator_infection_seeds.yaml",
+                        (files.directory() / "written.h5").string());
+    world.people[2].infection = std::make_unique<Infection>(
+        &disease, 3.0, &world.people[2], 11, kNoTransmissionContext, &world, "",
+        -1, "mild", "", 2.0);
+    world.people[4].immunity.last_start_day = 1.0f;
+    world.people[4].immunity.last_trajectory = 1;
+    world.people[4].immunity.last_onset_offset = 7;
+    ResponseRunner* runner = simulator.getResponseRunner();
+    REQUIRE(runner);
+    const Transitions mild = {{0.0, disease.getSymptomId("exposed")},
+                              {1.0, disease.getSymptomId("mild")}};
+    runner->beginDay(4);
+    for (PersonId id : {2, 4, 6}) runner->onEnter(id, mild, 1);
+    runner->runDailyPass(4);  // three samples, results come back on day 6
+    pending = runner->sortedPending();
+    REQUIRE(pending.size() == 3);
+    for (const auto& p : pending) {
+      CHECK(p.kind == ResponseRunner::Pending::Result);
+      CHECK(p.due == 6);
+    }
+    simulator.writeCheckpoint(4, "2020-01-05");
+  }
+  WorldState world;
+  buildSmallWorld(world);
+  Config config = makeConfig(world);
+  Simulator simulator(world, config, nullptr,
+                      "tests/configs/simulator_infection_seeds.yaml",
+                      (files.directory() / "restored.h5").string());
+  simulator.restoreFromCheckpoint(
+      (files.directory() / "checkpoints" / "checkpoint_20200105_day004")
+          .string());
+  REQUIRE(simulator.getResponseRunner());
+  CHECK(simulator.getResponseRunner()->sortedPending() == pending);
+  REQUIRE(world.people[2].infection);
+  const auto& restored = world.people[2].infection->getTrajectory();
+  CHECK(restored.already_infected_days == 2.0);
+  CHECK(restored.onset_index == 1);
+  CHECK(world.people[4].immunity.last_onset_offset == 7);
+  CHECK(world.people[3].immunity.last_onset_offset == Immunity::kNoOnset);
+}
+
+// =============================================================================
+// The file: tests
+// =============================================================================
+
+TEST_CASE("Response file - a good file with tests and test responses loads") {
+  ScopedTestFiles files("june_response_loader");
+  const auto file = files.write("case_response.yaml", kTestFile);
+  Disease disease = DiseaseLoader::loadFromYAML(kDiseaseFile);
+  const CaseResponseConfig config =
+      CaseResponseLoader::load(file.string(), disease);
+  REQUIRE(config.tests.size() == 1);
+  const TestSpec& t = config.tests[0];
+  CHECK(t.name == "assay");
+  CHECK(t.specificity == 0.98);
+  CHECK(t.result_days_after == 2);
+  CHECK(t.sensitivity(0.5) == 0.0);
+  CHECK(t.sensitivity(2.0) == doctest::Approx(0.45));
+  CHECK(t.sensitivity(5.0) == 0.9);
+  CHECK(t.sensitivity(20.0) == 0.1);
+  REQUIRE(config.responses.size() == 3);
+  const ResponseSpec& first = config.responses[0];
+  CHECK(first.test_index == 0);
+  CHECK(first.drug_index == -1);
+  const ResponseSpec& second = config.responses[1];
+  CHECK(second.on_test_positive);
+  CHECK(second.enters.empty());
+  CHECK(second.requested_by == std::vector<int>{0});
+  CHECK(second.trace_if_dead);
+  CHECK(second.lookback_onset);
+  CHECK(second.if_no_onset == IfNoOnset::SampleDay);
+  CHECK(second.contact_category == 0);
+}
+
+TEST_CASE("Response file - every bad test or test response is refused") {
+  const auto swappedTest = [](const std::string& from, const std::string& to) {
+    std::string body = kTestFile;
+    const size_t at = body.find(from);
+    REQUIRE(at != std::string::npos);
+    body.replace(at, from.size(), to);
+    return loadError(body);
+  };
+  // the test
+  CHECK(has(swappedTest("    specificity: 0.98\n", ""), "specificity"));
+  CHECK(
+      has(swappedTest("specificity: 0.98", "specificity: 1.2"), "specificity"));
+  CHECK(
+      has(swappedTest("    result_days_after: 2\n", ""), "result_days_after"));
+  CHECK(has(swappedTest("days_to_waning: 8, days_to_finished: 14",
+                        "days_to_waning: 2, days_to_finished: 14"),
+            "days_to_waning"));
+  CHECK(has(swappedTest("peak: 0.9", "peak: 1.5"), "peak"));
+  CHECK(has(swappedTest("peak: 0.9,", "pek: 0.9,"), "pek"));
+  // requested_by
+  CHECK(has(swappedTest("test_positive: {requested_by: [test_cases]}",
+                        "test_positive: {}"),
+            "requested_by"));
+  CHECK(has(swappedTest("requested_by: [test_cases]", "requested_by: [nobody]"),
+            "nobody"));
+  CHECK(has(swappedTest("requested_by: [test_cases]",
+                        "requested_by: [treat_confirmed]"),
+            "does not request a test"));
+  CHECK(has(swappedTest("when: {enters: [mild]}",
+                        "when: {enters: [mild], test_positive: "
+                        "{requested_by: any}}"),
+            "exactly one"));
+  // the action
+  CHECK(has(swappedTest("{test: assay}}\n    priority: 1",
+                        "{test: other}}\n    priority: 1"),
+            "other"));
+  CHECK(has(swappedTest("action: {request_test: {test: assay}}\n    "
+                        "priority: 1",
+                        "action: {}\n    priority: 1"),
+            "exactly one"));
+  // trace_if_dead and the lookback
+  CHECK(has(swappedTest("    trace_if_dead: true\n", "    trace_if_dead: 7\n"),
+            "trace_if_dead"));
+  CHECK(has(swappedTest("subjects: {contacts: household, lookback_from: onset, "
+                        "if_no_onset: sample_day}",
+                        "subjects: self"),
+            "nothing to trace"));
+  CHECK(has(swappedTest("lookback_from: onset, if_no_onset: sample_day",
+                        "lookback_from: onset"),
+            "if_no_onset"));
+  CHECK(has(swappedTest("lookback_from: onset", "lookback_from: symptoms"),
+            "symptoms"));
+  CHECK(has(swappedTest("if_no_onset: sample_day", "if_no_onset: never"),
+            "never"));
+  CHECK(has(swappedTest(", lookback_from: onset, if_no_onset: sample_day",
+                        ", if_no_onset: sample_day"),
+            "without"));
+  // an enters trigger has no sample to fall back to
+  const std::string enters_with_sample = kTestFile;
+  CHECK(has(loadError(enters_with_sample.substr(
+                          0, enters_with_sample.find("  trace_cases:")) +
+                      "  lookback_cases:\n"
+                      "    when: {enters: [hospitalised]}\n"
+                      "    subjects: {contacts: household, lookback_from: "
+                      "onset, if_no_onset: sample_day}\n"
+                      "    action: {request_test: {test: assay}}\n"
+                      "    priority: 5\n"
+                      "    cooldown_days: 3\n"),
+            "has no sample"));
+}
+
+TEST_CASE("Seeds - already_infected_days is read, and refused where unread") {
+  using june::InfectionSeedConfigLoader;
+  ScopedTestFiles files{"june_seed_already"};
+  const auto load = [&](const std::string& extra) {
+    return InfectionSeedConfigLoader::loadFromFile(files.write(
+        "seeds.yaml",
+        "infection_seeds:\n  - name: late\n    type: exact\n"
+        "    date: \"2020-02-01 08:00\"\n    geo_level: MGU\n" +
+            extra + "    parameters:\n      units:\n        \"E1\": 2\n"));
+  };
+  CHECK(load("    already_infected_days: 3.5\n")
+            .seeds.at(0)
+            .already_infected_days == 3.5);
+  CHECK(load("").seeds.at(0).already_infected_days == 0.0);
+  const auto refused = [&](const std::string& extra) {
+    try {
+      load(extra);
+    } catch (const std::exception& e) {
+      return std::string(e.what());
+    }
+    return std::string();
+  };
+  CHECK(
+      has(refused("    already_infected_days: -1\n"), "already_infected_days"));
+  // A bulk CSV row cannot carry it, and a column for it is an error
+  const auto csv = files.write(
+      "seeds.csv",
+      "name,date,type,geo_level,geo_unit,cases,already_infected_days\n"
+      "b,2020-02-01 08:00,exact,MGU,E1,5,2\n");
+  InfectionSeedConfig config;
+  try {
+    InfectionSeedConfigLoader::loadBulkCsvSeeds(csv.string(), config);
+    FAIL("a column nothing reads must be refused");
+  } catch (const std::exception& e) {
+    CHECK(has(e.what(), "already_infected_days"));
   }
 }

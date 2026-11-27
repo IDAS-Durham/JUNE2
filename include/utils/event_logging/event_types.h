@@ -180,6 +180,24 @@ struct TreatedPathEvent {
 static_assert(packed<TreatedPathEvent, PersonId, uint16_t, uint16_t, double,
                      uint8_t, uint8_t[7]>);
 
+// A test sample and what came of it. Written on the result day. `infected` is
+// the truth when the sample was taken, `positive` what the result says, and
+// `delivered` is 0 when the person died before the result day, so the result
+// was dropped. test_id and response_id are positions in the case response file.
+struct TestEvent {
+  PersonId person_id;
+  uint16_t test_id;
+  uint16_t response_id;
+  double sample_time;
+  double result_time;
+  uint8_t infected;
+  uint8_t positive;
+  uint8_t delivered;
+  uint8_t pad_tail_[5] = {};
+};
+static_assert(packed<TestEvent, PersonId, uint16_t, uint16_t, double, double,
+                     uint8_t, uint8_t, uint8_t, uint8_t[5]>);
+
 // What a vaccination campaign's dose budget did in one tier on one day. Every
 // count is over the whole world, so every rank would write the same row.
 struct CampaignDayEvent {

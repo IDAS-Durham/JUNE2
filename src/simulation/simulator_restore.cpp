@@ -148,6 +148,8 @@ size_t overlayShardPopulation(H5::H5File& f, WorldState& world,
       readVec<double>(f, "/population/immunity_last_start_day", F64);
   auto last_traj =
       readVec<uint8_t>(f, "/population/immunity_last_trajectory", U8);
+  auto last_onset = readVec<uint16_t>(
+      f, "/population/immunity_last_onset_offset", H5::PredType::NATIVE_UINT16);
   auto dead = readVec<uint8_t>(f, "/population/is_dead", U8);
   auto dt = readVec<double>(f, "/population/death_time", F64);
   auto m_ps = readMasks(f, "/population/active_symptom_policy_participation",
@@ -170,6 +172,7 @@ size_t overlayShardPopulation(H5::H5File& f, WorldState& world,
     p->immunity.natural_waning_rate = imm_w[i];
     p->immunity.last_start_day = static_cast<float>(last_start[i]);
     p->immunity.last_trajectory = last_traj[i];
+    p->immunity.last_onset_offset = last_onset[i];
     p->is_dead = dead[i] != 0;
     p->death_time = dt[i];
     ApplicablePolicyMasks masks =
@@ -219,6 +222,8 @@ size_t overlayShardInfection(H5::H5File& f, WorldState& world,
   auto tt = readVec<double>(f, "/infection/traj_infection_time", F64);
   auto tf = readVec<double>(f, "/infection/traj_infectiousness_factor", F64);
   auto tix = readVec<int32_t>(f, "/infection/trajectory_index", I32);
+  auto onx = readVec<int32_t>(f, "/infection/onset_index", I32);
+  auto already = readVec<double>(f, "/infection/already_infected_days", F64);
   auto lc = readVec<double>(f, "/infection/last_checked_time", F64);
   auto csy = readVec<uint16_t>(f, "/infection/cached_symptom_id", U16);
   auto css = readVec<double>(f, "/infection/cached_symptom_start_time", F64);
@@ -234,6 +239,8 @@ size_t overlayShardInfection(H5::H5File& f, WorldState& world,
     tr.infection_time = tt[i];
     tr.infectiousness_factor = tf[i];
     tr.trajectory_index = tix[i];
+    tr.onset_index = static_cast<int16_t>(onx[i]);
+    tr.already_infected_days = already[i];
     int64_t off = toff[i];
     int32_t cnt = tcnt[i];
     tr.transitions.reserve(cnt);
@@ -352,6 +359,10 @@ void overlayShardResponses(H5::H5File& f, WorldState& world,
   const auto due = readVec<int32_t>(f, "/case_response/pending_due", I32);
   const auto course_start =
       readVec<int32_t>(f, "/case_response/pending_course_start", I32);
+  const auto flags = readVec<uint8_t>(f, "/case_response/pending_flags", U8);
+  const auto anchor_day =
+      readVec<int32_t>(f, "/case_response/pending_anchor_day", I32);
+  const auto test = readStrs(f, "/case_response/pending_test");
   const auto response = readStrs(f, "/case_response/pending_response");
   const auto drug = readStrs(f, "/case_response/pending_drug");
   const auto regimen = readStrs(f, "/case_response/pending_regimen");
@@ -364,13 +375,17 @@ void overlayShardResponses(H5::H5File& f, WorldState& world,
     p.trigger_day = trigger_day[i];
     p.due = due[i];
     p.course_start = course_start[i];
-    if (p.kind == ResponseRunner::Pending::Gate) {
-      p.response = runner->findResponse(response[i]);
-    } else {
+    p.flags = flags[i];
+    p.anchor_day = anchor_day[i];
+    if (p.kind == ResponseRunner::Pending::TreatedPath) {
       const Regimen& r = drugs->findRegimen(drug[i], regimen[i]);
       p.drug = r.drug_index;
       p.regimen = r.regimen_index;
+    } else {
+      p.response = runner->findResponse(response[i]);
     }
+    if (p.kind == ResponseRunner::Pending::Result)
+      p.test = drugs->findTest(test[i]);
     if (world.getPerson(p.person)) runner->restorePending(p);
   }
   const auto cool_response = readStrs(f, "/case_response/cooldown_response");
