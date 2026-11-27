@@ -408,6 +408,33 @@ TEST_CASE("seeds differing only in an optional identity field are allowed") {
   CHECK_NOTHROW(InfectionSeeder(world, &disease, config, nullptr, 12345));
 }
 
+TEST_CASE("a seed's start_symptom must be a stage of the path it uses") {
+  WorldState world = makeHouseholdWorld();
+  Disease disease = makeDisease();
+  InfectionSeedConfig config = clusteredConfig(1);
+  const auto resolved = [&](const InfectionSeedConfig& c) {
+    InfectionSeeder seeder(world, &disease, c, nullptr, 12345);
+    seeder.resolveConfig(world);
+  };
+
+  config.seeds[0].start_symptom = "mild";
+  CHECK_NOTHROW(resolved(config));
+  config.seeds[0].trajectory_key = "general";
+  CHECK_NOTHROW(resolved(config));
+
+  config.seeds[0].start_symptom = "severe";
+  CHECK_THROWS_WITH(resolved(config),
+      doctest::Contains("start_symptom 'severe' is not a stage of Trajectory "
+                        "'general'"));
+  config.seeds[0].trajectory_key = "";
+  CHECK_THROWS_WITH(resolved(config),
+                    doctest::Contains("any Trajectory"));
+  config.seeds[0].start_symptom = "mild";
+  config.seeds[0].trajectory_key = "nonesuch";
+  CHECK_THROWS_WITH(resolved(config),
+                    doctest::Contains("names no Trajectory"));
+}
+
 TEST_CASE("a seed with a malformed date is refused, naming seed and date") {
   WorldState world = makeHouseholdWorld();
   Disease disease = makeDisease();

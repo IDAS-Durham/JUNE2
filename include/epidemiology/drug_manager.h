@@ -10,6 +10,7 @@
 #include "core/types.h"
 #include "epidemiology/disease.h"
 #include "epidemiology/drug_course.h"
+#include "epidemiology/response.h"
 
 namespace june {
 
@@ -23,6 +24,7 @@ struct DrugSpec {
 
 struct CaseResponseConfig {
   std::vector<DrugSpec> drugs;
+  std::vector<ResponseSpec> responses;
 };
 
 // Holds the drugs of a run and who is on a course. A course is a pointer into
@@ -35,6 +37,8 @@ class DrugManager {
   DrugManager& operator=(const DrugManager&) = delete;
 
   const CaseResponseConfig& config() const { return config_; }
+  // The runner resolves the responses' gate tables against the world
+  CaseResponseConfig& config() { return config_; }
 
   // The regimen `regimen` of drug `drug`; throws on a name it does not have.
   const Regimen& findRegimen(const std::string& drug,
@@ -98,9 +102,10 @@ class DrugManager {
   // True once since the last call if a course started
   bool takeDirty() { return std::exchange(dirty_, false); }
 
-  // Startup summary, one line per regimen, and a note for each pair of drugs
-  // where only one side lists the other (such a pair can never overlap).
-  void printSummary(std::ostream& out) const;
+  // Startup summary, one line per regimen with the stages that have a treated
+  // path rule and those that do not, and a note for each pair of drugs where
+  // only one side lists the other (such a pair can never overlap).
+  void printSummary(std::ostream& out, const Disease& disease) const;
 
  private:
   CaseResponseConfig config_;

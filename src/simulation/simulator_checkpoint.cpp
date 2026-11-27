@@ -285,6 +285,56 @@ void writeShardDrugCourses(H5::H5File& f, const std::vector<uint32_t>& ord,
            comp);
 }
 
+// Pending response requests and the days of each response's last request, in
+// sorted order. Names are written, not indices, and looked up again on restore.
+void writeShardResponses(H5::H5File& f, const ResponseRunner* runner,
+                         const DrugManager* drugs, int comp) {
+  std::vector<uint8_t> kind, gate;
+  std::vector<int32_t> person, index_case, trigger_day, due, course_start;
+  std::vector<std::string> response, drug, regimen;
+  std::vector<int32_t> cool_person, cool_day;
+  std::vector<std::string> cool_response;
+  if (runner) {
+    for (const auto& p : runner->sortedPending()) {
+      kind.push_back(p.kind);
+      gate.push_back(p.gate);
+      person.push_back(p.person);
+      index_case.push_back(p.index_case);
+      trigger_day.push_back(p.trigger_day);
+      due.push_back(p.due);
+      course_start.push_back(p.course_start);
+      const bool is_gate = p.kind == ResponseRunner::Pending::Gate;
+      response.push_back(is_gate ? runner->responseName(p.response) : "");
+      drug.push_back(is_gate ? "" : drugs->config().drugs.at(p.drug).name);
+      regimen.push_back(
+          is_gate
+              ? ""
+              : drugs->config().drugs.at(p.drug).regimens.at(p.regimen).name);
+    }
+    for (const auto& c : runner->sortedCooldowns()) {
+      cool_response.push_back(runner->responseName(c.response));
+      cool_person.push_back(c.person);
+      cool_day.push_back(c.day);
+    }
+  }
+  const auto I32 = H5::PredType::NATIVE_INT32;
+  const auto U8 = H5::PredType::NATIVE_UINT8;
+  f.createGroup("/case_response");
+  writeVec(f, "/case_response/pending_kind", kind, U8, comp);
+  writeVec(f, "/case_response/pending_gate", gate, U8, comp);
+  writeVec(f, "/case_response/pending_person", person, I32, comp);
+  writeVec(f, "/case_response/pending_index_case", index_case, I32, comp);
+  writeVec(f, "/case_response/pending_trigger_day", trigger_day, I32, comp);
+  writeVec(f, "/case_response/pending_due", due, I32, comp);
+  writeVec(f, "/case_response/pending_course_start", course_start, I32, comp);
+  writeStrs(f, "/case_response/pending_response", response);
+  writeStrs(f, "/case_response/pending_drug", drug);
+  writeStrs(f, "/case_response/pending_regimen", regimen);
+  writeStrs(f, "/case_response/cooldown_response", cool_response);
+  writeVec(f, "/case_response/cooldown_person", cool_person, I32, comp);
+  writeVec(f, "/case_response/cooldown_day", cool_day, I32, comp);
+}
+
 // Gather + write last_processed_transition_time_ as two parallel arrays under
 // /epidemiology/. Per-rank, global-id-keyed manager state: lives in the
 // shard, not state.h5, so resume at a different rank count keeps every
@@ -546,6 +596,7 @@ void Simulator::writeCheckpointRankShard(const fs::path& tmp, int rank,
   writeShardInfection(f, ord, world_.people, comp);
   writeShardVaccine(f, ord, world_.people, comp);
   writeShardDrugCourses(f, ord, world_.people, drug_manager_.get(), comp);
+  writeShardResponses(f, response_runner_.get(), drug_manager_.get(), comp);
   writeShardFomite(f, world_.venues, comp);
 
   writeShardEpidemiology(f, epidemiology_.get(), comp);

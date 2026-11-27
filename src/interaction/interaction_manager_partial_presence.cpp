@@ -204,7 +204,7 @@ void InteractionManager::classifyMembersInSubInterval(
           m.person->getSusceptibility(current_time, disease_->getName());
       if (susc > 0.0) susc_by_bin[bin].push_back(&m);
     } else if (m.visitor && !m.visitor->is_infected &&
-               m.visitor->immunity_level < 1.0) {
+               m.visitor->susceptibility > 0.0) {
       susc_by_bin[bin].push_back(&m);
     }
   }
@@ -528,7 +528,7 @@ double InteractionManager::computeMemberSusceptibility(
   if (person) {
     return person->getSusceptibility(current_time, disease_->getName());
   }
-  if (visitor) return 1.0 - visitor->immunity_level;
+  if (visitor) return visitor->susceptibility;
   return 0.0;
 }
 

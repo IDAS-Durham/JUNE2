@@ -849,7 +849,7 @@ class InteractionManager {
   // Compute susceptibility for either a local Person or a cross-rank
   // VisitorInfo. Returns 0.0 if both are null. Local persons go through
   // Person::getSusceptibility(current_time, disease_name); visitors use
-  // (1.0 - immunity_level).
+  // the susceptibility they sent.
   double computeMemberSusceptibility(const Person* person,
                                      const VisitorInfo* visitor,
                                      double current_time) const;

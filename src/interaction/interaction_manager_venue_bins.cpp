@@ -246,10 +246,9 @@ void InteractionManager::binMemberClassification(
     accumulateInfectiousness(source, emission.infectiousness_by_mode, pid,
                              bin_index);
   } else if (visitor) {
-    if (!visitor->is_infected && visitor->immunity_level < 1.0) {
-      double susceptibility = 1.0 - visitor->immunity_level;
+    if (!visitor->is_infected && visitor->susceptibility > 0.0) {
       bins_buffer_[bin_index].susceptible.push_back(
-          {pid, susceptibility, visitor, member.encounter_type_id, 0});
+          {pid, visitor->susceptibility, visitor, member.encounter_type_id, 0});
     }
   } else if (!person->infection) {
     double susceptibility =

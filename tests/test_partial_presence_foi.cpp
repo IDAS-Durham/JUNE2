@@ -731,7 +731,7 @@ RiderLambdas riderLambdasByBin(Sex sex, float age,
   VisitorInfo visitor;
   visitor.person_id = kVisitorRider;
   visitor.is_infected = false;
-  visitor.immunity_level = 0.0f;
+  visitor.susceptibility = 1.0;
   visitor.age = age;
   visitor.sex = sex;
   std::unordered_map<PersonId, VisitorInfo> visitor_data = {

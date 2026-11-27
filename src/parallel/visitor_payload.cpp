@@ -42,7 +42,7 @@ Domain::VisitorData buildVisitorPayload(const PersonLocation& location,
 
   const double susceptibility =
       person.getSusceptibility(slot_start, disease.getName());
-  visitor.immunity_level = static_cast<float>(1.0 - susceptibility);
+  visitor.susceptibility = susceptibility;
 
   visitor.encounter_type_id = location.encounter_type_id;
   visitor.age = person.age;

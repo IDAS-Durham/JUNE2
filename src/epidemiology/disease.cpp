@@ -473,6 +473,12 @@ void Infection::buildTransitionsFromStages(InfectionTrajectory& traj,
         break;
       }
     }
+    // A start the path does not have would place the person at its first
+    // stage without a word
+    if (traj_def.stages[start_stage_idx].symptom_tag != start_target)
+      throw std::runtime_error("trajectory '" + traj_def.selection_key +
+                               "' has no stage '" + start_target +
+                               "', so a person cannot start there");
   }
   double current_time = infection_time_;
   for (int s = start_stage_idx; s < (int)traj_def.stages.size(); ++s) {
@@ -554,7 +560,8 @@ void Infection::applyVaccineEfficacyShift(std::vector<double>& rates,
 }
 
 std::optional<InfectionTrajectory> Infection::tryBuildForcedTrajectory(
-    const std::string& key, SplitMix64& rng) {
+    const std::string& key, const std::string& start_symptom_override,
+    SplitMix64& rng) {
   const auto& trajectories = disease_->getTrajectories();
   for (size_t i = 0; i < trajectories.size(); ++i) {
     const auto& traj_def = trajectories[i];
@@ -562,8 +569,13 @@ std::optional<InfectionTrajectory> Infection::tryBuildForcedTrajectory(
       InfectionTrajectory traj;
       traj.infection_time = infection_time_;
       traj.trajectory_index = static_cast<int32_t>(i);
+      // A start stated by the caller wins over the Trajectory's own, as it
+      // does for a path drawn from the rates
       buildTransitionsFromStages(traj, traj_def,
-                                 traj_def.start_stage.value_or(""), rng);
+                                 !start_symptom_override.empty()
+                                     ? start_symptom_override
+                                     : traj_def.start_stage.value_or(""),
+                                 rng);
       traj.infectiousness_factor = traj_def.infectiousness_factor;
       return traj;
     }
@@ -596,7 +608,8 @@ InfectionTrajectory Infection::generateTrajectoryFromRates(
   }
 
   if (!trajectory_key_override.empty()) {
-    if (auto forced = tryBuildForcedTrajectory(trajectory_key_override, rng)) {
+    if (auto forced = tryBuildForcedTrajectory(trajectory_key_override,
+                                               start_symptom_override, rng)) {
       return std::move(*forced);
     }
     std::cerr << "WARNING: trajectory_key_override '" << trajectory_key_override

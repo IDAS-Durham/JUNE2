@@ -1,0 +1,158 @@
+#pragma once
+
+#include <cstdint>
+#include <iosfwd>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include "core/world_state.h"
+#include "epidemiology/disease.h"
+#include "epidemiology/drug_manager.h"
+
+namespace june {
+
+class Epidemiology;
+
+// Runs the responses of a case response file. A hook in the infection replay
+// notes who triggered a response during the day. The daily pass, after the last
+// slot, decides the gates, starts courses and applies treated paths. Whatever it
+// produces acts from the next day.
+//
+// Every random choice is a pure function of the run seed, the response name,
+// the gate position, the person, the index case and the trigger day. Requests
+// are sorted by data before they are served, so the result is the same at any
+// rank count. A request lives on the rank that owns its person.
+class ResponseRunner {
+ public:
+  // One request waiting for its day. A Gate request is a person who has to
+  // pass gate `gate` of response `response`. A TreatedPath request is a course
+  // that reaches its onset: the drug and regimen, and the day the course began.
+  struct Pending {
+    enum Kind : uint8_t { Gate = 0, TreatedPath = 1 };
+    Kind kind = Gate;
+    uint8_t gate = 0;
+    PersonId person = -1;
+    PersonId index_case = -1;  // -1 when the person is their own subject
+    int32_t trigger_day = 0;
+    int32_t due = 0;       // the daily pass that handles it
+    int32_t response = -1;  // Gate
+    int32_t drug = -1;      // TreatedPath
+    int32_t regimen = -1;   // TreatedPath
+    int32_t course_start = 0;  // TreatedPath
+
+    friend bool operator==(const Pending& a, const Pending& b) {
+      return a.kind == b.kind && a.gate == b.gate && a.person == b.person &&
+             a.index_case == b.index_case && a.trigger_day == b.trigger_day &&
+             a.due == b.due && a.response == b.response && a.drug == b.drug &&
+             a.regimen == b.regimen && a.course_start == b.course_start;
+    }
+  };
+
+  // What the run did, on this rank. printRunSummary adds them over the ranks.
+  struct Counters {
+    struct PerResponse {
+      int64_t triggered = 0;
+      std::vector<int64_t> failed_gate;  // one per gate
+      int64_t dropped_dead = 0;
+      int64_t cooldown_skips = 0;
+      int64_t requested = 0;
+      int64_t blocked_by_course = 0;
+      int64_t courses_started = 0;
+      int64_t started_on_infected = 0;
+    };
+    std::vector<PerResponse> responses;
+    int64_t paths_applied_at_onset = 0;
+    int64_t paths_applied_at_infection = 0;
+    int64_t paths_not_drawn = 0;
+    int64_t paths_no_future = 0;
+    int64_t paths_skipped_not_infected = 0;
+    int64_t paths_skipped_dead = 0;
+  };
+
+  ResponseRunner(DrugManager& drugs, Epidemiology& epidemiology,
+                 WorldState& world, const Disease& disease, uint64_t seed);
+
+  bool active() const { return !drugs_.config().responses.empty(); }
+
+  // Collective. Resolves each gate's table against the world, and checks that
+  // every person on every rank has a row. Every rank throws the same message.
+  void resolveGates();
+
+  // Startup lines: each response and the days it takes, from trigger to action
+  void printStartup(std::ostream& out) const;
+
+  // The day being simulated, for the trigger day of what fires in it
+  void beginDay(int day) { day_ = day; }
+
+  // A person has entered the stage at `index` of their transitions. Fires each
+  // response that lists the stage and whose listed stages the person has not
+  // entered before in this infection, worked out from the list itself.
+  void onEnter(PersonId person,
+               const std::vector<std::pair<double, uint16_t>>& transitions,
+               size_t index);
+
+  // A new infection is first looked at: apply the treated paths of courses
+  // that are already past their onset.
+  void onInfection(Person& person);
+
+  // Position in `transitions` of the stage a person is in at `time`
+  static size_t stageIndexAt(
+      const std::vector<std::pair<double, uint16_t>>& transitions,
+      double time);
+
+  // End of the day `day`, after the last slot
+  void runDailyPass(int day);
+
+  // Collective, every rank calls it, rank 0 prints
+  void printRunSummary(std::ostream& out) const;
+
+  const Counters& counters() const { return counters_; }
+
+  // A number that depends on the pending requests and the cooldowns only, not
+  // on how they are stored or on the rank count once XORed over the ranks.
+  uint64_t stateHash() const;
+
+  // --- Checkpoint ---
+  // Pending requests in sorted order
+  std::vector<Pending> sortedPending() const;
+  void restorePending(const Pending& pending) { pending_.push_back(pending); }
+  // (response index, person, day of the last request) in sorted order
+  struct Cooldown {
+    int32_t response;
+    PersonId person;
+    int32_t day;
+  };
+  std::vector<Cooldown> sortedCooldowns() const;
+  void restoreCooldown(const Cooldown& c) {
+    last_request_[static_cast<size_t>(c.response)][c.person] = c.day;
+  }
+  // Index of the named response, throws on an unknown name
+  int findResponse(const std::string& name) const;
+  const std::string& responseName(int index) const {
+    return drugs_.config().responses.at(static_cast<size_t>(index)).name;
+  }
+
+ private:
+  uint64_t gateKey(const ResponseSpec& response, uint8_t gate,
+                   const Pending& p) const;
+  uint64_t pathKey(int drug, int regimen, PersonId person,
+                   int32_t course_start) const;
+  void serveGate(const Pending& p, int day);
+  void applyPath(Person& person, int drug, int regimen, int32_t course_start,
+                 uint8_t moment);
+
+  DrugManager& drugs_;
+  Epidemiology& epidemiology_;
+  WorldState& world_;
+  const Disease& disease_;
+  uint64_t seed_;
+  int day_ = 0;
+  std::vector<Pending> pending_;
+  // Per response: the day this response last requested for a person
+  std::vector<std::unordered_map<PersonId, int32_t>> last_request_;
+  Counters counters_;
+};
+
+}  // namespace june

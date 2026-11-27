@@ -22,6 +22,8 @@ struct EpiSlotStats {
   int active_remaining = 0;
 };
 
+class ResponseRunner;
+
 class Epidemiology {
  public:
   Epidemiology(WorldState& world, const Disease* disease,
@@ -51,6 +53,10 @@ class Epidemiology {
   void setObservedMetrics(ObservedMetrics* metrics) {
     observed_metrics_ = metrics;
   }
+
+  // Case responses. Left null when the run has none, so the hooks in the
+  // infection replay only test a pointer.
+  void setResponseRunner(ResponseRunner* runner) { responses_ = runner; }
 
   // End of day: scan present state for current metrics, then reduce all
   // active metrics across ranks. No-op when no metric is active.
@@ -112,6 +118,7 @@ class Epidemiology {
   EventLogger* event_logger_;
   PolicyManager* policy_manager_ = nullptr;
   ObservedMetrics* observed_metrics_ = nullptr;
+  ResponseRunner* responses_ = nullptr;
   // Time of the last updateInfectionStates, so the daily scan reads the same
   // present state the engine itself last acted on. Only kept while observed
   // metrics are attached.

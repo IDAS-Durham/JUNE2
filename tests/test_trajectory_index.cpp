@@ -143,3 +143,44 @@ TEST_CASE("Checkpoint - a treated path survives a restore") {
   // The path was cut short: it no longer runs through hospital
   CHECK(treated.size() == 3);
 }
+
+TEST_CASE("Infection - a stated start stage is honoured or refused, never dropped") {
+  WorldState world;
+  buildSmallWorld(world);
+  Disease disease = DiseaseLoader::loadFromYAML(kDiseaseFile);
+  const auto stagesOf = [&](const char* key) {
+    return disease.getTrajectories()[positionOf(disease, key)].stages.size();
+  };
+
+  SUBCASE("a forced path starts at the stated stage") {
+    Infection infection(&disease, 3.0, &world.people[0], 7,
+                        kNoTransmissionContext, &world, "", -1, "mild", "mild");
+    const auto& t = infection.getTrajectory().transitions;
+    REQUIRE(!t.empty());
+    CHECK(t.front() == std::make_pair(3.0, disease.getSymptomId("mild")));
+    CHECK(t.size() == stagesOf("mild") - 1);
+  }
+  SUBCASE("a forced path without that stage is an error") {
+    CHECK_THROWS_WITH(
+        Infection(&disease, 0.0, &world.people[0], 7, kNoTransmissionContext,
+                  &world, "", -1, "asymptomatic", "mild"),
+        doctest::Contains("has no stage 'mild'"));
+  }
+  SUBCASE("a drawn path starts at the stated stage or the draw is an error") {
+    int started = 0, refused = 0;
+    for (uint64_t seed = 0; seed < 100; ++seed) {
+      try {
+        Infection infection(&disease, 0.0, &world.people[0], seed,
+                            kNoTransmissionContext, &world, "", -1, "",
+                            "mild");
+        CHECK(infection.getTrajectory().transitions.front().second ==
+              disease.getSymptomId("mild"));
+        ++started;
+      } catch (const std::runtime_error&) {
+        ++refused;
+      }
+    }
+    CHECK(started > 0);
+    CHECK(refused > 0);
+  }
+}

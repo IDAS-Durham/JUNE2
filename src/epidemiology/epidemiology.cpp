@@ -3,6 +3,7 @@
 #include "epidemiology/fomite/fomite_sub_bins.h"
 #include "epidemiology/observed_metrics.h"
 #include "epidemiology/policy.h"
+#include "epidemiology/response_runner.h"
 
 namespace june {
 
@@ -51,6 +52,10 @@ EpiSlotStats Epidemiology::updateInfectionStates(
         last_processed_time = it->second;
       }
 
+      // A course already past its onset acts on a new infection at once, before
+      // anything of its path is replayed
+      if (responses_ && first_check) responses_->onInfection(*person);
+
       // Replay all transitions that occurred since last check
       uint16_t previous_symptom_id =
           trajectory.getCurrentSymptomId(last_processed_time);
@@ -58,6 +63,10 @@ EpiSlotStats Epidemiology::updateInfectionStates(
       // so count it here, once.
       if (metrics && first_check)
         metrics->onInfection(*person, previous_symptom_id);
+      if (responses_ && first_check)
+        responses_->onEnter(pid, trajectory.transitions,
+                            ResponseRunner::stageIndexAt(trajectory.transitions,
+                                                         last_processed_time));
       // A stay can begin in an earlier slot than the one being replayed.
       const std::string& start_symptom =
           disease_->getSymptomName(previous_symptom_id);
@@ -65,7 +74,8 @@ EpiSlotStats Epidemiology::updateInfectionStates(
       bool was_in_hospital =
           was_in_icu || disease_->isHospitalisedStage(start_symptom);
 
-      for (const auto& [transition_time, symptom_id] : trajectory.transitions) {
+      for (const auto& entry : trajectory.transitions) {
+        const auto& [transition_time, symptom_id] = entry;
         // Only process transitions in the window (last_processed_time,
         // current_simulation_time]
         if (transition_time <= last_processed_time ||
@@ -84,6 +94,10 @@ EpiSlotStats Epidemiology::updateInfectionStates(
         total_transitions_processed++;
         if (metrics)
           metrics->onTransition(*person, previous_symptom_id, symptom_id);
+        if (responses_)
+          responses_->onEnter(
+              pid, trajectory.transitions,
+              static_cast<size_t>(&entry - trajectory.transitions.data()));
 
         // Check for hospital admission (entering hospital system)
         bool now_in_hospital = disease_->isHospitalisedStage(symptom) ||

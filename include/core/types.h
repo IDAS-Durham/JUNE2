@@ -85,7 +85,9 @@ enum class Sex : uint8_t { MALE = 0, FEMALE = 1, UNKNOWN = 2 };
 struct VisitorInfo {
   PersonId person_id;
   bool is_infected;
-  float immunity_level;
+  // Susceptibility of the person on their home rank, in double so a visitor
+  // reads exactly what a local person would
+  double susceptibility;
   int32_t home_array_index = -1;  // For lookup on home rank
   float age = 0.0f;               // Contact-matrix binning, as for a Person
   Sex sex = Sex::UNKNOWN;

@@ -207,7 +207,7 @@ void printDiseaseAudit(const Disease& disease,
 // final hash is partition-independent, and rank 0 prints. Useful for
 // confirming deterministic divergence between -np 1 and -np N runs.
 void dumpDayHashIfEnabled(int day, int rank, const WorldState& world,
-                          DomainManager* domain_mgr) {
+                          DomainManager* domain_mgr, uint64_t h_requests) {
   static const bool debug_hash_enabled = []() {
     const char* e = std::getenv("JUNE_DEBUG_DAY_HASH");
     return e && std::string(e) != "0";
@@ -232,6 +232,8 @@ void dumpDayHashIfEnabled(int day, int rank, const WorldState& world,
   uint64_t h_inf = 0;
   uint64_t h_imm = 0;
   uint64_t h_trans = 0;
+  // Pending response requests and cooldowns, then every drug course
+  uint64_t h_resp = h_requests;
   int n_alive = 0;
   int n_infected = 0;
   int n_immune = 0;
@@ -261,6 +263,14 @@ void dumpDayHashIfEnabled(int day, int rank, const WorldState& world,
       h_trans ^= mix64(t ^ static_cast<uint64_t>(traj.trajectory_index));
     }
 
+    if (p.drug_courses)
+      for (const auto& c : p.drug_courses->courses)
+        h_resp ^=
+            mix64(base ^ 0xD206C0ULL ^
+                  (static_cast<uint64_t>(c.regimen->drug_index) << 40) ^
+                  (static_cast<uint64_t>(c.regimen->regimen_index) << 48) ^
+                  dbits(c.start_day));
+
     if (p.immunity.natural_acquisition_time >= 0.0) {
       n_immune++;
       h_imm ^= mix64(base ^ 0x1EEEEDEDULL ^
@@ -268,13 +278,13 @@ void dumpDayHashIfEnabled(int day, int rank, const WorldState& world,
     }
   }
 
-  uint64_t local_h[4] = {h_dead, h_inf, h_imm, h_trans};
-  uint64_t global_h[4] = {h_dead, h_inf, h_imm, h_trans};
+  uint64_t local_h[5] = {h_dead, h_inf, h_imm, h_trans, h_resp};
+  uint64_t global_h[5] = {h_dead, h_inf, h_imm, h_trans, h_resp};
   int local_n[4] = {n_alive, n_dead, n_infected, n_immune};
   int global_n[4] = {n_alive, n_dead, n_infected, n_immune};
 #ifdef USE_MPI
   if (domain_mgr) {
-    MPI_Allreduce(local_h, global_h, 4, MPI_UINT64_T, MPI_BXOR, MPI_COMM_WORLD);
+    MPI_Allreduce(local_h, global_h, 5, MPI_UINT64_T, MPI_BXOR, MPI_COMM_WORLD);
     MPI_Allreduce(local_n, global_n, 4, MPI_INT, MPI_SUM, MPI_COMM_WORLD);
   }
 #else
@@ -288,7 +298,8 @@ void dumpDayHashIfEnabled(int day, int rank, const WorldState& world,
               << " H_dead=" << std::setw(16) << global_h[0]
               << " H_inf=" << std::setw(16) << global_h[1]
               << " H_imm=" << std::setw(16) << global_h[2]
-              << " H_trans=" << std::setw(16) << global_h[3] << std::endl;
+              << " H_trans=" << std::setw(16) << global_h[3]
+              << " H_resp=" << std::setw(16) << global_h[4] << std::endl;
     std::cout.flags(f);
   }
 }
@@ -487,7 +498,7 @@ Simulator::Simulator(WorldState& world, Config& config,
   if (!config_.simulation.case_response_file.empty()) {
     drug_manager_ = std::make_unique<DrugManager>(CaseResponseLoader::load(
         config_.simulation.case_response_file, *disease_));
-    if (getRank() == 0) drug_manager_->printSummary(std::cout);
+    if (getRank() == 0) drug_manager_->printSummary(std::cout, *disease_);
   }
 
   // Initialize policy manager
@@ -547,6 +558,17 @@ Simulator::Simulator(WorldState& world, Config& config,
       policy_manager_->getTemporalPolicyCount() > 0 || drug_manager_) {
     policy_manager_->initializeTransmissionModifiers(*disease_,
                                                      current_simulation_time_);
+  }
+
+  // Responses of the case response file. Needs the world's properties and
+  // schedule types, since a gate may filter on them.
+  if (drug_manager_ && !drug_manager_->config().responses.empty()) {
+    response_runner_ = std::make_unique<ResponseRunner>(
+        *drug_manager_, *epidemiology_, world_, *disease_,
+        config_.simulation.random_seed);
+    response_runner_->resolveGates();
+    if (getRank() == 0) response_runner_->printStartup(std::cout);
+    epidemiology_->setResponseRunner(response_runner_.get());
   }
 
   // Set policy manager in coordinated encounter manager
@@ -666,6 +688,9 @@ void Simulator::run() {
   // Collective, like the two checks above: every rank counts, rank 0 writes
   if (vaccination_manager_) vaccination_manager_->printCoverage(std::cout);
 
+  // Collective: every rank adds up its counters, rank 0 prints
+  if (response_runner_) response_runner_->printRunSummary(std::cout);
+
   if (rank == 0) printRunSummary();
 }
 
@@ -740,14 +765,13 @@ void Simulator::runOneDay(int day, int rank) {
 
   // 0. Update simulation time for start of day
   current_simulation_time_ = static_cast<double>(day);
+  if (response_runner_) response_runner_->beginDay(day);
 
   // 1. Run vaccination manager updates at START of day
   // This ensures efficacy applies to today's interactions
   if (vaccination_manager_) {
     vaccination_manager_->update(day);
   }
-
-  applyTestDrugCourses(day);
 
   // 2. Trigger calendar events (schedule hops for fairs, etc.)
   calendar_event_manager_.triggerEventsForDay(day, world_, world_.people,
@@ -769,9 +793,10 @@ void Simulator::runOneDay(int day, int rank) {
   // the first slot of the next day.
   epidemiology_->reduceObservedMetrics();
   policy_manager_->advanceTriggers(day);
-  applyTestTreatedPaths(day);
+  if (response_runner_) response_runner_->runDailyPass(day);
 
-  dumpDayHashIfEnabled(day, rank, world_, domain_mgr_);
+  dumpDayHashIfEnabled(day, rank, world_, domain_mgr_,
+                       response_runner_ ? response_runner_->stateHash() : 0);
 
   // Output statistics periodically
   if ((day + 1) % config_.simulation.stats_interval_days == 0) {
@@ -782,88 +807,6 @@ void Simulator::runOneDay(int day, int rank) {
   checkAndFlushEvents(true);
 
   maybeWriteCheckpoint(day, rank);
-}
-
-// Test only. JUNE_TEST_TREATED_PATH names a YAML file with `day`, `every` and
-// `rules`: on that day every infected person whose id is a multiple of `every`
-// has the rules applied. Goes away once drug courses give treated paths a
-// real way in.
-void Simulator::applyTestTreatedPaths(int day) {
-  struct Hook {
-    int day = -1;
-    int every = 1;
-    std::vector<TreatedRule> rules;
-  };
-  static const std::optional<Hook> hook = [&]() -> std::optional<Hook> {
-    const char* file = std::getenv("JUNE_TEST_TREATED_PATH");
-    if (!file) return std::nullopt;
-    const YAML::Node node = YAML::LoadFile(file);
-    Hook h;
-    h.day = node["day"].as<int>();
-    h.every = node["every"].as<int>();
-    h.rules = DiseaseLoader::parseTreatedPaths(node["rules"], *disease_,
-                                               "test treated paths");
-    return h;
-  }();
-  if (!hook || day != hook->day) return;
-
-  const uint64_t base =
-      mix_seed(config_.simulation.random_seed, hash_name("test_treated_path"));
-  uint64_t applied = 0;
-  for (PersonId pid : epidemiology_->getActiveInfections()) {
-    if (pid % hook->every != 0) continue;
-    const uint64_t key =
-        mix_seed(base, static_cast<uint64_t>(pid), static_cast<uint64_t>(day));
-    if (epidemiology_->applyTreatedPath(pid, hook->rules, key, 0) ==
-        TreatedPathResult::Applied)
-      ++applied;
-  }
-  std::cout << "[test treated paths] day " << day << ": applied " << applied
-            << " on this rank" << std::endl;
-}
-
-// Test only. JUNE_TEST_DRUG_COURSE names a YAML file with `day`, `drug`,
-// `regimen` and `people`: at the start of that day each named person starts
-// the course. Goes away once responses can start courses.
-void Simulator::applyTestDrugCourses(int day) {
-  struct Hook {
-    int day = -1;
-    std::string drug, regimen;
-    std::vector<PersonId> people;
-  };
-  static const std::optional<Hook> hook = []() -> std::optional<Hook> {
-    const char* file = std::getenv("JUNE_TEST_DRUG_COURSE");
-    if (!file) return std::nullopt;
-    const YAML::Node node = YAML::LoadFile(file);
-    Hook h;
-    h.day = node["day"].as<int>();
-    h.drug = node["drug"].as<std::string>();
-    h.regimen = node["regimen"].as<std::string>();
-    h.people = node["people"].as<std::vector<PersonId>>();
-    return h;
-  }();
-  if (!hook || day != hook->day) return;
-  if (!drug_manager_)
-    throw std::runtime_error(
-        "JUNE_TEST_DRUG_COURSE is set but the run has no case_response_file");
-  const Regimen& regimen =
-      drug_manager_->findRegimen(hook->drug, hook->regimen);
-  int64_t owned = 0, started = 0;
-  for (PersonId id : hook->people) {
-    Person* person = world_.getPerson(id);
-    if (!person) continue;
-    ++owned;
-    if (drug_manager_->startCourse(*person, regimen, day)) ++started;
-  }
-  // Every rank gets the same sum, so every rank throws the same message
-  const int64_t all_owned = mpi_runtime::globalSum(owned);
-  if (all_owned != static_cast<int64_t>(hook->people.size()))
-    throw std::runtime_error("JUNE_TEST_DRUG_COURSE names " +
-                             std::to_string(hook->people.size()) +
-                             " people but " + std::to_string(all_owned) +
-                             " exist in the world (ids repeat or are missing)");
-  std::cout << "[test drug courses] day " << day << ": started " << started
-            << " of " << owned << " on this rank" << std::endl;
 }
 
 void Simulator::maybeWriteCheckpoint(int day, int rank) {

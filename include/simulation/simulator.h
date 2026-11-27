@@ -22,6 +22,7 @@
 #include "epidemiology/infection_seed.h"
 #include "epidemiology/interaction_manager.h"
 #include "epidemiology/policy.h"
+#include "epidemiology/response_runner.h"
 #include "epidemiology/vaccination_manager.h"
 #include "loaders/disease_loader.h"
 #include "loaders/policy_loader.h"
@@ -67,6 +68,7 @@ class Simulator {
   // Get policy manager for external access (per-person policy state, freezes)
   PolicyManager& getPolicyManager() { return *policy_manager_; }
   DrugManager* getDrugManager() { return drug_manager_.get(); }
+  ResponseRunner* getResponseRunner() { return response_runner_.get(); }
 
   // Write a checkpoint of all mutable simulation state (P3). Atomic: state
   // is written into "<root>.tmp/", then renamed; manifest.yaml is written
@@ -111,6 +113,8 @@ class Simulator {
   std::unique_ptr<VaccinationManager> vaccination_manager_;
   // Null when the run has no case_response_file
   std::unique_ptr<DrugManager> drug_manager_;
+  // Null unless the case response file has responses
+  std::unique_ptr<ResponseRunner> response_runner_;
   std::unique_ptr<CoordinatedEncounterManager> coordinated_encounter_manager_;
 
   std::unique_ptr<CompartmentalModelManager> compartmental_model_manager_;
@@ -275,10 +279,6 @@ class Simulator {
   // End-of-day checkpoint trigger. Consults the configured cadence and, if
   // the day fires, announces on rank 0 and writes a checkpoint.
   void maybeWriteCheckpoint(int day, int rank);
-  // Test only: applies treated paths named by an environment variable
-  void applyTestTreatedPaths(int day);
-  // Test only: starts drug courses named by an environment variable
-  void applyTestDrugCourses(int day);
 
   // Per-rank piece of writeCheckpoint: write this rank's owned world_ subset
   // (population + sparse infection / vaccine / fomite) plus the per-rank

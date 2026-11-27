@@ -503,6 +503,31 @@ void InfectionSeeder::resolveConfig(const WorldState& world) {
       seed.transmission_mode_index = resolveDeclaredName(
           seed.transmission_mode, mode_names, "transmission_mode", seed.name);
     }
+    if (!seed.start_symptom.empty()) {
+      // The stage must exist on the path the seed forces, or on some path
+      // when it draws from the rates
+      bool found = false, key_found = seed.trajectory_key.empty();
+      for (const auto& trajectory : disease_->getTrajectories()) {
+        if (!seed.trajectory_key.empty() &&
+            trajectory.selection_key != seed.trajectory_key)
+          continue;
+        key_found = true;
+        for (const auto& stage : trajectory.stages)
+          found = found || stage.symptom_tag == seed.start_symptom;
+      }
+      if (!key_found)
+        throw std::runtime_error("infection seed '" + seed.name +
+                                 "': trajectory_key '" + seed.trajectory_key +
+                                 "' names no Trajectory of disease '" +
+                                 disease_->getName() + "'");
+      if (!found)
+        throw std::runtime_error(
+            "infection seed '" + seed.name + "': start_symptom '" +
+            seed.start_symptom + "' is not a stage of " +
+            (seed.trajectory_key.empty()
+                 ? "any Trajectory of disease '" + disease_->getName() + "'"
+                 : "Trajectory '" + seed.trajectory_key + "'"));
+    }
   }
 }
 

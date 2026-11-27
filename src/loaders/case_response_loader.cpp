@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <iostream>
+#include <map>
 #include <set>
 #include <stdexcept>
 
@@ -76,6 +77,137 @@ std::vector<double> parseInfectiousness(const YAML::Node& node,
   return cut;
 }
 
+// A whole number of days, at least `lowest`
+int readDays(const YAML::Node& node, const std::string& where, int lowest) {
+  int value = 0;
+  try {
+    value = node.as<int>();
+  } catch (const YAML::Exception&) {
+    throw std::runtime_error(where + " must be a whole number of days, got '" +
+                             YAML::Dump(node) + "'");
+  }
+  if (value < lowest)
+    throw std::runtime_error(where + " must be at least " +
+                             std::to_string(lowest) + ", got " +
+                             std::to_string(value));
+  return value;
+}
+
+// Read the `responses` block. Only the parts the engine runs are accepted: a
+// key for something not built yet is an error and not a silent no-op.
+void parseResponses(const YAML::Node& node, CaseResponseConfig& config,
+                    const Disease& disease,
+                    const std::filesystem::path& yaml_dir) {
+  if (!node) return;
+  if (!node.IsMap())
+    throw std::runtime_error("responses must be a map keyed by response name");
+  // The tags some Trajectory passes through
+  std::set<std::string> in_some_trajectory;
+  for (const auto& trajectory : disease.getTrajectories())
+    for (const auto& stage : trajectory.stages)
+      in_some_trajectory.insert(stage.symptom_tag);
+
+  std::map<int, std::string> priorities;
+  for (const auto& kv : node) {
+    ResponseSpec r;
+    r.name = kv.first.as<std::string>();
+    const std::string where = "response '" + r.name + "'";
+    const YAML::Node& n = kv.second;
+    rejectUnknownKeys(
+        n, {"when", "subjects", "gates", "action", "priority", "cooldown_days"},
+        where + ": ");
+    for (const char* required :
+         {"when", "subjects", "action", "priority", "cooldown_days"})
+      if (!n[required])
+        throw std::runtime_error(where + ": missing required field '" +
+                                 required + "'");
+
+    // when: enters
+    const YAML::Node& when = n["when"];
+    rejectUnknownKeys(when, {"enters"}, where + " when: ");
+    if (!when["enters"] || !when["enters"].IsSequence() ||
+        when["enters"].size() == 0)
+      throw std::runtime_error(
+          where + " when needs 'enters', a list of at least one stage");
+    for (const auto& tag_node : when["enters"]) {
+      const std::string tag = tag_node.as<std::string>();
+      const SymptomTag* found = disease.findSymptomTag(tag);
+      if (!found)
+        throw std::runtime_error(where + " enters '" + tag +
+                                 "' is not a stage of disease '" +
+                                 disease.getName() + "'");
+      if (!in_some_trajectory.count(tag))
+        throw std::runtime_error(where + " enters '" + tag +
+                                 "' is in no Trajectory of disease '" +
+                                 disease.getName() + "', so it never fires");
+      r.enters.push_back(found->id);
+    }
+
+    // subjects: self
+    if (!n["subjects"].IsScalar() || n["subjects"].Scalar() != "self")
+      throw std::runtime_error(where + " subjects '" +
+                               YAML::Dump(n["subjects"]) +
+                               "' is not built yet, only 'self' is");
+
+    // gates
+    if (n["gates"]) {
+      if (!n["gates"].IsSequence())
+        throw std::runtime_error(where + " gates must be a list");
+      int number = 0;
+      for (const auto& gate_node : n["gates"]) {
+        const std::string gate_where =
+            where + " gate " + std::to_string(++number);
+        rejectUnknownKeys(gate_node, {"probability", "days_after"},
+                          gate_where + ": ");
+        ResponseGate gate;
+        if (gate_node["probability"])
+          gate.probability = config_detail::parseUptake(
+              gate_node["probability"], gate_where + " probability", yaml_dir);
+        if (gate_node["days_after"])
+          gate.days_after =
+              readDays(gate_node["days_after"], gate_where + " days_after", 0);
+        r.gates.push_back(std::move(gate));
+      }
+    }
+
+    // action: give_drug
+    const YAML::Node& action = n["action"];
+    rejectUnknownKeys(action, {"give_drug"}, where + " action: ");
+    const YAML::Node& give = action["give_drug"];
+    if (!give) throw std::runtime_error(where + " action needs 'give_drug'");
+    rejectUnknownKeys(give, {"drug", "regimen"}, where + " give_drug: ");
+    for (const char* required : {"drug", "regimen"})
+      if (!give[required])
+        throw std::runtime_error(where + " give_drug needs '" + required + "'");
+    const std::string drug_name = give["drug"].as<std::string>();
+    const std::string regimen_name = give["regimen"].as<std::string>();
+    for (size_t d = 0; d < config.drugs.size(); ++d) {
+      if (config.drugs[d].name != drug_name) continue;
+      r.drug_index = static_cast<int>(d);
+      for (size_t k = 0; k < config.drugs[d].regimens.size(); ++k)
+        if (config.drugs[d].regimens[k].name == regimen_name)
+          r.regimen_index = static_cast<int>(k);
+    }
+    if (r.drug_index < 0)
+      throw std::runtime_error(where + " gives drug '" + drug_name +
+                               "', which the file does not define");
+    if (r.regimen_index < 0)
+      throw std::runtime_error(where + " gives drug '" + drug_name +
+                               "' regimen '" + regimen_name +
+                               "', which the drug does not have");
+
+    r.priority = readDays(n["priority"], where + " priority", 0);
+    r.cooldown_days = readDays(n["cooldown_days"], where + " cooldown_days", 0);
+    const auto taken = priorities.emplace(r.priority, r.name);
+    if (!taken.second)
+      throw std::runtime_error(where + " has priority " +
+                               std::to_string(r.priority) + ", the same as '" +
+                               taken.first->second +
+                               "'. Priorities must differ, so the order never "
+                               "depends on a name");
+    config.responses.push_back(std::move(r));
+  }
+}
 }  // namespace
 
 CaseResponseConfig load(const std::string& path, const Disease& disease) {
@@ -87,7 +219,7 @@ CaseResponseConfig load(const std::string& path, const Disease& disease) {
     const YAML::Node root = YAML::LoadFile(path);
     CaseResponseConfig config;
     if (!root) return config;
-    rejectUnknownKeys(root, {"drugs"}, "");
+    rejectUnknownKeys(root, {"drugs", "responses"}, "");
 
     // Drug names first, so compatible_with can point at any of them
     std::vector<std::string> names;
@@ -156,6 +288,8 @@ CaseResponseConfig load(const std::string& path, const Disease& disease) {
       }
       config.drugs.push_back(std::move(drug));
     }
+    parseResponses(root["responses"], config, disease,
+                   std::filesystem::path(path).parent_path());
     return config;
   } catch (const std::exception& e) {
     throw std::runtime_error("Error loading case response file '" + path +
@@ -165,13 +299,37 @@ CaseResponseConfig load(const std::string& path, const Disease& disease) {
 
 }  // namespace CaseResponseLoader
 
-void DrugManager::printSummary(std::ostream& out) const {
+void DrugManager::printSummary(std::ostream& out,
+                               const Disease& disease) const {
+  // The stages some Trajectory passes through, in the order of the tags
+  std::vector<uint16_t> stages;
+  for (const auto& trajectory : disease.getTrajectories())
+    for (const auto& stage : trajectory.stages) {
+      const uint16_t id = disease.getSymptomId(stage.symptom_tag);
+      if (std::find(stages.begin(), stages.end(), id) == stages.end())
+        stages.push_back(id);
+    }
+  std::sort(stages.begin(), stages.end());
   for (const auto& drug : config_.drugs) {
-    for (const auto& r : drug.regimens)
+    for (size_t k = 0; k < drug.regimens.size(); ++k) {
+      const Regimen& r = drug.regimens[k];
       out << "[drug] " << drug.name << "/" << r.name << ": onset "
           << r.days_to_onset << ", effective " << r.days_to_effective
           << ", waning " << r.days_to_waning << ", finished "
           << r.days_to_finished << " days\n";
+      std::string with, without;
+      for (const uint16_t id : stages) {
+        const bool has = std::any_of(
+            drug.treated_paths[k].begin(), drug.treated_paths[k].end(),
+            [&](const TreatedRule& rule) { return rule.if_in == id; });
+        std::string& list = has ? with : without;
+        list += (list.empty() ? "" : ", ") + disease.getSymptomName(id);
+      }
+      out << "[drug]   treated path rule for: "
+          << (with.empty() ? "no stage" : with)
+          << "; no rule for: " << (without.empty() ? "no stage" : without)
+          << "\n";
+    }
   }
   for (size_t a = 0; a < config_.drugs.size(); ++a)
     for (size_t b = 0; b < config_.drugs.size(); ++b) {

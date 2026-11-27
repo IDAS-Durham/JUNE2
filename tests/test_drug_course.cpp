@@ -595,8 +595,7 @@ TEST_CASE("Case response file - every bad drug is refused with a reason") {
                  "days_to_onset: 3\n        days_to_effective: 1"),
             "days_to_onset"));
   // Parts of the file that are not built yet are refused, not ignored
-  CHECK(
-      has(loadError(std::string(kGoodDrug) + "responses: {}\n"), "responses"));
+  CHECK(has(loadError(std::string(kGoodDrug) + "tests: {}\n"), "tests"));
   CHECK(has(loadError("drugs:\n  av: {}\n"), "regimens"));
 }
 
@@ -651,7 +650,9 @@ TEST_CASE("Drug course - the cuts reach a visitor payload") {
 
   CHECK(before.target_susceptibility[0] == doctest::Approx(1.0));
   CHECK(after.target_susceptibility[0] == doctest::Approx(0.7));
-  CHECK(after.immunity_level == doctest::Approx(0.3f));
+  // The visitor carries exactly what a local person would read
+  CHECK(after.susceptibility ==
+        world.people[0].getSusceptibility(5.0, "flu"));
   CHECK(after.target_susceptibility[0] ==
         doctest::Approx(world.people[0].getSusceptibility(5.0, "flu")));
   // The home rank scales the emission by the cut before it is sent

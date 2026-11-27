@@ -166,6 +166,7 @@ set(JUNE_CORE_SOURCES
     src/epidemiology/observed_metrics.cpp
     src/epidemiology/policy.cpp
     src/epidemiology/policy_trigger.cpp
+    src/epidemiology/response_runner.cpp
     src/epidemiology/calendar_event.cpp
     src/loaders/calendar_event_loader.cpp
     src/loaders/catchment_rule_loader.cpp
@@ -370,7 +371,8 @@ if(BUILD_TESTING)
       test_cli_args
       test_trajectory_index
       test_treated_path
-      test_drug_course)
+      test_drug_course
+      test_response_runner)
   add_executable(june_tests tests/june_tests_main.cpp)
   set(JUNE_STANDARD_TEST_SOURCES)
   foreach(test_name IN LISTS JUNE_STANDARD_TESTS)

@@ -467,18 +467,20 @@ class Infection {
                            double& stage_start_time) const;
 
   // Append transitions to `traj` by walking `traj_def.stages` from the first
-  // stage whose symptom_tag matches `start_target` (or index 0 if empty / not
-  // found), sampling each stage's completion_time from `rng` to advance time.
+  // stage whose symptom_tag matches `start_target` (or index 0 if empty; a
+  // start the Trajectory does not have throws), sampling each stage's completion_time from `rng` to advance time.
   void buildTransitionsFromStages(InfectionTrajectory& traj,
                                   const TrajectoryDefinition& traj_def,
                                   const std::string& start_target,
                                   SplitMix64& rng);
 
   // Build a trajectory directly from the trajectory whose selection_key
-  // matches `key`, skipping rate-based selection. Returns empty if no
-  // trajectory has that key.
+  // matches `key`, skipping rate-based selection. A non-empty
+  // `start_symptom_override` wins over the Trajectory's own start_stage.
+  // Returns empty if no trajectory has that key.
   std::optional<InfectionTrajectory> tryBuildForcedTrajectory(
-      const std::string& key, SplitMix64& rng);
+      const std::string& key, const std::string& start_symptom_override,
+      SplitMix64& rng);
 
   // Step 1 of rate-based selection: gather a raw rate per trajectory and
   // their sum. Trajectories with `probability` use that as a fixed weight;

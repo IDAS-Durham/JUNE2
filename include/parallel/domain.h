@@ -51,7 +51,7 @@ class Domain {
 
     // Infection state (for transmission calculations)
     bool is_infected;
-    float immunity_level;
+    double susceptibility;  // as Person::getSusceptibility, exact
     uint8_t encounter_type_id;  // Coordinated encounter type (ID in registry)
     float age = 0.0f;           // Contact-matrix binning: the visitor is binned
     uint8_t sex_code = 2;       // as its home rank would bin the same person

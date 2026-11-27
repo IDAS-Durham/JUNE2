@@ -51,7 +51,7 @@ static VisitorInfo toVisitorInfo(const Domain::VisitorData& vis) {
   VisitorInfo vi;
   vi.person_id = vis.person_id;
   vi.is_infected = vis.is_infected;
-  vi.immunity_level = vis.immunity_level;
+  vi.susceptibility = vis.susceptibility;
   vi.home_array_index = vis.person_id;
   vi.age = vis.age;
   vi.sex = static_cast<Sex>(vis.sex_code);
@@ -374,8 +374,8 @@ TEST_CASE("H6: Immune visitor resists cross-rank infection") {
     REQUIRE(domain.incoming_visitors.size() == 1);
     const auto& vis = domain.incoming_visitors[0];
 
-    // Visitor should have high immunity
-    CHECK(vis.immunity_level == doctest::Approx(1.0).epsilon(0.01));
+    // Visitor should have high immunity, so almost no susceptibility
+    CHECK(vis.susceptibility < 0.01);
 
     std::unordered_map<PersonId, VisitorInfo> visitor_data;
     visitor_data[vis.person_id] = toVisitorInfo(vis);

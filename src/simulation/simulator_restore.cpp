@@ -321,6 +321,61 @@ size_t overlayShardDrugCourses(H5::H5File& f, WorldState& world,
   return n;
 }
 
+// Overlay one shard's /case_response/ records onto the people this rank owns.
+// Every rank reads every shard, so an unknown name fails the same way on every
+// rank.
+void overlayShardResponses(H5::H5File& f, WorldState& world,
+                           ResponseRunner* runner, DrugManager* drugs) {
+  const auto I32 = H5::PredType::NATIVE_INT32;
+  const auto U8 = H5::PredType::NATIVE_UINT8;
+  const auto person = readVec<int32_t>(f, "/case_response/pending_person", I32);
+  const auto cool_person =
+      readVec<int32_t>(f, "/case_response/cooldown_person", I32);
+  if (person.empty() && cool_person.empty()) return;
+  if (!runner)
+    throw std::runtime_error(
+        "restoreFromCheckpoint: the checkpoint holds response state but this "
+        "run has no responses in its case_response_file. Resume with the "
+        "responses it ran with.");
+  const auto kind = readVec<uint8_t>(f, "/case_response/pending_kind", U8);
+  const auto gate = readVec<uint8_t>(f, "/case_response/pending_gate", U8);
+  const auto index_case =
+      readVec<int32_t>(f, "/case_response/pending_index_case", I32);
+  const auto trigger_day =
+      readVec<int32_t>(f, "/case_response/pending_trigger_day", I32);
+  const auto due = readVec<int32_t>(f, "/case_response/pending_due", I32);
+  const auto course_start =
+      readVec<int32_t>(f, "/case_response/pending_course_start", I32);
+  const auto response = readStrs(f, "/case_response/pending_response");
+  const auto drug = readStrs(f, "/case_response/pending_drug");
+  const auto regimen = readStrs(f, "/case_response/pending_regimen");
+  for (size_t i = 0; i < person.size(); ++i) {
+    ResponseRunner::Pending p;
+    p.kind = static_cast<ResponseRunner::Pending::Kind>(kind[i]);
+    p.gate = gate[i];
+    p.person = person[i];
+    p.index_case = index_case[i];
+    p.trigger_day = trigger_day[i];
+    p.due = due[i];
+    p.course_start = course_start[i];
+    if (p.kind == ResponseRunner::Pending::Gate) {
+      p.response = runner->findResponse(response[i]);
+    } else {
+      const Regimen& r = drugs->findRegimen(drug[i], regimen[i]);
+      p.drug = r.drug_index;
+      p.regimen = r.regimen_index;
+    }
+    if (world.getPerson(p.person)) runner->restorePending(p);
+  }
+  const auto cool_response = readStrs(f, "/case_response/cooldown_response");
+  const auto cool_day = readVec<int32_t>(f, "/case_response/cooldown_day", I32);
+  for (size_t i = 0; i < cool_person.size(); ++i) {
+    const int r = runner->findResponse(cool_response[i]);
+    if (world.getPerson(cool_person[i]))
+      runner->restoreCooldown({r, cool_person[i], cool_day[i]});
+  }
+}
+
 // Overlay one shard's /venue_fomite/ records onto world_.venues owned by this
 // rank. Each record names (venue_id, mode, offset, count); the mode-keyed
 // deque is resized + cleared + repopulated from the flat deposit arrays.
@@ -572,6 +627,8 @@ void Simulator::restoreFromCheckpoint(const std::string& checkpoint_dir) {
     n_inf += overlayShardInfection(f, world_, disease_.get());
     n_vax += overlayShardVaccine(f, world_, config_.vaccination);
     overlayShardDrugCourses(f, world_, drug_manager_.get());
+    overlayShardResponses(f, world_, response_runner_.get(),
+                          drug_manager_.get());
     n_fom += overlayShardFomite(f, world_);
     overlayShardManagerState(f, world_, lpt_map, frozen_accum, follow_names,
                              follow_accum, active_host_accum);
