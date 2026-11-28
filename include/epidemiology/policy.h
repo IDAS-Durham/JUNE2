@@ -459,7 +459,8 @@ struct SymptomPolicy {
 
   void resolve(const WorldState& world, const Disease& disease) {
     for (auto& crit : applies_to) {
-      crit.resolveOrThrow(world, "symptom policy '" + name + "' applies_to");
+      crit.resolveFixedOrThrow(world,
+                               "symptom policy '" + name + "' applies_to");
     }
 
     // Intern action
@@ -506,7 +507,8 @@ struct TemporalPolicy {
 
   void resolve(const WorldState& world) {
     for (auto& crit : applies_to) {
-      crit.resolveOrThrow(world, "temporal policy '" + name + "' applies_to");
+      crit.resolveFixedOrThrow(world,
+                               "temporal policy '" + name + "' applies_to");
     }
     action.resolve(world, name);
   }

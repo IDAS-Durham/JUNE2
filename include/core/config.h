@@ -66,6 +66,11 @@ struct SelectionCriterion {
   // instead of as the config error it is. `context` names the offending config
   // block in the error message.
   void resolveOrThrow(const WorldState& world, const std::string& context);
+  // The same, for a filter that is worked out once, at startup or at a few
+  // moments of the run, and not each time something is decided. A property
+  // whose answer changes with the day is refused, since the filter would stay
+  // as it was when it was worked out.
+  void resolveFixedOrThrow(const WorldState& world, const std::string& context);
   void resolveVenueOrThrow(const WorldState& world, const std::string& context);
 
   // True for the property paths whose `value` is a geographical unit name (or

@@ -229,6 +229,12 @@ std::vector<TrajectoryDefinition> parseTrajectories(
     return trajectories;
   }
 
+  // A person's last infection record names the Trajectory in one byte, and 255
+  // means none
+  if (trajectories_node.size() > 255)
+    throw std::runtime_error(
+        "disease: " + std::to_string(trajectories_node.size()) +
+        " Trajectories, but at most 255 are supported");
   size_t index = 0;
   for (const auto& traj_node : trajectories_node) {
     trajectories.push_back(parseOneTrajectory(traj_node, index++));

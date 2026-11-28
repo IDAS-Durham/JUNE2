@@ -321,13 +321,14 @@ size_t overlayShardDrugCourses(H5::H5File& f, WorldState& world,
   const auto drug = readStrs(f, "/drug_courses/drug_name");
   const auto regimen = readStrs(f, "/drug_courses/regimen_name");
   const auto start = readVec<double>(f, "/drug_courses/start_day", F64);
+  const auto priority = readVec<int32_t>(f, "/drug_courses/priority", I32);
   size_t n = 0, at = 0;
   for (size_t i = 0; i < pid.size(); ++i) {
     Person* p = world.getPerson(pid[i]);
     for (int32_t k = 0; k < count[i]; ++k, ++at) {
       // An unknown name throws, on every rank, since every rank reads it
       const Regimen& r = drugs->findRegimen(drug[at], regimen[at]);
-      if (p) drugs->addCourse(*p, r, start[at]);
+      if (p) drugs->addCourse(*p, r, start[at], priority[at]);
     }
     if (p) ++n;
   }
@@ -338,19 +339,34 @@ size_t overlayShardDrugCourses(H5::H5File& f, WorldState& world,
 // Every rank reads every shard, so an unknown name fails the same way on every
 // rank.
 void overlayShardResponses(H5::H5File& f, WorldState& world,
-                           ResponseRunner* runner, DrugManager* drugs) {
+                           ResponseRunner* runner, DrugManager* drugs,
+                           bool adopt_counters) {
   const auto I32 = H5::PredType::NATIVE_INT32;
   const auto U8 = H5::PredType::NATIVE_UINT8;
   const auto person = readVec<int32_t>(f, "/case_response/pending_person", I32);
   const auto cool_person =
       readVec<int32_t>(f, "/case_response/cooldown_person", I32);
   const auto window_day = readVec<int32_t>(f, "/case_response/window_day", I32);
-  if (person.empty() && cool_person.empty() && window_day.empty()) return;
+  const auto counters = readVec<int64_t>(f, "/case_response/counters",
+                                         H5::PredType::NATIVE_INT64);
+  if (person.empty() && cool_person.empty() && window_day.empty() &&
+      counters.empty())
+    return;
   if (!runner)
     throw std::runtime_error(
         "restoreFromCheckpoint: the checkpoint holds response state but this "
         "run has no responses in its case_response_file. Resume with the "
         "responses it ran with.");
+  // Every rank reads every shard, and only the sum of the counters over the
+  // ranks is read, so one rank takes them all
+  runner->addSavedCounters(counters, adopt_counters);
+  if (adopt_counters) {
+    const auto stage = readVec<int32_t>(f, "/case_response/no_rule_stage", I32);
+    const auto count = readVec<int64_t>(f, "/case_response/no_rule_count",
+                                        H5::PredType::NATIVE_INT64);
+    for (size_t i = 0; i < stage.size(); ++i)
+      runner->addSavedNoRule(static_cast<uint16_t>(stage[i]), count[i]);
+  }
   const auto window_slot =
       readVec<uint8_t>(f, "/case_response/window_slot", U8);
   const auto window_count =
@@ -390,12 +406,11 @@ void overlayShardResponses(H5::H5File& f, WorldState& world,
     p.course_start = course_start[i];
     p.flags = flags[i];
     p.anchor_day = anchor_day[i];
+    p.response = runner->findResponse(response[i]);
     if (p.kind == ResponseRunner::Pending::TreatedPath) {
       const Regimen& r = drugs->findRegimen(drug[i], regimen[i]);
       p.drug = r.drug_index;
       p.regimen = r.regimen_index;
-    } else {
-      p.response = runner->findResponse(response[i]);
     }
     if (p.kind == ResponseRunner::Pending::Result)
       p.test = drugs->findTest(test[i]);
@@ -726,7 +741,7 @@ void Simulator::restoreFromCheckpoint(const std::string& checkpoint_dir) {
     n_vax += overlayShardVaccine(f, world_, config_.vaccination);
     overlayShardDrugCourses(f, world_, drug_manager_.get());
     overlayShardResponses(f, world_, response_runner_.get(),
-                          drug_manager_.get());
+                          drug_manager_.get(), getRank() == 0);
     n_fom += overlayShardFomite(f, world_);
     overlayShardManagerState(f, world_, lpt_map, frozen_accum, follow_names,
                              follow_accum, active_host_accum);

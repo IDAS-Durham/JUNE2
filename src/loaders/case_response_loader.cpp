@@ -275,6 +275,9 @@ void parseResponses(const YAML::Node& node, CaseResponseConfig& config,
     ResponseSpec r;
     r.name = kv.first.as<std::string>();
     const std::string where = "response '" + r.name + "'";
+    for (const auto& earlier : config.responses)
+      if (earlier.name == r.name)
+        throw std::runtime_error(where + " is defined twice");
     const YAML::Node& n = kv.second;
     rejectUnknownKeys(n,
                       {"when", "subjects", "gates", "action", "priority",
@@ -658,6 +661,13 @@ CaseResponseConfig load(const std::string& path, const Disease& disease) {
     for (const auto& drug_kv : root["drugs"]) {
       const std::string drug_name = drug_kv.first.as<std::string>();
       const std::string drug_where = "drug '" + drug_name + "'";
+      // A regimen is named "drug/regimen" where one name is needed, so a slash
+      // in either would make two different pairs the same name
+      if (drug_name.find('/') != std::string::npos)
+        throw std::runtime_error(drug_where + " holds a '/' in its name");
+      for (const auto& earlier : config.drugs)
+        if (earlier.name == drug_name)
+          throw std::runtime_error(drug_where + " is defined twice");
       rejectUnknownKeys(drug_kv.second, {"regimens", "stock"},
                         drug_where + ": ");
       DrugSpec drug;
@@ -700,6 +710,11 @@ CaseResponseConfig load(const std::string& path, const Disease& disease) {
         r.drug_index = drug_index;
         r.regimen_index = static_cast<int>(drug.regimens.size());
         const std::string where = drug_where + " regimen '" + r.name + "'";
+        if (r.name.find('/') != std::string::npos)
+          throw std::runtime_error(where + " holds a '/' in its name");
+        for (const auto& earlier : drug.regimens)
+          if (earlier.name == r.name)
+            throw std::runtime_error(where + " is defined twice");
         const YAML::Node& n = reg_kv.second;
         rejectUnknownKeys(
             n,

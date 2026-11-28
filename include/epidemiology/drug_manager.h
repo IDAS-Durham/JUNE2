@@ -99,16 +99,18 @@ class DrugManager {
   }
 
   // Start a course on `day` if the person may take it. False when blocked.
-  bool startCourse(Person& person, const Regimen& regimen, double day) {
+  bool startCourse(Person& person, const Regimen& regimen, double day,
+                   int priority = 0) {
     if (!canStart(person, regimen, day)) return false;
-    addCourse(person, regimen, day);
+    addCourse(person, regimen, day, priority);
     dirty_ = true;
     return true;
   }
 
   // Put a course on a person without the compatibility check: a checkpoint
   // restore, where it was already allowed.
-  void addCourse(Person& person, const Regimen& regimen, double day) {
+  void addCourse(Person& person, const Regimen& regimen, double day,
+                 int priority = 0) {
     if (!person.drug_courses)
       person.drug_courses = std::make_unique<DrugCourses>();
     // A course that has finished has nothing left to say
@@ -117,7 +119,7 @@ class DrugManager {
         std::remove_if(courses.begin(), courses.end(),
                        [&](const DrugCourse& c) { return c.finishedAt(day); }),
         courses.end());
-    courses.push_back({&regimen, day});
+    courses.push_back({&regimen, day, priority});
     on_course_.insert(person.id);
   }
 

@@ -54,7 +54,8 @@ class EventLogger {
                double sample_time, double result_time, bool infected,
                bool positive, bool delivered);
   void logTreatedPath(PersonId person_id, uint16_t stage, uint16_t rule_index,
-                      double time, uint8_t moment);
+                      double time, uint16_t drug_id, uint16_t regimen_id,
+                      uint8_t moment);
   // The counts are whole-world totals that every rank already holds, and the
   // logger does not know its rank. Per-rank files are concatenated when they
   // are merged, so a caller that logged on every rank would write each row once
@@ -121,6 +122,9 @@ class EventLogger {
     return hospital_discharges_.size();
   }
   size_t getTreatedPathCount() const { return treated_paths_.size(); }
+  const std::vector<TreatedPathEvent>& getTreatedPathEvents() const {
+    return treated_paths_;
+  }
   const std::vector<TestEvent>& getTestEvents() const { return tests_; }
   size_t getVaccinationCount() const { return vaccinations_.size(); }
   const std::vector<CampaignDayEvent>& getCampaignDayEvents() const {

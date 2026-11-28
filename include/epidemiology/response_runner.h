@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <functional>
 #include <iosfwd>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -47,7 +48,7 @@ class ResponseRunner {
     PersonId index_case = -1;  // -1 when the person is their own subject
     int32_t trigger_day = 0;
     int32_t due = 0;           // the daily pass that handles it
-    int32_t response = -1;     // Gate
+    int32_t response = -1;     // the response behind the request, always set
     int32_t drug = -1;         // TreatedPath
     int32_t regimen = -1;      // TreatedPath
     int32_t course_start = 0;  // TreatedPath
@@ -237,6 +238,17 @@ class ResponseRunner {
 
   const Counters& counters() const { return counters_; }
 
+  // The counters in a fixed order, for the checkpoint, so a resumed run prints
+  // totals for the whole run. Per rank. A restore adds every rank's values to
+  // one rank, since only their sum over the ranks is ever read.
+  std::vector<int64_t> savedCounters() const;
+  // Throws when the length is not the one this file's responses and tests give,
+  // on every rank, and adds the values on the rank that is told to keep them
+  void addSavedCounters(const std::vector<int64_t>& values, bool keep);
+  // People left unchanged for want of a rule, by stage: (stage, count)
+  std::vector<std::pair<uint16_t, int64_t>> savedNoRule() const;
+  void addSavedNoRule(uint16_t stage, int64_t count);
+
   // A number that depends on the pending requests and the cooldowns only, not
   // on how they are stored or on the rank count once XORed over the ranks.
   uint64_t stateHash() const;
@@ -323,6 +335,9 @@ class ResponseRunner {
   uint64_t seed_;
   int day_ = 0;
   std::vector<Pending> pending_;
+  // Within one pass: the (response, person) pairs a positive result already
+  // started, so two results for one person on one day start a response once
+  std::set<std::pair<int32_t, PersonId>> started_by_result_;
   // Requests for contacts held by other ranks, until the next exchange
   std::vector<Pending> outbox_;
   // A trigger whose contacts include venues owned by another rank, until the

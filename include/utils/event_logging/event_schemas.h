@@ -180,6 +180,10 @@ inline H5::CompType treatedPath() {
                     H5::PredType::NATIVE_UINT16);
   type.insertMember("time", HOFFSET(TreatedPathEvent, time),
                     H5::PredType::NATIVE_DOUBLE);
+  type.insertMember("drug_id", HOFFSET(TreatedPathEvent, drug_id),
+                    H5::PredType::NATIVE_UINT16);
+  type.insertMember("regimen_id", HOFFSET(TreatedPathEvent, regimen_id),
+                    H5::PredType::NATIVE_UINT16);
   type.insertMember("moment", HOFFSET(TreatedPathEvent, moment),
                     H5::PredType::NATIVE_UINT8);
   return type;

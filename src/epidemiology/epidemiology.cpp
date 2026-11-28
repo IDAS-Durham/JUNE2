@@ -168,10 +168,18 @@ EpiSlotStats Epidemiology::updateInfectionStates(
               "Trajectory " + std::to_string(ended.trajectory_index) +
               " does not fit the one byte last infection record");
         const double start_day = ended.testStartDay();
-        person->immunity.last_start_day = static_cast<float>(start_day);
+        // The stored start must not round up past the real one, or the onset
+        // day counted from it could come out a day short
+        float stored_start = static_cast<float>(start_day);
+        if (static_cast<double>(stored_start) > start_day)
+          stored_start = std::nextafter(stored_start, -INFINITY);
+        person->immunity.last_start_day = stored_start;
         person->immunity.last_onset_offset = Immunity::kNoOnset;
         if (const auto onset = ended.onsetTime(current_simulation_time)) {
-          const double offset = std::floor(*onset - start_day);
+          // Whole days from the day the stored start falls in to the day the
+          // onset falls in, so that adding it back gives the onset day itself
+          const double offset = std::floor(*onset) -
+                                std::floor(static_cast<double>(stored_start));
           if (offset >= Immunity::kNoOnset)
             throw std::runtime_error(
                 "the onset of an infection is " + std::to_string(offset) +
@@ -287,7 +295,7 @@ void Epidemiology::updateVenueFomites(double current_simulation_time,
 
 TreatedPathResult Epidemiology::applyTreatedPath(
     PersonId pid, const std::vector<TreatedRule>& rules, uint64_t key,
-    uint8_t moment) {
+    uint8_t moment, uint16_t drug_id, uint16_t regimen_id) {
   Person* person = world_.getPerson(pid);
   if (!person || !person->infection)
     throw std::runtime_error("applyTreatedPath: person " + std::to_string(pid) +
@@ -305,7 +313,7 @@ TreatedPathResult Epidemiology::applyTreatedPath(
   if (result == TreatedPathResult::NoRule) ++no_rule_by_stage_[stage];
   if (result == TreatedPathResult::Applied && event_logger_)
     event_logger_->logTreatedPath(pid, stage, static_cast<uint16_t>(rule_index),
-                                  boundary, moment);
+                                  boundary, drug_id, regimen_id, moment);
   return result;
 }
 

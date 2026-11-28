@@ -276,7 +276,7 @@ bool ResponseRunner::giveCourse(Person& person, int response_index, int day) {
   const Regimen& regimen = spec.regimens.at(response.regimen_index);
   // The course acts from the next day
   const int32_t start = day + 1;
-  if (!drugs_.startCourse(person, regimen, start)) {
+  if (!drugs_.startCourse(person, regimen, start, response.priority)) {
     ++stats.blocked_by_course;
     return false;
   }
@@ -295,6 +295,7 @@ bool ResponseRunner::giveCourse(Person& person, int response_index, int day) {
   Pending path;
   path.kind = Pending::TreatedPath;
   path.person = person.id;
+  path.response = response_index;
   path.due = pass;
   path.drug = response.drug_index;
   path.regimen = response.regimen_index;
@@ -916,7 +917,7 @@ int32_t ResponseRunner::anchorDay(const ResponseSpec& response,
     onset = person.infection->getTrajectory().onsetTime(world_.clock);
   else if (person.immunity.last_trajectory != Immunity::kNoTrajectory &&
            person.immunity.last_onset_offset != Immunity::kNoOnset)
-    onset = static_cast<double>(person.immunity.last_start_day) +
+    onset = std::floor(static_cast<double>(person.immunity.last_start_day)) +
             person.immunity.last_onset_offset;
   if (onset) return static_cast<int32_t>(std::floor(*onset));
   return response.if_no_onset == IfNoOnset::SampleDay ? sample_day
@@ -955,7 +956,8 @@ void ResponseRunner::applyPath(Person& person, int drug, int regimen,
     return;
   const TreatedPathResult result = epidemiology_.applyTreatedPath(
       person.id, spec.treated_paths.at(regimen),
-      pathKey(drug, regimen, person.id, course_start), moment);
+      pathKey(drug, regimen, person.id, course_start), moment,
+      static_cast<uint16_t>(drug), static_cast<uint16_t>(regimen));
   switch (result) {
     case TreatedPathResult::Applied:
       ++(moment == 0 ? counters_.paths_applied_at_onset
@@ -984,14 +986,15 @@ void ResponseRunner::onInfection(Person& person) {
         !c.finishedAt(at))
       acting.push_back(&c);
   }
-  // One after the other, by each course's onset day
+  // One after the other, by the moment each course takes effect, and by the
+  // priority of the response that gave it when that is the same
   std::sort(acting.begin(), acting.end(),
             [](const DrugCourse* a, const DrugCourse* b) {
               return std::make_tuple(a->start_day + a->regimen->days_to_onset,
-                                     a->regimen->drug_index,
+                                     a->priority, a->regimen->drug_index,
                                      a->regimen->regimen_index) <
                      std::make_tuple(b->start_day + b->regimen->days_to_onset,
-                                     b->regimen->drug_index,
+                                     b->priority, b->regimen->drug_index,
                                      b->regimen->regimen_index);
             });
   for (const DrugCourse* c : acting)
@@ -1058,7 +1061,9 @@ void ResponseRunner::deliverResult(const Pending& p, int day) {
                              " is on a rank that does not hold them");
   const bool positive = p.flags & Pending::kPositive;
   const bool dead = person->is_dead;
-  if (dead) ++counters_.tests.at(static_cast<size_t>(p.test)).dropped_dead;
+  // Only a positive result starts anything, so only that has anything to drop
+  if (dead && positive)
+    ++counters_.tests.at(static_cast<size_t>(p.test)).dropped_dead;
   if (EventLogger* log = epidemiology_.eventLogger())
     log->logTest(p.person, static_cast<uint16_t>(p.test),
                  static_cast<uint16_t>(p.response), p.trigger_day + 1.0,
@@ -1075,6 +1080,8 @@ void ResponseRunner::deliverResult(const Pending& p, int day) {
     // traces their contacts when the response says so
     if (dead && !(response.trace_if_dead && response.contact_category >= 0))
       continue;
+    const std::pair<int32_t, PersonId> key{static_cast<int32_t>(r), p.person};
+    if (!started_by_result_.insert(key).second) continue;
     trigger(r, p.person, day, 1, p.trigger_day);
   }
 }
@@ -1150,6 +1157,7 @@ void ResponseRunner::serveGate(const Pending& p, int day) {
 void ResponseRunner::runDailyPass(int day) {
   // The pass is the end of the day
   world_.clock = day + 1.0;
+  started_by_result_.clear();
   // The routine responses of today, decided by the state that held all day
   fireRoutine(day);
   // Requests made during the day for people on other ranks, due today
@@ -1170,14 +1178,19 @@ void ResponseRunner::runDailyPass(int day) {
                                " but the pass for that day did not run");
 
   // Sorted by data only, so the order is the same at any rank count. Requests
-  // of one person are served by priority, lowest first.
+  // of one person are served by priority, lowest first. Treated paths go by
+  // the moment their course takes effect first, then by priority.
   const auto key = [&](const Pending& p) {
-    const int priority =
-        p.kind != Pending::TreatedPath
-            ? responses.at(static_cast<size_t>(p.response)).priority
-            : 0;
-    return std::make_tuple(p.person, static_cast<int>(p.kind), priority,
-                           static_cast<int>(p.gate), p.trigger_day,
+    const int priority = responses.at(static_cast<size_t>(p.response)).priority;
+    const double takes_effect =
+        p.kind == Pending::TreatedPath
+            ? p.course_start + drugs_.config()
+                                   .drugs.at(static_cast<size_t>(p.drug))
+                                   .regimens.at(static_cast<size_t>(p.regimen))
+                                   .days_to_onset
+            : 0.0;
+    return std::make_tuple(p.person, static_cast<int>(p.kind), takes_effect,
+                           priority, static_cast<int>(p.gate), p.trigger_day,
                            p.index_case, p.drug, p.regimen, p.course_start);
   };
   std::sort(due.begin(), due.end(), [&](const Pending& a, const Pending& b) {
@@ -1390,6 +1403,77 @@ void ResponseRunner::printRunSummary(std::ostream& out) const {
       << ", skipped because dead " << dead
       << ", no rule by stage: " << (no_rule.empty() ? "none" : no_rule)
       << std::endl;
+}
+
+namespace {
+// Every counter in one fixed order, so saving and adding back cannot differ
+template <typename Counters, typename Visit>
+void visitCounters(Counters& c, Visit&& visit) {
+  for (auto& r : c.responses) {
+    visit(r.triggered);
+    for (auto& f : r.failed_gate) visit(f);
+    visit(r.dropped_dead);
+    visit(r.cooldown_skips);
+    visit(r.contacts_offered);
+    visit(r.lookbacks_past_retention);
+    visit(r.not_selected);
+    visit(r.requested);
+    visit(r.skipped_inactive);
+    visit(r.expired_no_stock);
+    visit(r.blocked_by_course);
+    visit(r.courses_started);
+    visit(r.started_on_infected);
+  }
+  for (auto& t : c.tests) {
+    visit(t.samples);
+    visit(t.true_positive);
+    visit(t.false_positive);
+    visit(t.true_negative);
+    visit(t.false_negative);
+    visit(t.dropped_dead);
+  }
+  visit(c.paths_applied_at_onset);
+  visit(c.paths_applied_at_infection);
+  visit(c.paths_not_drawn);
+  visit(c.paths_no_future);
+  visit(c.paths_skipped_not_infected);
+  visit(c.paths_skipped_dead);
+  // The venue lookups are left out: they count messages between ranks, which
+  // depend on how many ranks this run has
+}
+}  // namespace
+
+std::vector<int64_t> ResponseRunner::savedCounters() const {
+  std::vector<int64_t> out;
+  visitCounters(counters_, [&](const int64_t& v) { out.push_back(v); });
+  return out;
+}
+
+void ResponseRunner::addSavedCounters(const std::vector<int64_t>& values,
+                                      bool keep) {
+  size_t expected = 0;
+  visitCounters(counters_, [&](int64_t&) { ++expected; });
+  if (values.size() != expected)
+    throw std::runtime_error(
+        "restoreFromCheckpoint: the checkpoint holds " +
+        std::to_string(values.size()) +
+        " response counters but this run's case_response_file has " +
+        std::to_string(expected) +
+        ". Resume with the responses, gates and tests it ran with.");
+  if (!keep) return;
+  size_t at = 0;
+  visitCounters(counters_, [&](int64_t& v) { v += values[at++]; });
+}
+
+std::vector<std::pair<uint16_t, int64_t>> ResponseRunner::savedNoRule() const {
+  std::vector<std::pair<uint16_t, int64_t>> out;
+  for (const auto& [stage, n] : epidemiology_.treatedPathNoRuleByStage())
+    out.push_back({stage, static_cast<int64_t>(n)});
+  return out;
+}
+
+void ResponseRunner::addSavedNoRule(uint16_t stage, int64_t count) {
+  epidemiology_.addTreatedPathNoRule(stage, static_cast<uint64_t>(count));
 }
 
 int ResponseRunner::routineDay(uint64_t seed, const std::string& response,

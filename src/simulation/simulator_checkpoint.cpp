@@ -274,7 +274,7 @@ void writeShardVaccine(H5::H5File& f, const std::vector<uint32_t>& ord,
 void writeShardDrugCourses(H5::H5File& f, const std::vector<uint32_t>& ord,
                            const std::vector<Person>& people,
                            const DrugManager* drugs, int comp) {
-  std::vector<int32_t> pid, count;
+  std::vector<int32_t> pid, count, priority;
   std::vector<std::string> drug, regimen;
   std::vector<double> start;
   for (uint32_t idx : ord) {
@@ -286,6 +286,7 @@ void writeShardDrugCourses(H5::H5File& f, const std::vector<uint32_t>& ord,
       drug.push_back(drugs->config().drugs.at(c.regimen->drug_index).name);
       regimen.push_back(c.regimen->name);
       start.push_back(c.start_day);
+      priority.push_back(c.priority);
     }
   }
   f.createGroup("/drug_courses");
@@ -295,6 +296,8 @@ void writeShardDrugCourses(H5::H5File& f, const std::vector<uint32_t>& ord,
   writeStrs(f, "/drug_courses/drug_name", drug);
   writeStrs(f, "/drug_courses/regimen_name", regimen);
   writeVec(f, "/drug_courses/start_day", start, H5::PredType::NATIVE_DOUBLE,
+           comp);
+  writeVec(f, "/drug_courses/priority", priority, H5::PredType::NATIVE_INT32,
            comp);
 }
 
@@ -320,7 +323,7 @@ void writeShardResponses(H5::H5File& f, const ResponseRunner* runner,
       flags.push_back(p.flags);
       anchor_day.push_back(p.anchor_day);
       const bool is_path = p.kind == ResponseRunner::Pending::TreatedPath;
-      response.push_back(is_path ? "" : runner->responseName(p.response));
+      response.push_back(runner->responseName(p.response));
       drug.push_back(is_path ? drugs->config().drugs.at(p.drug).name : "");
       regimen.push_back(
           is_path ? drugs->config().drugs.at(p.drug).regimens.at(p.regimen).name
@@ -348,9 +351,25 @@ void writeShardResponses(H5::H5File& f, const ResponseRunner* runner,
       window_attendee.insert(window_attendee.end(), r.attendees.begin(),
                              r.attendees.end());
     }
+  // This rank's counters, so a resumed run prints the totals of the whole run
+  std::vector<int64_t> counters;
+  std::vector<int32_t> no_rule_stage;
+  std::vector<int64_t> no_rule_count;
+  if (runner) {
+    counters = runner->savedCounters();
+    for (const auto& [stage, n] : runner->savedNoRule()) {
+      no_rule_stage.push_back(stage);
+      no_rule_count.push_back(n);
+    }
+  }
   const auto I32 = H5::PredType::NATIVE_INT32;
   const auto U8 = H5::PredType::NATIVE_UINT8;
   f.createGroup("/case_response");
+  writeVec(f, "/case_response/counters", counters, H5::PredType::NATIVE_INT64,
+           comp);
+  writeVec(f, "/case_response/no_rule_stage", no_rule_stage, I32, comp);
+  writeVec(f, "/case_response/no_rule_count", no_rule_count,
+           H5::PredType::NATIVE_INT64, comp);
   writeVec(f, "/case_response/window_day", window_day, I32, comp);
   writeVec(f, "/case_response/window_slot", window_slot, U8, comp);
   writeVec(f, "/case_response/window_count", window_count, I32, comp);

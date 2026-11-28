@@ -440,12 +440,15 @@ TEST_CASE("Treated path - Epidemiology applies at the last processed time") {
   CHECK(logger.getSymptomChangeCount() == 5);
   CHECK(logger.getHospitalAdmissionCount() == 2);
 
-  CHECK(epi.applyTreatedPath(treated.id, rules, 4, 0) ==
+  CHECK(epi.applyTreatedPath(treated.id, rules, 4, 0, 3, 1) ==
         TreatedPathResult::Applied);
-  CHECK(epi.applyTreatedPath(quiet.id, rules, 4, 0) ==
+  CHECK(epi.applyTreatedPath(quiet.id, rules, 4, 0, 3, 1) ==
         TreatedPathResult::NoRule);
   CHECK(epi.treatedPathNoRuleByStage().at(f.id("asymptomatic")) == 1);
   CHECK(logger.getTreatedPathCount() == 1);
+  // The row says which drug and regimen it came from
+  CHECK(logger.getTreatedPathEvents().front().drug_id == 3);
+  CHECK(logger.getTreatedPathEvents().front().regimen_id == 1);
 
   // The rest of the replay follows the new path. The treated person is mild
   // from day 7 and recovers on day 15; the other one recovers on day 11; the

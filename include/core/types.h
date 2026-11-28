@@ -171,7 +171,8 @@ struct Immunity {
   static constexpr uint8_t kNoTrajectory = 255;
   float last_start_day = 0.0f;
   uint8_t last_trajectory = kNoTrajectory;
-  // Whole days from last_start_day to the symptom onset of that infection
+  // Whole days from the day last_start_day falls in to the day the symptom
+  // onset of that infection falls in
   static constexpr uint16_t kNoOnset = 0xFFFF;
   uint16_t last_onset_offset = kNoOnset;
 

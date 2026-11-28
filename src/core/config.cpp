@@ -1384,6 +1384,18 @@ void SelectionCriterion::resolveOrThrow(const WorldState& world,
   }
 }
 
+void SelectionCriterion::resolveFixedOrThrow(const WorldState& world,
+                                             const std::string& context) {
+  resolveOrThrow(world, context);
+  if (cached_type == PropertyType::DAYS_SINCE_RECOVERY)
+    throw std::runtime_error(
+        context +
+        ": 'days_since_recovery' changes as the run goes on, but this filter "
+        "is worked out once, so it would stay as it was then. Use it in a "
+        "vaccination uptake row, or in the gate, selection or exclude of a "
+        "response, which are decided each time");
+}
+
 void SelectionCriterion::resolveVenueOrThrow(const WorldState& world,
                                              const std::string& context) {
   if (comparesAgainstUnitNames(property_path)) {

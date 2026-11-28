@@ -438,7 +438,7 @@ void PolicyManager::resolveTransmissionEffects(const Disease& disease) {
       const std::string context =
           "transmission effect for mode '" + effect.mode_name + "'";
       if (person_scope)
-        criterion.resolveOrThrow(world_, context);
+        criterion.resolveFixedOrThrow(world_, context);
       else
         criterion.resolveVenueOrThrow(world_, context);
     }

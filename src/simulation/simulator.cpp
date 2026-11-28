@@ -279,11 +279,11 @@ void dumpDayHashIfEnabled(int day, int rank, const WorldState& world,
 
     if (p.drug_courses)
       for (const auto& c : p.drug_courses->courses)
-        h_resp ^=
-            mix64(base ^ 0xD206C0ULL ^
-                  (static_cast<uint64_t>(c.regimen->drug_index) << 40) ^
-                  (static_cast<uint64_t>(c.regimen->regimen_index) << 48) ^
-                  dbits(c.start_day));
+        h_resp ^= mix64(
+            base ^ 0xD206C0ULL ^
+            (static_cast<uint64_t>(c.regimen->drug_index) << 40) ^
+            (static_cast<uint64_t>(c.regimen->regimen_index) << 48) ^
+            (static_cast<uint64_t>(c.priority) << 56) ^ dbits(c.start_day));
 
     if (p.immunity.last_trajectory != Immunity::kNoTrajectory)
       h_last ^=
@@ -809,6 +809,9 @@ void Simulator::runOneDay(int day, int rank) {
 
   // 0. Update simulation time for start of day
   current_simulation_time_ = static_cast<double>(day);
+  // Selections that count days from an event read this, with or without
+  // responses
+  world_.clock = current_simulation_time_;
   if (response_runner_) response_runner_->beginDay(day);
 
   // 1. Run vaccination manager updates at START of day

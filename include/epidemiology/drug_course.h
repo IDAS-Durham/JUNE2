@@ -52,6 +52,9 @@ struct Regimen {
 struct DrugCourse {
   const Regimen* regimen = nullptr;
   double start_day = 0.0;
+  // The priority of the response that gave the course. It breaks a tie between
+  // two courses that take effect at the same moment.
+  int priority = 0;
 
   bool finishedAt(double day) const {
     return day - start_day >= regimen->days_to_finished;

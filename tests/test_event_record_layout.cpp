@@ -104,12 +104,16 @@ TEST_CASE("event records written raw to HDF5 carry zero padding") {
                                        .stage = 2,
                                        .rule_index = 3,
                                        .time = 4.0,
+                                       .drug_id = 5,
+                                       .regimen_id = 6,
                                        .moment = 1};
             },
             {{offsetof(TreatedPathEvent, person_id), 4},
              {offsetof(TreatedPathEvent, stage), 2},
              {offsetof(TreatedPathEvent, rule_index), 2},
              {offsetof(TreatedPathEvent, time), 8},
+             {offsetof(TreatedPathEvent, drug_id), 2},
+             {offsetof(TreatedPathEvent, regimen_id), 2},
              {offsetof(TreatedPathEvent, moment), 1}}) == 0);
 }
 

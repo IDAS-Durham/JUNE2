@@ -168,17 +168,21 @@ static_assert(
 // A treated path replaced the rest of a person's infection. `stage` is the
 // symptom id of the stage they were in, `rule_index` the rule that matched in
 // its regimen's list, `moment` is 0 when a course reached its onset and 1 when
-// the person was infected while a course was already in effect.
+// the person was infected while a course was already in effect. `drug_id` and
+// `regimen_id` are positions in the case response file, and `rule_index` is a
+// position in the list of that regimen.
 struct TreatedPathEvent {
   PersonId person_id;
   uint16_t stage;
   uint16_t rule_index;
   double time;
+  uint16_t drug_id;
+  uint16_t regimen_id;
   uint8_t moment;
-  uint8_t pad_tail_[7] = {};
+  uint8_t pad_tail_[3] = {};
 };
 static_assert(packed<TreatedPathEvent, PersonId, uint16_t, uint16_t, double,
-                     uint8_t, uint8_t[7]>);
+                     uint16_t, uint16_t, uint8_t, uint8_t[3]>);
 
 // A test sample and what came of it. Written on the result day. `infected` is
 // the truth when the sample was taken, `positive` what the result says, and

@@ -119,11 +119,14 @@ void EventLogger::logTest(PersonId person_id, uint16_t test_id,
 
 void EventLogger::logTreatedPath(PersonId person_id, uint16_t stage,
                                  uint16_t rule_index, double time,
+                                 uint16_t drug_id, uint16_t regimen_id,
                                  uint8_t moment) {
   treated_paths_.push_back({.person_id = person_id,
                             .stage = stage,
                             .rule_index = rule_index,
                             .time = time,
+                            .drug_id = drug_id,
+                            .regimen_id = regimen_id,
                             .moment = moment});
 }
 
