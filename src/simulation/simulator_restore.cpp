@@ -606,6 +606,7 @@ void Simulator::restoreCheckpointStateFile(const fs::path& cp) {
   auto dtc = readVec<int32_t>(f, "/scalars/day_type_counts", I32);
   day_type_counts_.assign(dtc.begin(), dtc.end());
   restoreDrugStock(cp);
+  restoreActiveWhen(cp);
 }
 
 // The courses left in each stock. The checkpoint must hold exactly the drugs
@@ -639,6 +640,35 @@ void Simulator::restoreDrugStock(const fs::path& cp) {
     for (size_t d = 0; d < drugs.size(); ++d)
       if (drugs[d].name == names[i])
         response_runner_->restoreStockLevel(static_cast<int>(d), levels[i]);
+}
+
+// The on or off state of each response's active_when, by response name. The
+// runner refuses a checkpoint that names other responses than this run has.
+void Simulator::restoreActiveWhen(const fs::path& cp) {
+  H5::H5File f((cp / "state.h5").string(), H5F_ACC_RDONLY);
+  std::vector<ResponseRunner::ActiveState> stored;
+  if (H5Lexists(f.getId(), "/response_triggers", H5P_DEFAULT) > 0) {
+    const auto names = readStrs(f, "/response_triggers/names");
+    const auto state = readVec<int64_t>(f, "/response_triggers/state",
+                                        H5::PredType::NATIVE_INT64);
+    if (state.size() != 3 * names.size())
+      throw std::runtime_error(
+          "restoreFromCheckpoint: response_triggers arrays differ in length "
+          "in " +
+          (cp / "state.h5").string());
+    for (size_t i = 0; i < names.size(); ++i)
+      stored.push_back(
+          {names[i], {state[3 * i] != 0, state[3 * i + 1], state[3 * i + 2]}});
+  }
+  if (!response_runner_) {
+    if (!stored.empty())
+      throw std::runtime_error(
+          "restoreFromCheckpoint: the checkpoint holds active_when state but "
+          "this run has no responses (" +
+          (cp / "state.h5").string() + ")");
+    return;
+  }
+  response_runner_->restoreActiveStates(stored);
 }
 
 void Simulator::restoreFromCheckpoint(const std::string& checkpoint_dir) {

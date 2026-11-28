@@ -11,6 +11,7 @@
 
 #include "loaders/config_loader_detail.h"
 #include "loaders/disease_loader.h"
+#include "loaders/policy_loader.h"
 
 namespace june {
 namespace CaseResponseLoader {
@@ -277,7 +278,7 @@ void parseResponses(const YAML::Node& node, CaseResponseConfig& config,
     const YAML::Node& n = kv.second;
     rejectUnknownKeys(n,
                       {"when", "subjects", "gates", "action", "priority",
-                       "cooldown_days", "trace_if_dead"},
+                       "cooldown_days", "trace_if_dead", "active_when"},
                       where + ": ");
     for (const char* required :
          {"when", "subjects", "action", "priority", "cooldown_days"})
@@ -285,12 +286,40 @@ void parseResponses(const YAML::Node& node, CaseResponseConfig& config,
         throw std::runtime_error(where + ": missing required field '" +
                                  required + "'");
 
-    // when: enters, or test_positive
+    // when: enters, test_positive, or every_days
     const YAML::Node& when = n["when"];
-    rejectUnknownKeys(when, {"enters", "test_positive"}, where + " when: ");
-    if (when["enters"].IsDefined() == when["test_positive"].IsDefined())
-      throw std::runtime_error(
-          where + " when needs exactly one of 'enters' and 'test_positive'");
+    rejectUnknownKeys(when, {"enters", "test_positive", "every_days"},
+                      where + " when: ");
+    if (static_cast<int>(when["enters"].IsDefined()) +
+            static_cast<int>(when["test_positive"].IsDefined()) +
+            static_cast<int>(when["every_days"].IsDefined()) !=
+        1)
+      throw std::runtime_error(where +
+                               " when needs exactly one of 'enters', "
+                               "'test_positive' and 'every_days'");
+    if (when["every_days"]) {
+      const YAML::Node& every = when["every_days"];
+      if (!every.IsMap())
+        throw std::runtime_error(
+            where +
+            " when every_days must be a map with 'period' (days) and "
+            "optionally 'same_day'");
+      rejectUnknownKeys(every, {"period", "same_day"},
+                        where + " when every_days: ");
+      if (!every["period"])
+        throw std::runtime_error(where +
+                                 " when every_days needs 'period', the days "
+                                 "between one turn and the next");
+      r.every_days = readDays(every["period"], where + " every_days period", 1);
+      if (every["same_day"]) {
+        try {
+          r.same_day = every["same_day"].as<bool>();
+        } catch (const YAML::Exception&) {
+          throw std::runtime_error(
+              where + " every_days same_day must be true or false");
+        }
+      }
+    }
     if (when["test_positive"]) {
       const YAML::Node& positive = when["test_positive"];
       r.on_test_positive = true;
@@ -314,7 +343,7 @@ void parseResponses(const YAML::Node& node, CaseResponseConfig& config,
             where +
             " requested_by must be a list of response names, or the word any");
       }
-    } else {
+    } else if (when["enters"]) {
       if (!when["enters"].IsSequence() || when["enters"].size() == 0)
         throw std::runtime_error(
             where + " when needs 'enters', a list of at least one stage");
@@ -335,7 +364,24 @@ void parseResponses(const YAML::Node& node, CaseResponseConfig& config,
 
     // subjects: self, or a map naming a contact category
     const YAML::Node& subjects = n["subjects"];
-    if (subjects.IsMap()) {
+    if (subjects.IsMap() && subjects["group"]) {
+      rejectUnknownKeys(subjects, {"group"}, where + " subjects: ");
+      const YAML::Node& group = subjects["group"];
+      if (!group.IsMap())
+        throw std::runtime_error(
+            where +
+            " subjects group must be a map with optional 'selection' and "
+            "'exclude' (group: {} is everyone)");
+      rejectUnknownKeys(group, {"selection", "exclude"},
+                        where + " subjects group: ");
+      try {
+        config_detail::parseSelectionCriteria(group["selection"], r.selection);
+        config_detail::parseSelectionCriteria(group["exclude"], r.exclude);
+      } catch (const std::exception& e) {
+        throw std::runtime_error(where + " subjects group: " + e.what());
+      }
+      r.group = true;
+    } else if (subjects.IsMap()) {
       rejectUnknownKeys(
           subjects,
           {"contacts", "selection", "exclude", "lookback_from", "if_no_onset"},
@@ -395,7 +441,26 @@ void parseResponses(const YAML::Node& node, CaseResponseConfig& config,
       }
     } else if (!subjects.IsScalar() || subjects.Scalar() != "self") {
       throw std::runtime_error(where + " subjects '" + YAML::Dump(subjects) +
-                               "' must be 'self' or a map with 'contacts'");
+                               "' must be 'self', a map with 'contacts' or a "
+                               "map with 'group'");
+    }
+    if (r.every_days > 0 && !r.group)
+      throw std::runtime_error(
+          where +
+          " fires on every_days, so its subjects must be a 'group' (the people "
+          "matching a filter), not 'self' or contacts");
+    if (r.group && r.every_days == 0)
+      throw std::runtime_error(
+          where +
+          " has subjects 'group', which only a response that fires on "
+          "every_days can use");
+    if (n["active_when"]) {
+      if (!n["active_when"].IsMap())
+        throw std::runtime_error(
+            where +
+            " active_when must be a trigger map, such as {metric: name, "
+            "activate_at: 5, deactivate_at: 2}");
+      r.active_when_yaml = YAML::Dump(n["active_when"]);
     }
     if (n["trace_if_dead"]) {
       try {
@@ -699,6 +764,27 @@ CaseResponseConfig load(const std::string& path, const Disease& disease) {
   } catch (const std::exception& e) {
     throw std::runtime_error("Error loading case response file '" + path +
                              "': " + e.what());
+  }
+}
+
+void resolveActiveWhen(CaseResponseConfig& config, ObservedMetrics& metrics) {
+  for (ResponseSpec& r : config.responses) {
+    if (r.active_when_yaml.empty()) continue;
+    const std::string label = "response '" + r.name + "' active_when";
+    PolicyTrigger trigger = PolicyLoader::loadTriggerBlock(
+        YAML::Load(r.active_when_yaml), metrics, label);
+    if (trigger.voluntary())
+      throw std::runtime_error(
+          label +
+          ": a response reads the threshold form (metric, activate_at and "
+          "the fields that go with it), not the 'response' form");
+    if (trigger.perUnit())
+      throw std::runtime_error(
+          label + ": metric '" + trigger.metric +
+          "' is counted per venue, and a response switches for the whole "
+          "world. Use a metric with scope world");
+    metrics.require(trigger.metric);
+    r.active_when = std::move(trigger);
   }
 }
 

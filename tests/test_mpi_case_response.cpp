@@ -407,6 +407,104 @@ TEST_CASE("A workplace over max_group_size stops every rank with one message") {
   CHECK(lo == hi);
 }
 
+// Routine testing: sixty people, person i on rank i % size, all in the group of
+// a response that reaches each of them once every five days. Whatever the rank
+// count, each person is reached on the day the hash gives, once.
+struct Routine {
+  Disease disease =
+      DiseaseLoader::loadFromYAML("tests/configs/simulator_disease.yaml");
+  WorldState world;
+  EventLogger logger;
+  std::unique_ptr<Epidemiology> epi;
+  std::unique_ptr<DrugManager> drugs;
+  std::unique_ptr<ResponseRunner> runner;
+
+  explicit Routine(bool same_day) {
+    for (PersonId id = 0; id < 60; ++id) {
+      if (id % sizeOf() != rankOf()) continue;
+      auto& p = world.people.emplace_back();
+      p.id = id;
+      p.age = 30.0f;
+      p.geo_unit_id = -1;
+    }
+    world.buildIndices();
+    CaseResponseConfig config;
+    DrugSpec drug;
+    drug.name = "av";
+    Regimen r;
+    r.name = "course";
+    r.days_to_effective = 1;
+    r.days_to_waning = 1;
+    r.days_to_finished = 1;
+    drug.regimens.push_back(r);
+    drug.treated_paths.resize(1);
+    config.drugs.push_back(std::move(drug));
+    ResponseSpec response;
+    response.name = "routine";
+    response.every_days = 5;
+    response.same_day = same_day;
+    response.group = true;
+    response.drug_index = 0;
+    response.regimen_index = 0;
+    response.priority = 1;
+    config.responses.push_back(response);
+    drugs = std::make_unique<DrugManager>(std::move(config));
+    epi = std::make_unique<Epidemiology>(world, &disease, &logger);
+    runner = std::make_unique<ResponseRunner>(*drugs, *epi, world, disease, 7);
+    epi->setResponseRunner(runner.get());
+    runner->setRankOf([](PersonId id) { return id % sizeOf(); });
+    runner->resolveContacts();
+    // The second course replaces the first, so each person's first start day
+    // is read at the end of the first period
+    for (int day = 0; day < 10; ++day) {
+      runner->beginDay(day);
+      runner->runDailyPass(day);
+      if (day == 4)
+        for (const Person& p : world.people)
+          first.push_back(p.drug_courses->courses.front().start_day);
+    }
+  }
+  std::vector<double> first;  // in world.people order
+};
+
+TEST_CASE(
+    "Routine testing reaches each person on their day at any rank count") {
+  Routine r(false);
+  int64_t mine = 0;
+  for (size_t i = 0; i < r.world.people.size(); ++i) {
+    const Person& p = r.world.people[i];
+    REQUIRE(p.drug_courses);
+    const int day = ResponseRunner::routineDay(7, "routine", p.id, 5);
+    CHECK(r.first[i] == day + 1.0);
+    CHECK(p.drug_courses->courses.front().start_day == day + 6.0);
+    ++mine;
+  }
+  MPI_Allreduce(MPI_IN_PLACE, &mine, 1, MPI_INT64_T, MPI_SUM, MPI_COMM_WORLD);
+  CHECK(mine == 60);
+  int64_t triggered = r.runner->counters().responses[0].triggered;
+  MPI_Allreduce(MPI_IN_PLACE, &triggered, 1, MPI_INT64_T, MPI_SUM,
+                MPI_COMM_WORLD);
+  CHECK(triggered == 120);
+  // The people reached each day, added up over the ranks, are the people the
+  // hash puts on that day, whatever the rank count
+  std::vector<int64_t> reached(5, 0), expected(5, 0);
+  for (const double start : r.first) ++reached[static_cast<size_t>(start) - 1];
+  MPI_Allreduce(MPI_IN_PLACE, reached.data(), 5, MPI_INT64_T, MPI_SUM,
+                MPI_COMM_WORLD);
+  for (PersonId id = 0; id < 60; ++id)
+    ++expected[static_cast<size_t>(
+        ResponseRunner::routineDay(7, "routine", id, 5))];
+  CHECK(reached == expected);
+}
+
+TEST_CASE("Routine testing with same_day reaches everyone on the first day") {
+  Routine r(true);
+  for (size_t i = 0; i < r.world.people.size(); ++i) {
+    CHECK(r.first[i] == 1.0);
+    CHECK(r.world.people[i].drug_courses->courses.front().start_day == 6.0);
+  }
+}
+
 #else
 int main() { return 0; }
 #endif

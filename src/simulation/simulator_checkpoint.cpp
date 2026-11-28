@@ -780,6 +780,24 @@ void Simulator::writeCheckpointStateFile(const fs::path& tmp, int completed_day,
       writeVec(f, "/drug_stock/levels", levels, H5::PredType::NATIVE_INT64, 0);
     }
   }
+  // The on or off state of each response's active_when: closed, anchor day and
+  // anchor value, by response name. The same on every rank.
+  if (response_runner_) {
+    const auto states = response_runner_->activeStates();
+    if (!states.empty()) {
+      std::vector<std::string> names;
+      std::vector<int64_t> values;
+      for (const auto& s : states) {
+        names.push_back(s.response);
+        values.insert(values.end(), {s.cell.closed ? 1 : 0, s.cell.anchor_day,
+                                     s.cell.anchor_value});
+      }
+      f.createGroup("/response_triggers");
+      writeStrs(f, "/response_triggers/names", names);
+      writeVec(f, "/response_triggers/state", values,
+               H5::PredType::NATIVE_INT64, 0);
+    }
+  }
   f.close();
 }
 

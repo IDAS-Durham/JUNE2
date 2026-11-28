@@ -29,6 +29,7 @@ constexpr uint64_t kGateTag = 0x6A7E5ULL;
 constexpr uint64_t kPathTag = 0x9A74ULL;
 constexpr uint64_t kTestTag = 0x7E57ULL;
 constexpr uint64_t kStockTag = 0x57C0C5ULL;
+constexpr uint64_t kRoutineTag = 0x4071EULL;
 
 // Gate failures of one kind, counted over the people of this rank
 struct GateCheck {
@@ -646,7 +647,13 @@ void ResponseRunner::printStartup(std::ostream& out) const {
   }
   for (const auto& r : config.responses) {
     out << "[response] " << r.name << ": on ";
-    if (r.on_test_positive) {
+    if (r.every_days > 0) {
+      out << "every " << r.every_days << " days, "
+          << (r.same_day ? "everyone on the first day of the period"
+                         : "each person on a day of the period drawn from "
+                           "their id")
+          << ", for a group";
+    } else if (r.on_test_positive) {
       out << "a positive result of a test requested by";
       if (r.requested_by_any) out << " any response";
       for (const int by : r.requested_by)
@@ -668,7 +675,11 @@ void ResponseRunner::printStartup(std::ostream& out) const {
     }
     out << ", priority " << r.priority << ", cooldown " << r.cooldown_days
         << " days, minimum days from trigger to action "
-        << r.minDaysToAction() + (r.on_test_positive ? 1 : 0) << "\n";
+        << r.minDaysToAction() + (r.on_test_positive ? 1 : 0);
+    if (r.active_when)
+      out << ", only while '" << r.active_when->metric << "' is on (on at "
+          << r.active_when->activate_at << ")";
+    out << "\n";
   }
   if (config.responses.empty()) return;
   if (window_active_)
@@ -720,6 +731,11 @@ void ResponseRunner::onEnter(
 void ResponseRunner::trigger(size_t r, PersonId person, int32_t trigger_day,
                              int extra_days, int32_t sample_day) {
   const ResponseSpec& response = drugs_.config().responses[r];
+  // While the response's trigger is off, it fires and asks for nothing
+  if (response.switchedOff()) {
+    ++counters_.responses[r].skipped_inactive;
+    return;
+  }
   const Person* subject = world_.getPerson(person);
   if (!subject)
     throw std::runtime_error("response '" + response.name + "': person " +
@@ -1134,6 +1150,8 @@ void ResponseRunner::serveGate(const Pending& p, int day) {
 void ResponseRunner::runDailyPass(int day) {
   // The pass is the end of the day
   world_.clock = day + 1.0;
+  // The routine responses of today, decided by the state that held all day
+  fireRoutine(day);
   // Requests made during the day for people on other ranks, due today
   exchangeRemoteRequests();
   const auto& responses = drugs_.config().responses;
@@ -1199,6 +1217,8 @@ void ResponseRunner::runDailyPass(int day) {
       it = day - it->second >= responses[r].cooldown_days ? last.erase(it)
                                                           : std::next(it);
   }
+  // A change of an active_when holds from the next day
+  stepActive(day);
 }
 
 std::vector<ResponseRunner::Pending> ResponseRunner::sortedPending() const {
@@ -1293,6 +1313,7 @@ void ResponseRunner::printRunSummary(std::ostream& out) const {
     const int64_t started = total(c.courses_started);
     const int64_t on_infected = total(c.started_on_infected);
     const int64_t expired = total(c.expired_no_stock);
+    const int64_t inactive = total(c.skipped_inactive);
     const int64_t past_retention = total(c.lookbacks_past_retention);
     if (!print) continue;
     out << "[response] " << responses[r].name << ": triggered " << triggered;
@@ -1316,6 +1337,7 @@ void ResponseRunner::printRunSummary(std::ostream& out) const {
         << " on people already infected)";
     if (responses[r].max_wait_days >= 0)
       out << ", expired for want of stock " << expired;
+    if (responses[r].active_when) out << ", skipped while off " << inactive;
     out << "\n";
   }
   for (size_t d = 0; d < drugs_.config().drugs.size(); ++d)
@@ -1368,6 +1390,102 @@ void ResponseRunner::printRunSummary(std::ostream& out) const {
       << ", skipped because dead " << dead
       << ", no rule by stage: " << (no_rule.empty() ? "none" : no_rule)
       << std::endl;
+}
+
+int ResponseRunner::routineDay(uint64_t seed, const std::string& response,
+                               PersonId person, int period) {
+  SplitMix64 rng(mix_seed(mix_seed(seed, hash_name(response), kRoutineTag),
+                          static_cast<uint64_t>(person)));
+  return static_cast<int>(bounded(rng, static_cast<uint64_t>(period)));
+}
+
+void ResponseRunner::fireRoutine(int day) {
+  const auto& responses = drugs_.config().responses;
+  for (size_t r = 0; r < responses.size(); ++r) {
+    const ResponseSpec& response = responses[r];
+    if (response.every_days == 0) continue;
+    const int today = day % response.every_days;
+    if (response.same_day && today != 0) continue;
+    // One integer test for each person here. Only the people whose day it is
+    // meet the filter.
+    // ponytail: scans every local person, bucket them by day if it shows in a
+    // profile
+    for (const Person& person : world_.people) {
+      if (person.is_dead) continue;
+      if (!response.same_day && routineDay(seed_, response.name, person.id,
+                                           response.every_days) != today)
+        continue;
+      if (!matchesAllCriteria(person, response.selection, &world_) ||
+          (!response.exclude.empty() &&
+           matchesAllCriteria(person, response.exclude, &world_)))
+        continue;
+      trigger(r, person.id, day, 0, day);
+    }
+  }
+}
+
+void ResponseRunner::stepActive(int day) {
+  for (ResponseSpec& response : drugs_.config().responses) {
+    if (!response.active_when) continue;
+    if (!metrics_)
+      throw std::logic_error("response '" + response.name +
+                             "' has an active_when, but the runner was given "
+                             "no observed metrics to read it from");
+    response.active_when->step(day,
+                               metrics_->value(response.active_when->metric));
+  }
+}
+
+std::vector<ResponseRunner::ActiveState> ResponseRunner::activeStates() const {
+  std::vector<ActiveState> out;
+  for (const ResponseSpec& response : drugs_.config().responses)
+    if (response.active_when)
+      out.push_back({response.name,
+                     static_cast<const TriggerCell&>(*response.active_when)});
+  return out;
+}
+
+void ResponseRunner::restoreActiveStates(
+    const std::vector<ActiveState>& stored) {
+  auto current = activeStates();
+  const auto names = [](const std::vector<ActiveState>& states) {
+    std::vector<std::string> out;
+    for (const auto& s : states) out.push_back(s.response);
+    std::sort(out.begin(), out.end());
+    return out;
+  };
+  if (names(stored) != names(current)) {
+    const auto join = [](const std::vector<std::string>& v) {
+      std::string out;
+      for (const auto& n : v) out += (out.empty() ? "" : ", ") + n;
+      return out.empty() ? std::string("none") : out;
+    };
+    throw std::runtime_error(
+        "restoreFromCheckpoint: the checkpoint holds the active_when state of "
+        "responses [" +
+        join(names(stored)) +
+        "] but this run's case_response_file has an "
+        "active_when on [" +
+        join(names(current)) +
+        "]. A trigger's state cannot be rebuilt; resume with the same "
+        "responses");
+  }
+  for (ResponseSpec& response : drugs_.config().responses) {
+    if (!response.active_when) continue;
+    for (const auto& s : stored)
+      if (s.response == response.name)
+        static_cast<TriggerCell&>(*response.active_when) = s.cell;
+  }
+}
+
+uint64_t ResponseRunner::activeHash() const {
+  uint64_t h = 0;
+  for (const auto& s : activeStates())
+    h ^= mix_seed(mix_seed(0xAC71FEULL, hash_name(s.response),
+                           static_cast<uint64_t>(s.cell.closed)),
+                  static_cast<uint64_t>(s.cell.anchor_day),
+                  static_cast<uint64_t>(s.cell.anchor_value));
+  return h;
 }
 
 }  // namespace june

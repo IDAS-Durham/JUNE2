@@ -12,6 +12,7 @@
 #include "epidemiology/contact_window.h"
 #include "epidemiology/disease.h"
 #include "epidemiology/drug_manager.h"
+#include "epidemiology/observed_metrics.h"
 
 namespace june {
 
@@ -76,6 +77,8 @@ class ResponseRunner {
       int64_t lookbacks_past_retention = 0;  // reached days already forgotten
       int64_t not_selected = 0;  // contacts the selection filter refused
       int64_t requested = 0;
+      int64_t skipped_inactive =
+          0;  // triggers that fired while active_when was off
       int64_t expired_no_stock = 0;  // waited for the stock and ran out of days
       int64_t blocked_by_course = 0;
       int64_t courses_started = 0;
@@ -191,6 +194,30 @@ class ResponseRunner {
   // rank. Every request must land on exactly one rank, or every rank throws.
   void exchangeRemoteRequests();
 
+  // The metrics an active_when reads, which must be set before the first pass
+  // when some response has one
+  void setObservedMetrics(const ObservedMetrics* metrics) {
+    metrics_ = metrics;
+  }
+  // The state of every active_when, by response name in response order. The
+  // same on every rank.
+  struct ActiveState {
+    std::string response;
+    TriggerCell cell;
+  };
+  std::vector<ActiveState> activeStates() const;
+  // A checkpoint restore. The stored names must be exactly the responses that
+  // have an active_when now, or it throws.
+  void restoreActiveStates(const std::vector<ActiveState>& stored);
+  // The state of every active_when for the day hash. The same on every rank,
+  // so a caller XORing over ranks counts it on one rank only.
+  uint64_t activeHash() const;
+
+  // The day of the period a person is routinely reached on, 0 to period - 1.
+  // Depends on the seed, the response name and the person only.
+  static int routineDay(uint64_t seed, const std::string& response,
+                        PersonId person, int period);
+
   // Courses left in the stock of `drug`. Only drugs with a stock have a level.
   int64_t stockLevel(int drug) const {
     return stock_level_.at(static_cast<size_t>(drug));
@@ -267,6 +294,10 @@ class ResponseRunner {
   // End of the pass: refill the stocks, and serve the waiting requests of each
   // drug with a stock from what is left. Collective.
   void allocateStock(int day);
+  // Fire each routine response for the people whose day it is
+  void fireRoutine(int day);
+  // Step each active_when with the metrics of the day that just ended
+  void stepActive(int day);
   void applyPath(Person& person, int drug, int regimen, int32_t course_start,
                  uint8_t moment);
 
@@ -319,6 +350,7 @@ class ResponseRunner {
   Counters counters_;
   // Per drug, courses left. Meaningful for drugs with a stock.
   std::vector<int64_t> stock_level_;
+  const ObservedMetrics* metrics_ = nullptr;
 };
 
 }  // namespace june

@@ -2,10 +2,12 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "core/config.h"
+#include "epidemiology/policy_trigger.h"
 #include "epidemiology/vaccine.h"
 
 namespace june {
@@ -93,6 +95,14 @@ struct ResponseSpec {
   // Or it fires when a positive test result comes back, for a test requested
   // by one of `requested_by` (indices of responses) or by any response
   bool on_test_positive = false;
+  // Or it fires on a fixed day of every period of `every_days` days. A person's
+  // day comes from a hash of their id, or is the first day of the period for
+  // everyone with `same_day`. 0 when the response does not fire this way.
+  int every_days = 0;
+  bool same_day = false;
+  // The subjects are the people matching `selection` and `exclude` (self for
+  // an enters or test_positive response, which has no group)
+  bool group = false;
   bool requested_by_any = false;
   std::vector<int> requested_by;
   // A positive result for someone who has died still traces their contacts
@@ -118,6 +128,12 @@ struct ResponseSpec {
   int priority = 0;
   // A person this response requested fewer than this many days ago is skipped
   int cooldown_days = 0;
+  // The response asks for nothing while this trigger is off. The text is kept
+  // until the observed metrics are known, then read into the trigger, which
+  // holds the state the way a Policy's does ("closed" means on).
+  std::string active_when_yaml;
+  std::optional<PolicyTrigger> active_when;
+  bool switchedOff() const { return active_when && !active_when->closed; }
   // Days a request for a drug with a stock waits for it, 0 drops it at once.
   // -1 when the drug has no stock.
   int max_wait_days = -1;

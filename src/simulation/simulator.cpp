@@ -236,9 +236,11 @@ void dumpDayHashIfEnabled(int day, int rank, const WorldState& world,
   uint64_t h_imm = 0;
   uint64_t h_trans = 0;
   // Pending response requests and cooldowns, then every drug course
-  // The stock levels are the same on every rank, so one rank adds them
+  // The stock levels and the active_when states are the same on every rank,
+  // so one rank adds them
   uint64_t h_resp =
-      h_requests ^ (runner && rank == 0 ? runner->stockHash() : 0);
+      h_requests ^
+      (runner && rank == 0 ? runner->stockHash() ^ runner->activeHash() : 0);
   uint64_t h_last = 0;
   uint64_t h_onset = 0;
   // Who attended encounters with whom, over the days still kept
@@ -565,6 +567,8 @@ Simulator::Simulator(WorldState& world, Config& config,
     ObservedMetrics& metrics = policy_manager_->observedMetrics();
     metrics.resolve(world_, *disease_);
     policy_manager_->requireTriggerMetrics();
+    if (drug_manager_)
+      CaseResponseLoader::resolveActiveWhen(drug_manager_->config(), metrics);
     metrics.buildVenueParents(world_);
     if (metrics.anyActive()) epidemiology_->setObservedMetrics(&metrics);
   }
@@ -636,6 +640,7 @@ Simulator::Simulator(WorldState& world, Config& config,
     response_runner_ = std::make_unique<ResponseRunner>(
         *drug_manager_, *epidemiology_, world_, *disease_,
         config_.simulation.random_seed);
+    response_runner_->setObservedMetrics(&policy_manager_->observedMetrics());
     response_runner_->resolveGates();
 #ifdef USE_MPI
     if (domain_mgr_) {

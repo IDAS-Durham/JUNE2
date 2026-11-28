@@ -2889,3 +2889,483 @@ TEST_CASE("Checkpoint - waiting requests and the stock level survive a restore")
     CHECK(has(e.what(), "stock of drugs [av]"));
   }
 }
+
+// =============================================================================
+// Routine testing, group subjects and active_when
+// =============================================================================
+
+namespace {
+
+// Every person of the group, once in each period of `period` days
+ResponseSpec routine(const std::string& name, int period, bool same_day,
+                     int priority, int cooldown = 0) {
+  ResponseSpec r = response(name, {}, {gate(1.0)}, priority, cooldown);
+  r.every_days = period;
+  r.same_day = same_day;
+  r.group = true;
+  return r;
+}
+
+void passes(Setup& s, int from, int to) {
+  for (int d = from; d < to; ++d) {
+    s.runner->beginDay(d);
+    s.runner->runDailyPass(d);
+  }
+}
+
+// A world metric of the people who are infected now, set to `n` by hand
+struct Gauge {
+  ObservedMetrics m;
+  explicit Gauge(Setup& s) {
+    m.declare("sick", {"infection", "world", "", ""});
+    m.resolve(s.world, s.disease);
+    m.require("sick");
+  }
+  void set(Setup& s, int n) {
+    for (int i = 0; i < n; ++i)
+      m.onPresent(s.world.people[static_cast<size_t>(i)], s.id("mild"));
+    m.reduce();
+  }
+};
+
+PolicyTrigger onAt(int64_t activate, int64_t deactivate) {
+  PolicyTrigger t;
+  t.metric = "sick";
+  t.activate_at = activate;
+  t.deactivate_at = deactivate;
+  return t;
+}
+
+}  // namespace
+
+TEST_CASE("Routine - each person is reached once a period, spread over it") {
+  Setup s(7000);
+  s.build({regimen("course", 0, 0, 0, 1)}, {},
+          {routine("weekly", 7, false, 1)});
+  s.runner->resolveContacts();
+  // A course asked for on day d starts on d + 1. A finished course of the
+  // drug is replaced by the next one, so the start day is read each period.
+  passes(s, 0, 7);
+  std::vector<int> per_day(7, 0);
+  std::vector<double> first;
+  for (const Person& p : s.world.people) {
+    REQUIRE(p.drug_courses);
+    first.push_back(p.drug_courses->courses.front().start_day);
+    REQUIRE(first.back() >= 1.0);
+    REQUIRE(first.back() <= 7.0);
+    ++per_day[static_cast<size_t>(first.back()) - 1];
+  }
+  for (int n : per_day) CHECK(n == doctest::Approx(1000).epsilon(0.12));
+  CHECK(s.stats().triggered == 7000);
+  passes(s, 7, 14);
+  for (const Person& p : s.world.people)
+    CHECK(p.drug_courses->courses.front().start_day ==
+          first[static_cast<size_t>(p.id)] + 7.0);
+  CHECK(s.stats().triggered == 14000);
+}
+
+TEST_CASE("Routine - a person's day is the one the hash gives") {
+  Setup s(300);
+  s.build({regimen("course", 0, 0, 0, 1)}, {}, {routine("weekly", 7, false, 1)});
+  s.runner->resolveContacts();
+  passes(s, 0, 7);
+  for (const Person& p : s.world.people) {
+    REQUIRE(p.drug_courses);
+    CHECK(p.drug_courses->courses.front().start_day ==
+          ResponseRunner::routineDay(99, "weekly", p.id, 7) + 1.0);
+  }
+  // The day depends on the response name and the seed
+  int same_name = 0, same_seed = 0;
+  for (PersonId id = 0; id < 300; ++id) {
+    same_name += ResponseRunner::routineDay(99, "weekly", id, 7) ==
+                 ResponseRunner::routineDay(99, "other", id, 7);
+    same_seed += ResponseRunner::routineDay(99, "weekly", id, 7) ==
+                 ResponseRunner::routineDay(98, "weekly", id, 7);
+  }
+  CHECK(same_name < 100);
+  CHECK(same_seed < 100);
+}
+
+TEST_CASE("Routine - same_day puts everyone on the first day of each period") {
+  Setup s(50);
+  s.build({regimen("course", 0, 0, 0, 1)}, {}, {routine("weekly", 7, true, 1)});
+  s.runner->resolveContacts();
+  for (const double expected : {1.0, 8.0, 15.0}) {
+    passes(s, static_cast<int>(expected) - 1, static_cast<int>(expected) + 6);
+    for (const Person& p : s.world.people) {
+      REQUIRE(p.drug_courses);
+      CHECK(p.drug_courses->courses.front().start_day == expected);
+    }
+  }
+  CHECK(s.stats().triggered == 150);
+}
+
+TEST_CASE("Routine - only the group is reached, and the dead are not") {
+  Setup s(40);
+  for (auto& p : s.world.people) p.age = (p.id % 2) ? 70.0f : 30.0f;
+  s.world.people[39].age = 95.0f;  // old, but excluded below
+  s.world.people[5].is_dead = true;
+  ResponseSpec r = routine("weekly", 3, true, 1);
+  r.selection.push_back(criterion("age", ">=", PropertyValue(65)));
+  r.exclude.push_back(criterion("age", ">=", PropertyValue(90)));
+  s.build({regimen("course", 0, 0, 0, 1)}, {}, {r});
+  s.runner->resolveContacts();
+  passes(s, 0, 1);
+  for (const Person& p : s.world.people)
+    CHECK((p.drug_courses != nullptr) ==
+          (p.id % 2 == 1 && p.id != 5 && p.id != 39));
+  // 18 odd people below 90 and alive: 20 odd, less the dead one and person 39
+  CHECK(s.stats().triggered == 18);
+  CHECK(s.stats().not_selected == 0);
+}
+
+TEST_CASE("Routine - a response with no filter reaches everyone alive") {
+  Setup s(10);
+  s.world.people[2].is_dead = true;
+  s.build({regimen("course", 0, 0, 0, 1)}, {}, {routine("all", 1, true, 1)});
+  s.runner->resolveContacts();
+  passes(s, 0, 1);
+  CHECK(s.stats().triggered == 9);
+}
+
+TEST_CASE("Active - a response asks for nothing while its trigger is off") {
+  Setup s(10);
+  ResponseSpec r = routine("daily", 1, true, 1);
+  r.active_when = onAt(3, 1);
+  s.build({regimen("course", 0, 0, 0, 1)}, {}, {r});
+  s.runner->resolveContacts();
+  Gauge gauge(s);
+  s.runner->setObservedMetrics(&gauge.m);
+
+  passes(s, 0, 1);  // off, metric 0
+  CHECK(s.stats().triggered == 0);
+  CHECK(s.stats().skipped_inactive == 10);
+  gauge.set(s, 5);
+  passes(s, 1, 2);  // the day the metric rises is still off
+  CHECK(s.stats().triggered == 0);
+  CHECK(s.stats().skipped_inactive == 20);
+  passes(s, 2, 3);  // on from the next day
+  CHECK(s.stats().triggered == 10);
+  CHECK(s.stats().skipped_inactive == 20);
+  CHECK(s.started() == 10);
+  gauge.set(s, 0);
+  passes(s, 3, 4);  // on for the day the metric falls
+  CHECK(s.stats().triggered == 20);
+  passes(s, 4, 5);
+  CHECK(s.stats().triggered == 20);
+  CHECK(s.stats().skipped_inactive == 30);
+  // Between the thresholds nothing changes either way
+  gauge.set(s, 2);
+  passes(s, 5, 6);
+  CHECK(s.stats().skipped_inactive == 40);
+  gauge.set(s, 5);
+  passes(s, 6, 8);
+  gauge.set(s, 2);
+  passes(s, 8, 9);
+  CHECK(s.stats().triggered == 40);
+  CHECK(s.stats().skipped_inactive == 50);
+}
+
+TEST_CASE("Active - an enters response is gated the same way") {
+  Setup s(6);
+  ResponseSpec r = response("treat", {s.id("mild")}, {gate(1.0)}, 1);
+  r.active_when = onAt(3, 1);
+  s.build({regimen("course", 0, 0, 0, 5)}, {}, {r});
+  Gauge gauge(s);
+  s.runner->setObservedMetrics(&gauge.m);
+  triggerAll(s, {0, 1}, 5);
+  s.runner->runDailyPass(5);  // off
+  CHECK(s.started() == 0);
+  CHECK(s.stats().skipped_inactive == 2);
+  CHECK(s.stats().triggered == 0);
+  gauge.set(s, 4);
+  s.runner->runDailyPass(5);  // steps on
+  triggerAll(s, {2, 3}, 6);
+  s.runner->runDailyPass(6);
+  CHECK(s.started() == 2);
+  CHECK(s.stats().triggered == 2);
+  CHECK(s.stats().skipped_inactive == 2);
+}
+
+TEST_CASE("Active - a skipped trigger leaves no cooldown behind") {
+  Setup s(1);
+  ResponseSpec r = routine("daily", 1, true, 1, 30);
+  r.active_when = onAt(3, 1);
+  s.build({regimen("course", 0, 0, 0, 1)}, {}, {r});
+  s.runner->resolveContacts();
+  Gauge gauge(s);
+  s.runner->setObservedMetrics(&gauge.m);
+  passes(s, 0, 1);
+  gauge.set(s, 5);
+  passes(s, 1, 3);
+  CHECK(s.stats().skipped_inactive == 2);
+  CHECK(s.stats().cooldown_skips == 0);
+  CHECK(s.started() == 1);
+}
+
+TEST_CASE("Active - the state is by response name, and the hash sees it") {
+  Setup s(4);
+  ResponseSpec a = routine("first", 1, true, 1);
+  ResponseSpec plain = routine("plain", 1, true, 2);
+  ResponseSpec b = routine("second", 1, true, 3);
+  a.active_when = onAt(3, 1);
+  b.active_when = onAt(3, 1);
+  s.build({regimen("course", 0, 0, 0, 1)}, {}, {a, plain, b});
+  const uint64_t off = s.runner->activeHash();
+  auto states = s.runner->activeStates();
+  REQUIRE(states.size() == 2);
+  CHECK(states[0].response == "first");
+  CHECK(states[1].response == "second");
+  CHECK_FALSE(states[0].cell.closed);
+  states[1].cell = {true, 4, 9};
+  s.runner->restoreActiveStates(states);
+  CHECK(s.runner->activeStates()[1].cell == TriggerCell{true, 4, 9});
+  CHECK(s.runner->activeHash() != off);
+  CHECK(s.drugs->config().responses[2].switchedOff() == false);
+  CHECK(s.drugs->config().responses[0].switchedOff() == true);
+
+  // A checkpoint that holds other responses is refused
+  auto wrong = s.runner->activeStates();
+  wrong[0].response = "third";
+  std::string message;
+  try {
+    s.runner->restoreActiveStates(wrong);
+  } catch (const std::exception& e) {
+    message = e.what();
+  }
+  CHECK(has(message, "third"));
+  CHECK(has(message, "first"));
+  wrong.pop_back();
+  message.clear();
+  try {
+    s.runner->restoreActiveStates(wrong);
+  } catch (const std::exception& e) {
+    message = e.what();
+  }
+  CHECK_FALSE(message.empty());
+}
+
+namespace {
+
+const char* kRoutineFile =
+    "drugs:\n"
+    "  av:\n"
+    "    regimens:\n"
+    "      treatment: {days_to_effective: 1, days_to_waning: 5, "
+    "days_to_finished: 5}\n"
+    "tests:\n"
+    "  assay:\n"
+    "    specificity: 0.98\n"
+    "    result_days_after: 2\n"
+    "    sensitivity: {peak: 0.9, days_to_effective: 3, days_to_waning: 8, "
+    "days_to_finished: 14}\n"
+    "responses:\n"
+    "  routine:\n"
+    "    when: {every_days: {period: 7, same_day: false}}\n"
+    "    subjects:\n"
+    "      group:\n"
+    "        selection:\n"
+    "          - {property: age, operator: \">=\", value: 65}\n"
+    "        exclude:\n"
+    "          - {property: age, operator: \">=\", value: 90}\n"
+    "    gates:\n"
+    "      - {probability: 0.5}\n"
+    "    action: {request_test: {test: assay}}\n"
+    "    priority: 1\n"
+    "    cooldown_days: 3\n"
+    "    active_when: {metric: sick, activate_at: 5, deactivate_at: 2}\n";
+
+std::string routineError(const std::string& from, const std::string& to) {
+  std::string body = kRoutineFile;
+  const size_t at = body.find(from);
+  REQUIRE(at != std::string::npos);
+  body.replace(at, from.size(), to);
+  return loadError(body);
+}
+
+}  // namespace
+
+TEST_CASE("Response file - a routine group response loads with its trigger") {
+  ScopedTestFiles files("june_routine_loader");
+  const auto file = files.write("case_response.yaml", kRoutineFile);
+  Disease disease = DiseaseLoader::loadFromYAML(kDiseaseFile);
+  const CaseResponseConfig config =
+      CaseResponseLoader::load(file.string(), disease);
+  const ResponseSpec& r = config.responses.at(0);
+  CHECK(r.every_days == 7);
+  CHECK_FALSE(r.same_day);
+  CHECK(r.group);
+  CHECK(r.enters.empty());
+  CHECK_FALSE(r.on_test_positive);
+  CHECK(r.contact_category < 0);
+  CHECK(r.selection.size() == 1);
+  CHECK(r.exclude.size() == 1);
+  CHECK(has(r.active_when_yaml, "sick"));
+  CHECK(r.minDaysToAction() == 1);
+  std::string same = kRoutineFile;
+  same.replace(same.find("same_day: false"), 15, "same_day: true");
+  const auto other = files.write("same.yaml", same);
+  CHECK(CaseResponseLoader::load(other.string(), disease)
+            .responses.at(0)
+            .same_day);
+}
+
+TEST_CASE("Response file - every bad routine response is refused") {
+  CHECK(has(routineError("when: {every_days: {period: 7, same_day: false}}",
+                         "when: {every_days: {period: 7}, enters: [mild]}"),
+            "exactly one"));
+  CHECK(has(routineError("period: 7", "period: 0"), "period"));
+  CHECK(has(routineError("period: 7, ", ""), "period"));
+  CHECK(has(routineError("period: 7", "period: weekly"), "period"));
+  CHECK(has(routineError("same_day: false", "same_day: maybe"), "same_day"));
+  CHECK(has(routineError("same_day: false", "samday: true"), "samday"));
+  CHECK(has(routineError("every_days: {period: 7, same_day: false}",
+                         "every_days: 7"),
+            "every_days"));
+  CHECK(has(routineError("subjects:\n      group:\n        selection:\n"
+                         "          - {property: age, operator: \">=\", "
+                         "value: 65}\n        exclude:\n          - "
+                         "{property: age, operator: \">=\", value: 90}\n",
+                         "subjects: self\n"),
+            "group"));
+  CHECK(has(routineError("subjects:\n      group:\n        selection:\n"
+                         "          - {property: age, operator: \">=\", "
+                         "value: 65}\n        exclude:\n          - "
+                         "{property: age, operator: \">=\", value: 90}\n",
+                         "subjects: {group: everyone}\n"),
+            "group"));
+  CHECK(has(routineError("group:\n", "lookback_from: onset\n      group:\n"),
+            "lookback_from"));
+  CHECK(has(routineError("when: {every_days: {period: 7, same_day: false}}",
+                         "when: {enters: [mild]}"),
+            "group"));
+  CHECK(has(routineError("active_when: {metric: sick, activate_at: 5, "
+                         "deactivate_at: 2}",
+                         "active_when: sick"),
+            "active_when"));
+}
+
+TEST_CASE("Active - the trigger is read against the declared metrics") {
+  ScopedTestFiles files("june_active_loader");
+  Disease disease = DiseaseLoader::loadFromYAML(kDiseaseFile);
+  const auto load = [&](const std::string& body) {
+    const auto file = files.write("case_response.yaml", body);
+    return CaseResponseLoader::load(file.string(), disease);
+  };
+  const auto metricsWith = [&](const char* metric, const char* source,
+                               const char* scope, const char* activity) {
+    auto metrics = std::make_unique<ObservedMetrics>();
+    WorldState world;
+    world.activity_names = {"work"};
+    metrics->declare(metric, {source, scope, activity, ""});
+    metrics->resolve(world, disease);
+    return metrics;
+  };
+  const auto refusal = [&](const std::string& body, ObservedMetrics& metrics) {
+    CaseResponseConfig config = load(body);
+    try {
+      CaseResponseLoader::resolveActiveWhen(config, metrics);
+    } catch (const std::exception& e) {
+      return std::string(e.what());
+    }
+    return std::string();
+  };
+
+  auto good = metricsWith("sick", "infection", "world", "");
+  CaseResponseConfig config = load(kRoutineFile);
+  CaseResponseLoader::resolveActiveWhen(config, *good);
+  const ResponseSpec& r = config.responses.at(0);
+  REQUIRE(r.active_when);
+  CHECK(r.active_when->metric == "sick");
+  CHECK(r.active_when->activate_at == 5);
+  CHECK(r.active_when->deactivate_at == 2);
+  CHECK_FALSE(r.active_when->closed);
+  CHECK(good->anyActive());
+
+  // A metric nobody declared is named, with the ones that are declared
+  auto other = metricsWith("deaths", "death", "world", "");
+  const std::string unknown = refusal(kRoutineFile, *other);
+  CHECK(has(unknown, "routine"));
+  CHECK(has(unknown, "sick"));
+  CHECK(has(unknown, "deaths"));
+  CHECK_FALSE(other->anyActive());
+
+  // A metric counted per venue, a response form and a missing threshold
+  auto per_venue = metricsWith("sick", "infection", "venue", "work");
+  CHECK(has(refusal(kRoutineFile, *per_venue), "world"));
+  std::string form = kRoutineFile;
+  form.replace(form.find("{metric: sick, activate_at: 5, deactivate_at: 2}"),
+               48,
+               "{response: {base: 0.1, terms: [{metric: sick, weight: 0.1}]}, "
+               "decision_unit: person}");
+  auto world_metric = metricsWith("sick", "infection", "world", "");
+  CHECK(has(refusal(form, *world_metric), "threshold"));
+  std::string partial = kRoutineFile;
+  partial.replace(partial.find(", deactivate_at: 2"), 18, "");
+  auto again = metricsWith("sick", "infection", "world", "");
+  CHECK(has(refusal(partial, *again), "deactivate_at"));
+}
+
+TEST_CASE("Checkpoint - the state of an active_when survives a restore") {
+  using namespace june::simulator_fixture;
+  ScopedTestFiles files{"june_active_checkpoint"};
+  const auto policies = files.write(
+      "policies.yaml",
+      "observed_metrics:\n  sick: {source: infection, scope: world}\n"
+      "policies:\n  temporal_policies: []\n");
+  const auto file = files.write("case_response.yaml", kRoutineFile);
+  const auto makeConfig = [&](WorldState& world, const std::string& path) {
+    Config config = makeSmallWorldConfig(world, "2020-01-10");
+    config.simulation.case_response_file = path;
+    config.simulation.policies_file = policies.string();
+    return config;
+  };
+  const auto cp =
+      (files.directory() / "checkpoints" / "checkpoint_20200105_day004")
+          .string();
+  {
+    WorldState world;
+    buildSmallWorld(world);
+    Config config = makeConfig(world, file.string());
+    Simulator simulator(world, config, nullptr,
+                        "tests/configs/simulator_infection_seeds.yaml",
+                        (files.directory() / "written.h5").string());
+    ResponseRunner* runner = simulator.getResponseRunner();
+    REQUIRE(runner);
+    auto states = runner->activeStates();
+    REQUIRE(states.size() == 1);
+    CHECK(states[0].response == "routine");
+    states[0].cell = {true, 3, 8};
+    runner->restoreActiveStates(states);
+    simulator.writeCheckpoint(4, "2020-01-05");
+  }
+  {
+    WorldState world;
+    buildSmallWorld(world);
+    Config config = makeConfig(world, file.string());
+    Simulator simulator(world, config, nullptr,
+                        "tests/configs/simulator_infection_seeds.yaml",
+                        (files.directory() / "restored.h5").string());
+    REQUIRE_FALSE(simulator.getResponseRunner()->activeStates()[0].cell.closed);
+    simulator.restoreFromCheckpoint(cp);
+    CHECK(simulator.getResponseRunner()->activeStates()[0].cell ==
+          TriggerCell{true, 3, 8});
+  }
+  // A run whose responses have no active_when cannot take the checkpoint
+  std::string without = kRoutineFile;
+  without.erase(without.find("    active_when:"));
+  const auto plain = files.write("plain.yaml", without);
+  WorldState world;
+  buildSmallWorld(world);
+  Config config = makeConfig(world, plain.string());
+  Simulator simulator(world, config, nullptr,
+                      "tests/configs/simulator_infection_seeds.yaml",
+                      (files.directory() / "refused.h5").string());
+  try {
+    simulator.restoreFromCheckpoint(cp);
+    FAIL("a checkpoint with a trigger was read by a run with none");
+  } catch (const std::exception& e) {
+    CHECK(has(e.what(), "active_when"));
+    CHECK(has(e.what(), "routine"));
+  }
+}
