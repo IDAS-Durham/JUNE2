@@ -46,6 +46,30 @@ struct EncounterEligibility {
 // that has a participant on another rank. Encounter id -> ids.
 using GlobalEligibleIds = std::unordered_map<int, std::vector<PersonId>>;
 
+// What the exchange across ranks returns, for each encounter that has a
+// participant on another rank. counts always holds how many are eligible on
+// every rank; ids holds who, and is filled only when asked for.
+struct GlobalEligibility {
+  std::unordered_map<int, int> counts;
+  GlobalEligibleIds ids;
+};
+
+// Share eligibility across ranks. One (encounter id, value) pair goes out per
+// encounter with a remote participant: the local count, or with want_ids one
+// pair per eligible person. want_ids must be the same on every rank. Without
+// MPI, or with exchange false, nothing is shared and the result is empty.
+GlobalEligibility exchangeGlobalEligibility(
+    const std::vector<EncounterEligibility>& slot_encounters,
+    const std::vector<CoordinatedEncounter>& daily_encounters,
+    const WorldState& world, bool exchange, bool want_ids);
+
+// The number eligible for the encounter on all ranks, which the threshold is
+// judged on. Falls back to the local count for an encounter that was not
+// exchanged, since then every participant is local.
+int eligibleCountOnEveryRank(const EncounterEligibility& ee,
+                             const CoordinatedEncounter& enc,
+                             const GlobalEligibility& global);
+
 // The people eligible for the encounter on all ranks, and so the count the
 // threshold is judged on.
 std::vector<PersonId> eligibleOnEveryRank(const EncounterEligibility& ee,

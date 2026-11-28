@@ -3,8 +3,66 @@
 #include <algorithm>
 #include <utility>
 
+#ifdef USE_MPI
+#include "parallel/mpi_utils.h"
+#endif
+
 namespace june {
 namespace encounters {
+
+GlobalEligibility exchangeGlobalEligibility(
+    const std::vector<EncounterEligibility>& slot_encounters,
+    const std::vector<CoordinatedEncounter>& daily_encounters,
+    const WorldState& world, bool exchange, bool want_ids) {
+  GlobalEligibility out;
+#ifdef USE_MPI
+  if (!exchange) return out;
+  // Flat [eid, value, eid, value, ...]; value is a person id or a count
+  std::vector<int32_t> local;
+  for (const auto& ee : slot_encounters) {
+    const auto& enc = daily_encounters[ee.encounter_idx];
+    bool has_remote = false;
+    for (PersonId pid : enc.participants)
+      if (world.person_index.find(pid) == world.person_index.end()) {
+        has_remote = true;
+        break;
+      }
+    if (!has_remote) continue;
+    const auto eid = static_cast<int32_t>(enc.encounter_id);
+    if (!want_ids) {
+      local.insert(local.end(), {eid, static_cast<int32_t>(ee.local_eligible)});
+      continue;
+    }
+    for (const size_t index : ee.eligible_indices)
+      local.insert(local.end(), {eid, world.people[index].id});
+  }
+  const std::vector<int32_t> all = mpi_utils::allgathervInt32(local);
+  for (size_t i = 0; i < all.size(); i += 2) {
+    if (want_ids)
+      out.ids[all[i]].push_back(all[i + 1]);
+    else
+      out.counts[all[i]] += all[i + 1];
+  }
+  for (auto& [eid, ids] : out.ids) {
+    std::sort(ids.begin(), ids.end());
+    out.counts[eid] = static_cast<int>(ids.size());
+  }
+#else
+  (void)slot_encounters;
+  (void)daily_encounters;
+  (void)world;
+  (void)exchange;
+  (void)want_ids;
+#endif
+  return out;
+}
+
+int eligibleCountOnEveryRank(const EncounterEligibility& ee,
+                             const CoordinatedEncounter& enc,
+                             const GlobalEligibility& global) {
+  const auto found = global.counts.find(enc.encounter_id);
+  return found != global.counts.end() ? found->second : ee.local_eligible;
+}
 
 std::vector<PersonId> eligibleOnEveryRank(const EncounterEligibility& ee,
                                           const CoordinatedEncounter& enc,

@@ -102,10 +102,6 @@ class ResponseRunner {
     int64_t paths_no_future = 0;
     int64_t paths_skipped_not_infected = 0;
     int64_t paths_skipped_dead = 0;
-    // Messages for venues owned by another rank: members asked for, and the
-    // ids that came back, counted on the rank that answers
-    int64_t venue_asks = 0;
-    int64_t venue_ids_sent = 0;
   };
 
   ResponseRunner(DrugManager& drugs, Epidemiology& epidemiology,

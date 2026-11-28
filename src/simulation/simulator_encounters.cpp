@@ -59,54 +59,6 @@ std::vector<CoordinatedEncounter> dedupAndSortDailyEncounters(
   return deduped;
 }
 
-// MPI eligibility exchange. Each rank only knows its local participants'
-// eligibility; for encounters with any remote participants we Allgatherv
-// (encounter_id, person_id) pairs, one per eligible person. The result maps
-// encounter_id -> everyone eligible on every rank, sorted, with entries only
-// for encounters that had any remote participants. The threshold is the size
-// of that list, and the list is who attended before any follow rule moves
-// anyone. Serial or single-rank builds return an empty map.
-encounters::GlobalEligibleIds exchangeGlobalEligibility(
-    const std::vector<EncounterEligibility>& slot_encounters,
-    const std::vector<CoordinatedEncounter>& daily_encounters,
-    const WorldState& world, DomainManager* domain_mgr) {
-  encounters::GlobalEligibleIds global_ids;
-#ifdef USE_MPI
-  if (!domain_mgr) return global_ids;
-  // Collect (encounter_id, person_id) for encounters with any remote
-  // participants; these are the only ones that need exchange.
-  std::vector<int32_t>
-      local_pairs;  // flat array: [eid, person, eid, person, ...]
-  for (const auto& ee : slot_encounters) {
-    const auto& enc = daily_encounters[ee.encounter_idx];
-    bool has_remote = false;
-    for (PersonId pid : enc.participants) {
-      if (world.person_index.find(pid) == world.person_index.end()) {
-        has_remote = true;
-        break;
-      }
-    }
-    if (!has_remote) continue;
-    for (const size_t index : ee.eligible_indices) {
-      local_pairs.push_back(static_cast<int32_t>(enc.encounter_id));
-      local_pairs.push_back(world.people[index].id);
-    }
-  }
-
-  std::vector<int32_t> all_pairs = mpi_utils::allgathervInt32(local_pairs);
-
-  for (size_t i = 0; i < all_pairs.size(); i += 2)
-    global_ids[static_cast<int>(all_pairs[i])].push_back(all_pairs[i + 1]);
-  for (auto& [eid, ids] : global_ids) std::sort(ids.begin(), ids.end());
-#else
-  (void)slot_encounters;
-  (void)daily_encounters;
-  (void)world;
-  (void)domain_mgr;
-#endif
-  return global_ids;
-}
-
 // Pass 2: stamp the per-encounter venue_id / encounter_type_id onto every
 // local eligible participant of any encounter that meets its min_required
 // threshold. Then for virtual venues (negative IDs) register the host-rank
@@ -115,7 +67,7 @@ encounters::GlobalEligibleIds exchangeGlobalEligibility(
 void applyEncounterInjection(
     const std::vector<EncounterEligibility>& slot_encounters,
     const std::vector<CoordinatedEncounter>& daily_encounters,
-    const encounters::GlobalEligibleIds& global_ids, const WorldState& world,
+    const encounters::GlobalEligibility& global, const WorldState& world,
     std::vector<PersonLocation>& locations, DomainManager* domain_mgr) {
   for (size_t i = 0; i < slot_encounters.size(); ++i) {
     const auto& ee = slot_encounters[i];
@@ -123,8 +75,8 @@ void applyEncounterInjection(
 
     // Use global eligible count if available (MPI mode with remote
     // participants); otherwise use local count (serial or all-local).
-    const int total_eligible = static_cast<int>(
-        encounters::eligibleOnEveryRank(ee, enc, world, global_ids).size());
+    const int total_eligible =
+        encounters::eligibleCountOnEveryRank(ee, enc, global);
 
     if (total_eligible < ee.min_required || ee.local_eligible <= 0) continue;
 
@@ -273,8 +225,13 @@ void Simulator::injectCoordinatedEncountersIntoSlot(int time_slot_index) {
 
   // Pass 1.5: in MPI mode, sum local_eligible across ranks for encounters
   // that span ranks so every rank sees the true global count.
-  const encounters::GlobalEligibleIds global_ids = exchangeGlobalEligibility(
-      slot_encounters, daily_encounters, world_, domain_mgr_);
+  // The ids are only needed by the Contact window, so without it only the
+  // counts travel. Every rank reads the same config, so all take one branch.
+  const bool want_ids = response_runner_ && response_runner_->windowActive();
+  const encounters::GlobalEligibility global_ids =
+      encounters::exchangeGlobalEligibility(slot_encounters, daily_encounters,
+                                            world_, domain_mgr_ != nullptr,
+                                            want_ids);
 
   // Pass 2: stamp venue_id / encounter_type_id onto eligible participants
   // for encounters that meet their min_required threshold.
@@ -284,9 +241,9 @@ void Simulator::injectCoordinatedEncountersIntoSlot(int time_slot_index) {
   // Who the going-ahead encounters asked, for the Contact window. The follow
   // step comes next and may still move some of them.
   slot_injected_.clear();
-  if (response_runner_ && response_runner_->windowActive())
+  if (want_ids)
     slot_injected_ = encounters::goingAhead(slot_encounters, daily_encounters,
-                                            world_, global_ids);
+                                            world_, global_ids.ids);
 }
 
 namespace {

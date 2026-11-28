@@ -18,6 +18,8 @@
 #include "epidemiology/epidemiology.h"
 #include "epidemiology/response_runner.h"
 #include "loaders/disease_loader.h"
+#include "simulation/encounters/eligibility.h"
+#include "utils/deterministic_rng.h"
 #include "utils/event_logging/event_logger.h"
 #include "utils/mpi_utils.h"
 
@@ -362,7 +364,7 @@ TEST_CASE("A contact no rank holds stops every rank with the same message") {
   }
   CHECK(message.find("no rank holds") != std::string::npos);
   // The same text everywhere: compare its hash across ranks
-  int64_t h = static_cast<int64_t>(std::hash<std::string>{}(message) >> 2);
+  int64_t h = static_cast<int64_t>(hash_name(message) >> 2);
   int64_t lo = h, hi = h;
   MPI_Allreduce(MPI_IN_PLACE, &lo, 1, MPI_INT64_T, MPI_MIN, MPI_COMM_WORLD);
   MPI_Allreduce(MPI_IN_PLACE, &hi, 1, MPI_INT64_T, MPI_MAX, MPI_COMM_WORLD);
@@ -400,7 +402,7 @@ TEST_CASE("A workplace over max_group_size stops every rank with one message") {
   }
   CHECK(message.find("venue 100 holds 5 people") != std::string::npos);
   CHECK(message.find("max_group_size 4") != std::string::npos);
-  int64_t h = static_cast<int64_t>(std::hash<std::string>{}(message) >> 2);
+  int64_t h = static_cast<int64_t>(hash_name(message) >> 2);
   int64_t lo = h, hi = h;
   MPI_Allreduce(MPI_IN_PLACE, &lo, 1, MPI_INT64_T, MPI_MIN, MPI_COMM_WORLD);
   MPI_Allreduce(MPI_IN_PLACE, &hi, 1, MPI_INT64_T, MPI_MAX, MPI_COMM_WORLD);
@@ -508,3 +510,44 @@ TEST_CASE("Routine testing with same_day reaches everyone on the first day") {
 #else
 int main() { return 0; }
 #endif
+
+// A coordinated encounter of people 0 to 5, spread over the ranks, that needs
+// all six. No rank holds six, so it can only go ahead on the global count.
+TEST_CASE("A cross rank encounter meets its threshold on the global count") {
+  WorldState world;
+  for (PersonId id = 0; id < 10; ++id) {
+    if (id % sizeOf() != rankOf()) continue;
+    world.people.emplace_back().id = id;
+  }
+  world.buildIndices();
+  CoordinatedEncounter enc{};
+  enc.encounter_id = 7;
+  enc.participants = {0, 1, 2, 3, 4, 5};
+  encounters::EncounterEligibility ee;
+  ee.encounter_idx = 0;
+  ee.min_required = 6;
+  for (PersonId id : enc.participants) {
+    const auto it = world.person_index.find(id);
+    if (it != world.person_index.end())
+      ee.eligible_indices.push_back(it->second);
+  }
+  ee.local_eligible = static_cast<int>(ee.eligible_indices.size());
+  const bool spread = sizeOf() > 1;
+  if (spread) CHECK(ee.local_eligible < ee.min_required);
+
+  const auto off =
+      encounters::exchangeGlobalEligibility({ee}, {enc}, world, true, false);
+  CHECK(encounters::eligibleCountOnEveryRank(ee, enc, off) == 6);
+  CHECK(off.ids.empty());
+
+  const auto on =
+      encounters::exchangeGlobalEligibility({ee}, {enc}, world, true, true);
+  CHECK(encounters::eligibleCountOnEveryRank(ee, enc, on) == 6);
+  if (spread) {
+    REQUIRE(on.ids.count(7) == 1);
+    CHECK(on.ids.at(7) == std::vector<PersonId>{0, 1, 2, 3, 4, 5});
+  }
+  const auto going = encounters::goingAhead({ee}, {enc}, world, on.ids);
+  REQUIRE(going.size() == 1);
+  CHECK(going[0].eligible == std::vector<PersonId>{0, 1, 2, 3, 4, 5});
+}

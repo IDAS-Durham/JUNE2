@@ -349,9 +349,15 @@ void overlayShardResponses(H5::H5File& f, WorldState& world,
   const auto window_day = readVec<int32_t>(f, "/case_response/window_day", I32);
   const auto counters = readVec<int64_t>(f, "/case_response/counters",
                                          H5::PredType::NATIVE_INT64);
-  if (person.empty() && cool_person.empty() && window_day.empty() &&
-      counters.empty())
-    return;
+  const bool saved = !(person.empty() && cool_person.empty() &&
+                       window_day.empty() && counters.empty());
+  if (!saved && !runner) return;
+  if (!saved)
+    throw std::runtime_error(
+        "restoreFromCheckpoint: the checkpoint holds no response state but "
+        "this run has responses in its case_response_file, so the Contact "
+        "window would start with no history. Resume with the responses it "
+        "ran with, or none.");
   if (!runner)
     throw std::runtime_error(
         "restoreFromCheckpoint: the checkpoint holds response state but this "

@@ -821,7 +821,6 @@ void ResponseRunner::resolveWaiting() {
       auto& block = asks[static_cast<size_t>(owner)];
       block.insert(block.end(), {static_cast<int32_t>(i), table,
                                  static_cast<int32_t>(venue)});
-      ++counters_.venue_asks;
     }
   const auto received = routeInts(asks);
   // Round two: the owner answers each ask with the members of that venue
@@ -834,7 +833,6 @@ void ResponseRunner::resolveWaiting() {
       out.push_back(block[k]);
       out.push_back(static_cast<int32_t>(members.size()));
       out.insert(out.end(), members.begin(), members.end());
-      counters_.venue_ids_sent += static_cast<int64_t>(members.size());
     }
   }
   for (const auto& block : routeInts(answers))
@@ -1357,11 +1355,6 @@ void ResponseRunner::printRunSummary(std::ostream& out) const {
     if (print && drugs_.config().drugs[d].stock)
       out << "[stock] " << drugs_.config().drugs[d].name << ": "
           << stock_level_[d] << " courses left\n";
-  const int64_t asks = total(counters_.venue_asks);
-  const int64_t ids = total(counters_.venue_ids_sent);
-  if (print && asks > 0)
-    out << "[contacts] venue lookups " << asks << ", member ids returned "
-        << ids << "\n";
   for (size_t t = 0; t < counters_.tests.size(); ++t) {
     const auto& c = counters_.tests[t];
     const int64_t samples = total(c.samples);
@@ -1438,8 +1431,6 @@ void visitCounters(Counters& c, Visit&& visit) {
   visit(c.paths_no_future);
   visit(c.paths_skipped_not_infected);
   visit(c.paths_skipped_dead);
-  // The venue lookups are left out: they count messages between ranks, which
-  // depend on how many ranks this run has
 }
 }  // namespace
 
