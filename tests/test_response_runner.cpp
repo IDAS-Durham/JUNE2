@@ -3215,8 +3215,11 @@ struct Gauge {
     m.require("sick");
   }
   void set(Setup& s, int n) {
+    // A world metric counts observations, so a small world is observed again
+    const size_t people = s.world.people.size();
     for (int i = 0; i < n; ++i)
-      m.onPresent(s.world.people[static_cast<size_t>(i)], s.id("mild"));
+      m.onPresent(s.world.people[static_cast<size_t>(i) % people],
+                  s.id("mild"));
     m.reduce();
   }
 };
