@@ -3,6 +3,7 @@
 #include <yaml-cpp/yaml.h>
 
 #include <algorithm>
+#include <cmath>
 #include <iostream>
 #include <map>
 #include <stdexcept>
@@ -138,7 +139,7 @@ void requireSymptomTag(const std::string& name, const std::string& where,
 
 TrajectoryStage parseTrajectoryStage(const YAML::Node& stage_node,
                                      const std::string& traj_label) {
-  rejectUnknownKeys(stage_node, {"symptom_tag", "completion_time"}, "",
+  rejectUnknownKeys(stage_node, {"symptom_tag", "completion_time", "onset"}, "",
                     "a stage of " + traj_label);
   if (!stage_node["symptom_tag"]) {
     throw std::runtime_error("disease: a stage of " + traj_label +
@@ -146,6 +147,15 @@ TrajectoryStage parseTrajectoryStage(const YAML::Node& stage_node,
   }
   TrajectoryStage stage;
   stage.symptom_tag = stage_node["symptom_tag"].as<std::string>();
+  if (stage_node["onset"]) {
+    try {
+      stage.onset = stage_node["onset"].as<bool>();
+    } catch (const YAML::Exception&) {
+      throw std::runtime_error("disease: stage '" + stage.symptom_tag +
+                               "' of " + traj_label +
+                               " onset must be true or false");
+    }
+  }
   if (stage_node["completion_time"]) {
     stage.completion_time = parseDistribution(
         stage_node["completion_time"],
@@ -159,7 +169,7 @@ TrajectoryDefinition parseOneTrajectory(const YAML::Node& traj_node,
   rejectUnknownKeys(
       traj_node,
       {"description", "selection_key", "probability", "severity",
-       "infectiousness_factor", "start_stage", "stages"},
+       "infectiousness_factor", "test_height", "start_stage", "stages"},
       "disease: ", " in trajectory[" + std::to_string(index) + "]");
   TrajectoryDefinition traj;
 
@@ -182,6 +192,15 @@ TrajectoryDefinition parseOneTrajectory(const YAML::Node& traj_node,
       traj_node["infectiousness_factor"]
           ? traj_node["infectiousness_factor"].as<double>()
           : 1.0;
+
+  if (traj_node["test_height"]) {
+    traj.test_height = traj_node["test_height"].as<double>();
+    if (!(traj.test_height >= 0.0 && traj.test_height <= 1.0))
+      throw std::runtime_error("disease: test_height in trajectory[" +
+                               std::to_string(index) +
+                               "] must be a number from 0 to 1, got '" +
+                               YAML::Dump(traj_node["test_height"]) + "'");
+  }
 
   if (traj_node["start_stage"]) {
     traj.start_stage = traj_node["start_stage"].as<std::string>();
@@ -210,6 +229,12 @@ std::vector<TrajectoryDefinition> parseTrajectories(
     return trajectories;
   }
 
+  // A person's last infection record names the Trajectory in one byte, and 255
+  // means none
+  if (trajectories_node.size() > 255)
+    throw std::runtime_error(
+        "disease: " + std::to_string(trajectories_node.size()) +
+        " Trajectories, but at most 255 are supported");
   size_t index = 0;
   for (const auto& traj_node : trajectories_node) {
     trajectories.push_back(parseOneTrajectory(traj_node, index++));
@@ -879,6 +904,94 @@ std::vector<SymptomTag> loadSymptomTags(const YAML::Node& config) {
 }
 
 }  // namespace
+
+// =============================================================================
+// Treated paths
+// =============================================================================
+
+std::vector<TreatedRule> DiseaseLoader::parseTreatedPaths(
+    const YAML::Node& node, const Disease& disease, const std::string& where) {
+  if (!node.IsSequence())
+    throw std::runtime_error(where + " must be a list of rules, got '" +
+                             YAML::Dump(node) + "'");
+  // The tags some Trajectory of the disease passes through
+  std::unordered_set<std::string> in_some_trajectory;
+  for (const auto& trajectory : disease.getTrajectories())
+    for (const auto& stage : trajectory.stages)
+      in_some_trajectory.insert(stage.symptom_tag);
+
+  const auto tagId = [&](const YAML::Node& name_node, const std::string& here) {
+    if (!name_node || !name_node.IsScalar())
+      throw std::runtime_error(here + " needs a stage name");
+    const SymptomTag* tag = disease.findSymptomTag(name_node.Scalar());
+    if (!tag)
+      throw std::runtime_error(here + " '" + name_node.Scalar() +
+                               "' is not a stage of disease '" +
+                               disease.getName() + "'");
+    return tag->id;
+  };
+
+  std::vector<TreatedRule> rules;
+  std::unordered_set<uint16_t> seen;
+  int number = 0;
+  for (const auto& rule_node : node) {
+    const std::string rule_where = where + " rule " + std::to_string(++number);
+    if (!rule_node.IsMap())
+      throw std::runtime_error(rule_where + " must be a mapping");
+    rejectUnknownKeys(rule_node, {"if_in", "probability", "then"},
+                      rule_where + ": ");
+    TreatedRule rule;
+    rule.if_in = tagId(rule_node["if_in"], rule_where + " if_in");
+    const std::string& if_in = rule_node["if_in"].Scalar();
+    if (!seen.insert(rule.if_in).second)
+      throw std::runtime_error(rule_where + " if_in '" + if_in +
+                               "' is listed more than once");
+    if (!in_some_trajectory.count(if_in))
+      throw std::runtime_error(rule_where + " if_in '" + if_in +
+                               "' is in no Trajectory of disease '" +
+                               disease.getName() + "', so it can never apply");
+    if (rule_node["probability"])
+      rule.probability = config_detail::readUnitInterval(
+          rule_node["probability"], rule_where + " probability");
+    const YAML::Node& then = rule_node["then"];
+    if (!then || !then.IsSequence() || then.size() == 0)
+      throw std::runtime_error(rule_where +
+                               " needs 'then', a list of at least one step");
+    for (size_t k = 0; k < then.size(); ++k) {
+      const std::string step_where =
+          rule_where + " then step " + std::to_string(k + 1);
+      rejectUnknownKeys(then[k], {"stage", "completion_time"},
+                        step_where + ": ");
+      TreatedStep step;
+      step.symptom_id = tagId(then[k]["stage"], step_where + " stage");
+      const std::string& stage = then[k]["stage"].Scalar();
+      const bool last = k + 1 == then.size();
+      const bool ends =
+          disease.isRecoveredStage(stage) || disease.isFatalStage(stage);
+      if (last && !ends)
+        throw std::runtime_error(step_where + " stage '" + stage +
+                                 "' is the last step but is not a recovered "
+                                 "or fatality stage, so the path never ends");
+      if (!last && ends)
+        throw std::runtime_error(step_where + " stage '" + stage +
+                                 "' ends the infection but is not the last "
+                                 "step");
+      if (last && then[k]["completion_time"])
+        throw std::runtime_error(step_where +
+                                 " is the last step and takes no "
+                                 "completion_time");
+      if (!last) {
+        if (!then[k]["completion_time"])
+          throw std::runtime_error(step_where + " needs a completion_time");
+        step.completion_time = parseDistribution(
+            then[k]["completion_time"], step_where + " completion_time");
+      }
+      rule.then.push_back(std::move(step));
+    }
+    rules.push_back(std::move(rule));
+  }
+  return rules;
+}
 
 // =============================================================================
 // Main Loading Function

@@ -81,10 +81,51 @@ TEST_CASE("Trajectory carries infection time without a person") {
 
   Disease disease("TestFlu", {healthy, mild}, stage_settings, {td}, {}, trans);
 
-  // Null person takes the warning path, which builds no transitions; the first
-  // stage start is still the infection time.
-  Infection infection(&disease, 7.5, nullptr, 123, kNoTransmissionContext);
-  CHECK(infection.getTrajectory().infection_time == 7.5);
+  // No person means no path can be chosen: that stops, with no empty infection
+  try {
+    Infection infection(&disease, 7.5, nullptr, 123, kNoTransmissionContext);
+    FAIL("an infection with no person must be refused");
+  } catch (const std::exception& e) {
+    CHECK(std::string(e.what()).find("no person") != std::string::npos);
+  }
+}
+
+TEST_CASE("An infection whose disease has no Trajectories is refused") {
+  TransmissionParams trans;
+  trans.mode = InfectiousnessMode::STAGE_DRIVEN;
+  SymptomTag healthy{.name = "healthy", .value = -1, .id = 0};
+  Disease disease("Bare", {healthy}, {}, {}, {}, trans);
+  Person person;
+  try {
+    Infection infection(&disease, 1.0, &person, 1, kNoTransmissionContext);
+    FAIL("a disease with no Trajectories must be refused");
+  } catch (const std::exception& e) {
+    CHECK(std::string(e.what()).find("no Trajectories") != std::string::npos);
+  }
+}
+
+TEST_CASE("A trajectory key that names no Trajectory is refused, not redrawn") {
+  TransmissionParams trans;
+  trans.mode = InfectiousnessMode::STAGE_DRIVEN;
+  auto curve = std::make_shared<ConstantCurve>(1.0);
+  trans.stage_curves["mild"] = curve;
+  trans.symptom_id_curves = {nullptr, curve};
+  TrajectoryDefinition td;
+  td.selection_key = "general";
+  td.stages.push_back({"mild", {"constant", {{"value", 2.0}}}});
+  SymptomTag healthy{.name = "healthy", .value = -1, .id = 0};
+  SymptomTag mild{.name = "mild", .value = 1, .id = 1};
+  Disease disease("TestFlu", {healthy, mild}, {}, {td}, {}, trans);
+  Person person;
+  try {
+    Infection infection(&disease, 1.0, &person, 1, kNoTransmissionContext,
+                        nullptr, "", -1, "not_a_key");
+    FAIL("a key that names no Trajectory must be refused");
+  } catch (const std::exception& e) {
+    const std::string message = e.what();
+    CHECK(message.find("not_a_key") != std::string::npos);
+    CHECK(message.find("general") != std::string::npos);  // the known list
+  }
 }
 
 TEST_CASE("Integrated infectiousness splits at a stage transition") {
@@ -354,8 +395,7 @@ TEST_CASE("exponweib stage lengths follow the exponentiated Weibull CDF") {
   td.severity = 1.0;
   td.stages.push_back(
       {"mild",
-       {"exponweib",
-        {{"a", a}, {"c", c}, {"loc", loc}, {"scale", scale}}}});
+       {"exponweib", {{"a", a}, {"c", c}, {"loc", loc}, {"scale", scale}}}});
   td.stages.push_back({"healthy", {"constant", {{"value", 100.0}}}});
 
   SymptomTag healthy{.name = "healthy", .value = -1, .id = 0};
@@ -377,8 +417,8 @@ TEST_CASE("exponweib stage lengths follow the exponentiated Weibull CDF") {
 
   // Fraction of draws below the p-quantile x_p = loc + scale * z_p must be p.
   for (double q : {0.1, 0.5, 0.9}) {
-    double x = loc + scale * std::pow(-std::log(1.0 - std::pow(q, 1.0 / a)),
-                                      1.0 / c);
+    double x =
+        loc + scale * std::pow(-std::log(1.0 - std::pow(q, 1.0 / a)), 1.0 / c);
     double below = std::count_if(lengths.begin(), lengths.end(),
                                  [&](double v) { return v < x; });
     CHECK(below / n == doctest::Approx(q).epsilon(0.02));

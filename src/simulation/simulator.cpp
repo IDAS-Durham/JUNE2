@@ -8,6 +8,8 @@
 #include "parallel/domain_manager.h"
 #endif
 
+#include <yaml-cpp/yaml.h>
+
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
@@ -22,10 +24,12 @@
 #include "epidemiology/seeding/seed_shortfall.h"
 #include "epidemiology/transmission/infector_symptom_lookup.h"
 #include "loaders/calendar_event_loader.h"
+#include "loaders/case_response_loader.h"
 #include "loaders/catchment_rule_loader.h"
 #include "loaders/disease_loader.h"
 #include "loaders/policy_loader.h"
 #include "utils/memory_utils.h"
+#include "utils/mpi_utils.h"
 #include "utils/time_utils.h"
 
 namespace june {
@@ -203,12 +207,15 @@ void printDiseaseAudit(const Disease& disease,
 // final hash is partition-independent, and rank 0 prints. Useful for
 // confirming deterministic divergence between -np 1 and -np N runs.
 void dumpDayHashIfEnabled(int day, int rank, const WorldState& world,
-                          DomainManager* domain_mgr) {
+                          DomainManager* domain_mgr,
+                          const ResponseRunner* runner) {
   static const bool debug_hash_enabled = []() {
     const char* e = std::getenv("JUNE_DEBUG_DAY_HASH");
     return e && std::string(e) != "0";
   }();
   if (!debug_hash_enabled) return;
+  const uint64_t h_requests = runner ? runner->stateHash() : 0;
+  const uint64_t h_window = runner ? runner->windowHash() : 0;
 
   auto mix64 = [](uint64_t x) {
     x ^= x >> 30;
@@ -227,6 +234,17 @@ void dumpDayHashIfEnabled(int day, int rank, const WorldState& world,
   uint64_t h_dead = 0;
   uint64_t h_inf = 0;
   uint64_t h_imm = 0;
+  uint64_t h_trans = 0;
+  // Pending response requests and cooldowns, then every drug course
+  // The stock levels and the active_when states are the same on every rank,
+  // so one rank adds them
+  uint64_t h_resp =
+      h_requests ^
+      (runner && rank == 0 ? runner->stockHash() ^ runner->activeHash() : 0);
+  uint64_t h_last = 0;
+  uint64_t h_onset = 0;
+  // Who attended encounters with whom, over the days still kept
+  uint64_t h_window_all = h_window;
   int n_alive = 0;
   int n_infected = 0;
   int n_immune = 0;
@@ -247,7 +265,34 @@ void dumpDayHashIfEnabled(int day, int rank, const WorldState& world,
       n_infected++;
       h_inf ^=
           mix64(base ^ 0x11FEC7EDULL ^ dbits(p.infection->getInfectionTime()));
+      // The whole transitions list in order, so a change to a person's future
+      // shows even before it is lived
+      uint64_t t = mix64(base ^ 0x7A4A5171ULL);
+      const auto& traj = p.infection->getTrajectory();
+      for (const auto& [when, symptom] : traj.transitions)
+        t = mix64(t ^ dbits(when)) ^ mix64(symptom + 0x5bd1e995ULL);
+      h_trans ^= mix64(t ^ static_cast<uint64_t>(traj.trajectory_index));
+      h_onset ^= mix64(base ^ 0x0A5E7ULL ^
+                       (static_cast<uint64_t>(traj.onset_index + 1) << 40) ^
+                       dbits(traj.already_infected_days));
     }
+
+    if (p.drug_courses)
+      for (const auto& c : p.drug_courses->courses)
+        h_resp ^= mix64(
+            base ^ 0xD206C0ULL ^
+            (static_cast<uint64_t>(c.regimen->drug_index) << 40) ^
+            (static_cast<uint64_t>(c.regimen->regimen_index) << 48) ^
+            (static_cast<uint64_t>(c.priority) << 56) ^ dbits(c.start_day));
+
+    if (p.immunity.last_trajectory != Immunity::kNoTrajectory)
+      h_last ^=
+          mix64(base ^ 0x1A57ULL ^
+                (static_cast<uint64_t>(p.immunity.last_trajectory) << 32) ^
+                dbits(static_cast<double>(p.immunity.last_start_day)));
+
+    if (p.immunity.last_onset_offset != Immunity::kNoOnset)
+      h_onset ^= mix64(base ^ 0x1A5E7ULL ^ p.immunity.last_onset_offset);
 
     if (p.immunity.natural_acquisition_time >= 0.0) {
       n_immune++;
@@ -256,13 +301,15 @@ void dumpDayHashIfEnabled(int day, int rank, const WorldState& world,
     }
   }
 
-  uint64_t local_h[3] = {h_dead, h_inf, h_imm};
-  uint64_t global_h[3] = {h_dead, h_inf, h_imm};
+  uint64_t local_h[8] = {h_dead, h_inf,  h_imm,   h_trans,
+                         h_resp, h_last, h_onset, h_window_all};
+  uint64_t global_h[8] = {h_dead, h_inf,  h_imm,   h_trans,
+                          h_resp, h_last, h_onset, h_window_all};
   int local_n[4] = {n_alive, n_dead, n_infected, n_immune};
   int global_n[4] = {n_alive, n_dead, n_infected, n_immune};
 #ifdef USE_MPI
   if (domain_mgr) {
-    MPI_Allreduce(local_h, global_h, 3, MPI_UINT64_T, MPI_BXOR, MPI_COMM_WORLD);
+    MPI_Allreduce(local_h, global_h, 8, MPI_UINT64_T, MPI_BXOR, MPI_COMM_WORLD);
     MPI_Allreduce(local_n, global_n, 4, MPI_INT, MPI_SUM, MPI_COMM_WORLD);
   }
 #else
@@ -275,7 +322,12 @@ void dumpDayHashIfEnabled(int day, int rank, const WorldState& world,
               << " imm=" << global_n[3] << std::hex << std::setfill('0')
               << " H_dead=" << std::setw(16) << global_h[0]
               << " H_inf=" << std::setw(16) << global_h[1]
-              << " H_imm=" << std::setw(16) << global_h[2] << std::endl;
+              << " H_imm=" << std::setw(16) << global_h[2]
+              << " H_trans=" << std::setw(16) << global_h[3]
+              << " H_resp=" << std::setw(16) << global_h[4]
+              << " H_last=" << std::setw(16) << global_h[5]
+              << " H_onset=" << std::setw(16) << global_h[6]
+              << " H_window=" << std::setw(16) << global_h[7] << std::endl;
     std::cout.flags(f);
   }
 }
@@ -471,9 +523,16 @@ Simulator::Simulator(WorldState& world, Config& config,
   vaccination_manager_ =
       std::make_unique<VaccinationManager>(world_, config_, &event_logger_);
 
+  if (!config_.simulation.case_response_file.empty()) {
+    drug_manager_ = std::make_unique<DrugManager>(CaseResponseLoader::load(
+        config_.simulation.case_response_file, *disease_));
+    if (getRank() == 0) drug_manager_->printSummary(std::cout, *disease_);
+  }
+
   // Initialize policy manager
   policy_manager_ = std::make_unique<PolicyManager>(world_);
   policy_manager_->setBaseSeed(config_.simulation.random_seed);
+  policy_manager_->setDrugManager(drug_manager_.get());
   if (!config_.simulation.policies_file.empty()) {
     PolicyLoader::loadPolicies(*policy_manager_,
                                config_.simulation.policies_file,
@@ -508,6 +567,8 @@ Simulator::Simulator(WorldState& world, Config& config,
     ObservedMetrics& metrics = policy_manager_->observedMetrics();
     metrics.resolve(world_, *disease_);
     policy_manager_->requireTriggerMetrics();
+    if (drug_manager_)
+      CaseResponseLoader::resolveActiveWhen(drug_manager_->config(), metrics);
     metrics.buildVenueParents(world_);
     if (metrics.anyActive()) epidemiology_->setObservedMetrics(&metrics);
   }
@@ -521,6 +582,10 @@ Simulator::Simulator(WorldState& world, Config& config,
     policy_manager_->precomputePolicyApplicability(world_.people);
     // Collective: every rank checks its own people and all throw together.
     policy_manager_->checkDecisionUnits();
+  }
+  // Drug cuts on onward transmission ride on the same modifier table
+  if (policy_manager_->getSymptomPolicyCount() > 0 ||
+      policy_manager_->getTemporalPolicyCount() > 0 || drug_manager_) {
     policy_manager_->initializeTransmissionModifiers(*disease_,
                                                      current_simulation_time_);
   }
@@ -568,6 +633,31 @@ Simulator::Simulator(WorldState& world, Config& config,
   // OTF pools (now precomputed), so free them. The all-venue type_map used for
   // cross-rank type lookups stays.
   world_.dropGlobalVenueMaps();
+
+  // Responses of the case response file. Needs the world's properties and
+  // schedule types, since a gate may filter on them.
+  if (drug_manager_ && !drug_manager_->config().responses.empty()) {
+    response_runner_ = std::make_unique<ResponseRunner>(
+        *drug_manager_, *epidemiology_, world_, *disease_,
+        config_.simulation.random_seed);
+    response_runner_->setObservedMetrics(&policy_manager_->observedMetrics());
+    response_runner_->resolveGates();
+#ifdef USE_MPI
+    if (domain_mgr_) {
+      response_runner_->setRankOf(
+          [this](PersonId id) { return domain_mgr_->getPersonRank(id); });
+      response_runner_->setVenueRankOf(
+          [this](VenueId id) { return domain_mgr_->getVenueRank(id); });
+    }
+#endif
+    // Needs the rule for venues made on the fly, so it comes after the
+    // allocator is made
+    response_runner_->resolveContacts([this](const std::string& activity) {
+      return on_the_fly_allocator_ && on_the_fly_allocator_->hasRule(activity);
+    });
+    if (getRank() == 0) response_runner_->printStartup(std::cout);
+    epidemiology_->setResponseRunner(response_runner_.get());
+  }
 
   // Initialize events filename based on rank
 #ifdef USE_MPI
@@ -641,6 +731,9 @@ void Simulator::run() {
   warnUnmatchedTrajectorySelections(rank);
   // Collective, like the two checks above: every rank counts, rank 0 writes
   if (vaccination_manager_) vaccination_manager_->printCoverage(std::cout);
+
+  // Collective: every rank adds up its counters, rank 0 prints
+  if (response_runner_) response_runner_->printRunSummary(std::cout);
 
   if (rank == 0) printRunSummary();
 }
@@ -716,6 +809,10 @@ void Simulator::runOneDay(int day, int rank) {
 
   // 0. Update simulation time for start of day
   current_simulation_time_ = static_cast<double>(day);
+  // Selections that count days from an event read this, with or without
+  // responses
+  world_.clock = current_simulation_time_;
+  if (response_runner_) response_runner_->beginDay(day);
 
   // 1. Run vaccination manager updates at START of day
   // This ensures efficacy applies to today's interactions
@@ -743,8 +840,9 @@ void Simulator::runOneDay(int day, int rank) {
   // the first slot of the next day.
   epidemiology_->reduceObservedMetrics();
   policy_manager_->advanceTriggers(day);
+  if (response_runner_) response_runner_->runDailyPass(day);
 
-  dumpDayHashIfEnabled(day, rank, world_, domain_mgr_);
+  dumpDayHashIfEnabled(day, rank, world_, domain_mgr_, response_runner_.get());
 
   // Output statistics periodically
   if ((day + 1) % config_.simulation.stats_interval_days == 0) {

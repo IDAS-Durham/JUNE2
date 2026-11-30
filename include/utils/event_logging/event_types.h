@@ -165,6 +165,43 @@ struct FollowEvent {
 static_assert(
     packed<FollowEvent, PersonId, PersonId, double, uint8_t, uint8_t[3], int>);
 
+// A treated path replaced the rest of a person's infection. `stage` is the
+// symptom id of the stage they were in, `rule_index` the rule that matched in
+// its regimen's list, `moment` is 0 when a course reached its onset and 1 when
+// the person was infected while a course was already in effect. `drug_id` and
+// `regimen_id` are positions in the case response file, and `rule_index` is a
+// position in the list of that regimen.
+struct TreatedPathEvent {
+  PersonId person_id;
+  uint16_t stage;
+  uint16_t rule_index;
+  double time;
+  uint16_t drug_id;
+  uint16_t regimen_id;
+  uint8_t moment;
+  uint8_t pad_tail_[3] = {};
+};
+static_assert(packed<TreatedPathEvent, PersonId, uint16_t, uint16_t, double,
+                     uint16_t, uint16_t, uint8_t, uint8_t[3]>);
+
+// A test sample and what came of it. Written on the result day. `infected` is
+// the truth when the sample was taken, `positive` what the result says, and
+// `delivered` is 0 when the person died before the result day, so the result
+// was dropped. test_id and response_id are positions in the case response file.
+struct TestEvent {
+  PersonId person_id;
+  uint16_t test_id;
+  uint16_t response_id;
+  double sample_time;
+  double result_time;
+  uint8_t infected;
+  uint8_t positive;
+  uint8_t delivered;
+  uint8_t pad_tail_[5] = {};
+};
+static_assert(packed<TestEvent, PersonId, uint16_t, uint16_t, double, double,
+                     uint8_t, uint8_t, uint8_t, uint8_t[5]>);
+
 // What a vaccination campaign's dose budget did in one tier on one day. Every
 // count is over the whole world, so every rank would write the same row.
 struct CampaignDayEvent {

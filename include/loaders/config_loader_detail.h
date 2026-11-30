@@ -1,11 +1,14 @@
 #pragma once
 
+#include <filesystem>
 #include <initializer_list>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "core/config.h"
+#include "epidemiology/vaccine.h"
 
 // Forward-declare YAML::Node to keep yaml-cpp out of the public include
 // surface. Only TUs that actually parse YAML need the full header.
@@ -44,6 +47,25 @@ void rejectUnknownKeysAmong(const YAML::Node& node,
                             const std::vector<std::string>& fields,
                             const std::string& where,
                             const std::string& within = "");
+
+// An efficacy or a probability, so it has to be from 0 to 1. `where` names the
+// value in the error.
+double readUnitInterval(const YAML::Node& node, const std::string& where);
+
+// Throws unless 0 <= onset <= effective <= waning <= finished, naming the two
+// fields that are out of order. `where` names the dose or course.
+void checkMilestoneOrder(double onset, double effective, double waning,
+                         double finished, const std::string& where);
+
+// An efficacy node: a number for every age, or a map of "min-max" age bands to
+// numbers, per disease. Used by vaccine doses and drug regimens.
+std::unordered_map<std::string, std::vector<AgeEfficacy>> parseEfficacies(
+    const YAML::Node& node, const std::string& where);
+
+// The uptake of a tier or a response: a number for everyone, a list of rows, or
+// a CSV file. A relative file is taken as given, else relative to `yaml_dir`.
+UptakeTable parseUptake(const YAML::Node& node, const std::string& where,
+                        const std::filesystem::path& yaml_dir);
 
 }  // namespace config_detail
 }  // namespace june

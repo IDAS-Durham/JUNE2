@@ -23,7 +23,7 @@ Domain::VisitorData makeVisitor(int num_modes, int num_deposition_modes,
   visitor.venue_id = 777;
   visitor.subset_idx = 3;
   visitor.is_infected = true;
-  visitor.immunity_level = 0.25f;
+  visitor.susceptibility = 0.75;
   visitor.encounter_type_id = 5;
   visitor.symptom_id = 9;
   visitor.time_in_stage = 2.5;
@@ -55,7 +55,7 @@ void checkRoundTrip(const Domain::VisitorData& sent,
   CHECK(received.venue_id == sent.venue_id);
   CHECK(received.subset_idx == sent.subset_idx);
   CHECK(received.is_infected == sent.is_infected);
-  CHECK(received.immunity_level == sent.immunity_level);
+  CHECK(received.susceptibility == sent.susceptibility);
   CHECK(received.encounter_type_id == sent.encounter_type_id);
   CHECK(received.symptom_id == sent.symptom_id);
   CHECK(received.time_in_stage == sent.time_in_stage);

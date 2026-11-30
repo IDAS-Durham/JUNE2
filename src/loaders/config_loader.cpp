@@ -111,7 +111,7 @@ void parseSimulationConfigPaths(const YAML::Node& paths,
        "coordinated_encounters_file", "performance_file", "parallel_file",
        "policies_file", "infection_seeds_file", "compartmental_model_sidecar",
        "calendar_events_file", "calendar_event_catchment_rules_file",
-       "on_the_fly_venues_file"},
+       "on_the_fly_venues_file", "case_response_file"},
       filename + ": ", " in 'config_paths'");
   if (paths["disease_file"])
     config.disease_file = paths["disease_file"].as<std::string>();
@@ -132,6 +132,8 @@ void parseSimulationConfigPaths(const YAML::Node& paths,
     config.performance_file = paths["performance_file"].as<std::string>();
   if (paths["parallel_file"])
     config.parallel_file = paths["parallel_file"].as<std::string>();
+  if (paths["case_response_file"])
+    config.case_response_file = paths["case_response_file"].as<std::string>();
   if (paths["policies_file"])
     config.policies_file = paths["policies_file"].as<std::string>();
   if (paths["infection_seeds_file"])

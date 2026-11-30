@@ -259,7 +259,7 @@ void Simulator::exchangeVisitorsAndBuildAugmented(
       VisitorInfo info;
       info.person_id = visitor.person_id;
       info.is_infected = visitor.is_infected;
-      info.immunity_level = visitor.immunity_level;
+      info.susceptibility = visitor.susceptibility;
       info.age = visitor.age;
       info.sex = static_cast<Sex>(visitor.sex_code);
       info.symptom_id = visitor.symptom_id;
@@ -343,6 +343,7 @@ void Simulator::simulateTimeSlot(const TimeSlot& slot, int time_slot_index,
 
   // Place followers at their host's resolved location for this slot.
   injectFollowsIntoSlot(time_slot_index);
+  recordEncounterAttendance();
 
   // A person on a partial-presence venue must have at least one rider leg, and
   // every rider must be placed on a partial-presence venue. A mismatch would

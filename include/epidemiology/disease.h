@@ -61,6 +61,8 @@ struct DistributionParams {
 struct TrajectoryStage {
   std::string symptom_tag;
   DistributionParams completion_time;
+  // The first marked stage a person enters gives their symptom onset
+  bool onset = false;
 };
 
 // =============================================================================
@@ -81,10 +83,40 @@ struct TrajectoryDefinition {
             // once at infection; Stage-Driven multiplies every stage curve and
             // fomite deposition of the person by it
 
+  // Scales a test's sensitivity for people on this path. Apart from
+  // infectiousness_factor so retuning transmission never moves test results.
+  double test_height = 1.0;
+
   std::vector<TrajectoryStage> stages;
   std::optional<std::string>
       start_stage;  // If set, trajectory enters at the first occurrence
                     // of this tag in stages rather than at index 0
+};
+
+// =============================================================================
+// Treated path - what a drug course makes of the rest of an infection
+// =============================================================================
+
+// One stage of a treated path. The last step of a path has no completion_time.
+struct TreatedStep {
+  uint16_t symptom_id = 0;
+  std::optional<DistributionParams> completion_time;
+};
+
+// What happens to a person who is in a stage with tag `if_in` when a course
+// takes effect: with `probability`, the steps replace the rest of their path.
+struct TreatedRule {
+  uint16_t if_in = 0;
+  double probability = 1.0;
+  std::vector<TreatedStep> then;
+};
+
+// What Infection::applyTreatedPath did
+enum class TreatedPathResult {
+  Applied,
+  NoRule,    // the current stage has no rule
+  NotDrawn,  // there is a rule and the keyed draw said not this person
+  NoFuture   // the current stage is the last one, nothing is left to replace
 };
 
 // =============================================================================
@@ -147,8 +179,8 @@ enum class InfectiousnessMode {
 // person infectiousness). Deposition from infectious people depends on their
 // current symptom stage via deposition_by_symptom.
 struct FomiteConfig {
-  int mode_index = -1;        // Index in TransmissionParams::modes
-  double max_age = 0.0;       // Days a deposit acts for; the loader requires > 0
+  int mode_index = -1;   // Index in TransmissionParams::modes
+  double max_age = 0.0;  // Days a deposit acts for; the loader requires > 0
   double sub_bin_time = 0.0;  // Hours: target sub-bin width (0 = single bin)
 
   // Infectiousness of deposited material as a function of age (days since
@@ -330,8 +362,30 @@ std::string formatUnmatchedTrajectoryWarning(const std::string& disease_name,
 struct InfectionTrajectory {
   double infection_time = 0.0;
   double infectiousness_factor = 1.0;
+  // Position in Disease::getTrajectories() of the Trajectory this infection
+  // was drawn from. -1 only for a trajectory built by hand.
+  int32_t trajectory_index = -1;
+  // Position in `transitions` of the first stage marked as the onset, or -1.
+  // A treated path that replaces the stage drops it, so a stage that was never
+  // lived is never an onset.
+  int16_t onset_index = -1;
+  // Days before infection_time the person was really infected, for a seed
+  // placed in a later stage. Tests count days since infection from there.
+  double already_infected_days = 0.0;
 
   std::vector<std::pair<double, uint16_t>> transitions;  // (time, symptom_id)
+
+  // The day the person's symptoms began, once `time` has reached it
+  std::optional<double> onsetTime(double time) const {
+    if (onset_index < 0 ||
+        static_cast<size_t>(onset_index) >= transitions.size())
+      return std::nullopt;
+    const double at = transitions[onset_index].first;
+    if (at > time) return std::nullopt;
+    return at;
+  }
+  // The day a test counts days since infection from
+  double testStartDay() const { return infection_time - already_infected_days; }
 
   // Get current symptom ID at given time
   uint16_t getCurrentSymptomId(double current_time) const {
@@ -342,7 +396,6 @@ struct InfectionTrajectory {
     }
     return transitions.empty() ? 0 : transitions[0].second;
   }
-
 };
 
 // =============================================================================
@@ -357,7 +410,8 @@ class Infection {
             const WorldState* world = nullptr,
             const std::string& venue_type = "", int venue_id = -1,
             const std::string& trajectory_key_override = "",
-            const std::string& start_symptom_override = "");
+            const std::string& start_symptom_override = "",
+            double already_infected_days = 0.0);
 
   // Getters
   std::string getCurrentSymptom(double current_time) const;
@@ -387,6 +441,17 @@ class Infection {
       double transmission_shape, double transmission_rate,
       double transmission_shift, double last_checked_time,
       uint16_t cached_symptom_id, double cached_symptom_start_time);
+
+  // Replace everything after the stage the person is in at `boundary` with the
+  // steps of the rule for that stage. `boundary` is the person's last
+  // processed time: every transition up to it has been replayed and logged and
+  // is never touched. The current stage keeps the end it drew, so the first
+  // stage's end, which Trajectory-Driven mode bakes into its shift, never
+  // moves. `key` makes both the probability draw and the step durations a pure
+  // function of the caller's key. `rule_index` is set when a rule matched.
+  TreatedPathResult applyTreatedPath(const std::vector<TreatedRule>& rules,
+                                     double boundary, uint64_t key,
+                                     int& rule_index);
 
   // Check status
   bool isSymptomatic(double current_time) const;
@@ -427,18 +492,21 @@ class Infection {
                            double& stage_start_time) const;
 
   // Append transitions to `traj` by walking `traj_def.stages` from the first
-  // stage whose symptom_tag matches `start_target` (or index 0 if empty / not
-  // found), sampling each stage's completion_time from `rng` to advance time.
+  // stage whose symptom_tag matches `start_target` (or index 0 if empty; a
+  // start the Trajectory does not have throws), sampling each stage's
+  // completion_time from `rng` to advance time.
   void buildTransitionsFromStages(InfectionTrajectory& traj,
                                   const TrajectoryDefinition& traj_def,
                                   const std::string& start_target,
                                   SplitMix64& rng);
 
   // Build a trajectory directly from the trajectory whose selection_key
-  // matches `key`, skipping rate-based selection. Returns empty if no
-  // trajectory has that key.
+  // matches `key`, skipping rate-based selection. A non-empty
+  // `start_symptom_override` wins over the Trajectory's own start_stage.
+  // Returns empty if no trajectory has that key.
   std::optional<InfectionTrajectory> tryBuildForcedTrajectory(
-      const std::string& key, SplitMix64& rng);
+      const std::string& key, const std::string& start_symptom_override,
+      SplitMix64& rng);
 
   // Step 1 of rate-based selection: gather a raw rate per trajectory and
   // their sum. Trajectories with `probability` use that as a fixed weight;

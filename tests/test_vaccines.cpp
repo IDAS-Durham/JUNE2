@@ -410,3 +410,48 @@ TEST_CASE("Vaccine - Symptom Efficacy Matches Disease And Age Band") {
     CHECK(outcomes(*disease, elder, 0.0) == baseline);
   }
 }
+
+TEST_CASE("Milestone curve - shared by every course") {
+  // Peak 0.8 from day 14 to 30, falling to `after` at day 60
+  const auto curve = [](double day, double after) {
+    return milestoneCurve(day, 2.0, 14.0, 30.0, 60.0, 0.8, after);
+  };
+
+  SUBCASE("nothing before the start or before onset") {
+    CHECK(curve(-1.0, 0.0) == 0.0);
+    CHECK(curve(1.5, 0.0) == 0.0);
+  }
+
+  SUBCASE("ramps from onset to the peak and holds it") {
+    CHECK(std::abs(curve(8.0, 0.0) - 0.4) < 1e-12);
+    CHECK(curve(14.0, 0.0) == 0.8);
+    CHECK(curve(29.0, 0.0) == 0.8);
+  }
+
+  SUBCASE("falls to the value given for after the end") {
+    CHECK(std::abs(curve(45.0, 0.2) - 0.5) < 1e-12);
+    CHECK(curve(60.0, 0.2) == 0.2);
+    CHECK(curve(500.0, 0.2) == 0.2);
+  }
+
+  SUBCASE("a course that ends for good passes zero and is zero after") {
+    CHECK(std::abs(curve(45.0, 0.0) - 0.4) < 1e-12);
+    CHECK(curve(60.0, 0.0) == 0.0);
+    CHECK(curve(500.0, 0.0) == 0.0);
+  }
+
+  SUBCASE("a dose is this curve with its peak times the waning factor") {
+    Dose dose;
+    dose.day_administered = 10.0;
+    dose.days_to_onset = 2.0;
+    dose.days_to_effective = 14.0;
+    dose.days_to_waning = 30.0;
+    dose.days_to_finished = 60.0;
+    dose.waning_factor = 0.25;
+    dose.infection_efficacy["TestDisease"] = {{0, 100, 0.8}};
+    for (double day : {10.0, 11.0, 18.0, 24.0, 39.0, 60.0, 69.0, 70.0, 200.0})
+      CHECK(dose.getEfficacy(day, "TestDisease", 30.0) ==
+            milestoneCurve(day - 10.0, 2.0, 14.0, 30.0, 60.0, 0.8,
+                           0.8 * 0.25));
+  }
+}

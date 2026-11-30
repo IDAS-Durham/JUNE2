@@ -22,6 +22,12 @@ void loadPolicies(PolicyManager& policy_manager, const std::string& filename,
 void loadObservedMetrics(PolicyManager& policy_manager, const YAML::Node& node,
                          const std::string& policies_filename);
 
+// Read one trigger block against the declared metrics, with `label` in front
+// of every error. The same reader a Policy's trigger uses.
+PolicyTrigger loadTriggerBlock(const YAML::Node& node,
+                               const ObservedMetrics& metrics,
+                               const std::string& label);
+
 // Load a policy action.
 PolicyAction loadPolicyAction(const YAML::Node& node);
 

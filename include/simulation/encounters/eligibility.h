@@ -8,6 +8,7 @@
 #include "core/config.h"
 #include "core/types.h"
 #include "core/world_state.h"
+#include "epidemiology/contact_window.h"
 #include "epidemiology/policy.h"
 
 // Pass 1 of coordinated-encounter injection: which local participants of each
@@ -40,6 +41,49 @@ struct EncounterEligibility {
   int local_eligible;
   int min_required;
 };
+
+// Everyone eligible for an encounter on every rank, sorted, for each encounter
+// that has a participant on another rank. Encounter id -> ids.
+using GlobalEligibleIds = std::unordered_map<int, std::vector<PersonId>>;
+
+// What the exchange across ranks returns, for each encounter that has a
+// participant on another rank. counts always holds how many are eligible on
+// every rank; ids holds who, and is filled only when asked for.
+struct GlobalEligibility {
+  std::unordered_map<int, int> counts;
+  GlobalEligibleIds ids;
+};
+
+// Share eligibility across ranks. One (encounter id, value) pair goes out per
+// encounter with a remote participant: the local count, or with want_ids one
+// pair per eligible person. want_ids must be the same on every rank. Without
+// MPI, or with exchange false, nothing is shared and the result is empty.
+GlobalEligibility exchangeGlobalEligibility(
+    const std::vector<EncounterEligibility>& slot_encounters,
+    const std::vector<CoordinatedEncounter>& daily_encounters,
+    const WorldState& world, bool exchange, bool want_ids);
+
+// The number eligible for the encounter on all ranks, which the threshold is
+// judged on. Falls back to the local count for an encounter that was not
+// exchanged, since then every participant is local.
+int eligibleCountOnEveryRank(const EncounterEligibility& ee,
+                             const CoordinatedEncounter& enc,
+                             const GlobalEligibility& global);
+
+// The people eligible for the encounter on all ranks, and so the count the
+// threshold is judged on.
+std::vector<PersonId> eligibleOnEveryRank(const EncounterEligibility& ee,
+                                          const CoordinatedEncounter& enc,
+                                          const WorldState& world,
+                                          const GlobalEligibleIds& remote);
+
+// The encounters of the slot that meet their threshold and so go ahead, with
+// everyone eligible for each. An encounter below its threshold is cancelled
+// and appears nowhere.
+std::vector<InjectedEncounter> goingAhead(
+    const std::vector<EncounterEligibility>& slot_encounters,
+    const std::vector<CoordinatedEncounter>& daily_encounters,
+    const WorldState& world, const GlobalEligibleIds& remote);
 
 EncounterLookups buildEncounterLookups(
     const WorldState& world,

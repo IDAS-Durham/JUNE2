@@ -66,6 +66,11 @@ struct SelectionCriterion {
   // instead of as the config error it is. `context` names the offending config
   // block in the error message.
   void resolveOrThrow(const WorldState& world, const std::string& context);
+  // The same, for a filter that is worked out once, at startup or at a few
+  // moments of the run, and not each time something is decided. A property
+  // whose answer changes with the day is refused, since the filter would stay
+  // as it was when it was worked out.
+  void resolveFixedOrThrow(const WorldState& world, const std::string& context);
   void resolveVenueOrThrow(const WorldState& world, const std::string& context);
 
   // True for the property paths whose `value` is a geographical unit name (or
@@ -107,6 +112,10 @@ struct SelectionCriterion {
     // InfectionContext. Paths: "infector_symptom", "transmission_mode".
     INFECTOR_SYMPTOM,
     TRANSMISSION_MODE,
+    // Days from the end of the person's last infection to the world's clock.
+    // A person who never recovered has no value and matches nothing.
+    // Path: "days_since_recovery".
+    DAYS_SINCE_RECOVERY,
   };
 
   // Ancestor-geography membership, one entry per geographical unit, built
@@ -750,6 +759,9 @@ struct SimulationConfig {
   std::string parallel_file;
   std::string policies_file;
   std::string infection_seeds_file;
+  // Optional. Drugs, and later tests and responses, read once the disease is
+  // known.
+  std::string case_response_file;
 
   // Paths discovered while authoritative loaders read nested data files.
   // Run-directory snapshotting consumes this list after configuration and

@@ -681,6 +681,12 @@ void loadTemporalPolicies(PolicyManager& policy_manager, const YAML::Node& node,
   }
 }
 
+PolicyTrigger loadTriggerBlock(const YAML::Node& node,
+                               const ObservedMetrics& metrics,
+                               const std::string& label) {
+  return loadTrigger(node, metrics, label);
+}
+
 }  // namespace PolicyLoader
 
 }  // namespace june

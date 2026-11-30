@@ -99,6 +99,7 @@ inline std::vector<std::string> collectConfigPaths(
   push(sim.parallel_file);
   push(sim.policies_file);
   push(sim.infection_seeds_file);
+  push(sim.case_response_file);
 
   push(config.schedule.csv_path);
   for (const auto& [_, fg] : config.coordinated_encounters.frequency_groups) {

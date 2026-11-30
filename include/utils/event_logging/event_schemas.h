@@ -170,6 +170,46 @@ inline H5::CompType follow() {
   return type;
 }
 
+inline H5::CompType treatedPath() {
+  H5::CompType type(sizeof(TreatedPathEvent));
+  type.insertMember("person_id", HOFFSET(TreatedPathEvent, person_id),
+                    H5::PredType::NATIVE_INT);
+  type.insertMember("stage", HOFFSET(TreatedPathEvent, stage),
+                    H5::PredType::NATIVE_UINT16);
+  type.insertMember("rule_index", HOFFSET(TreatedPathEvent, rule_index),
+                    H5::PredType::NATIVE_UINT16);
+  type.insertMember("time", HOFFSET(TreatedPathEvent, time),
+                    H5::PredType::NATIVE_DOUBLE);
+  type.insertMember("drug_id", HOFFSET(TreatedPathEvent, drug_id),
+                    H5::PredType::NATIVE_UINT16);
+  type.insertMember("regimen_id", HOFFSET(TreatedPathEvent, regimen_id),
+                    H5::PredType::NATIVE_UINT16);
+  type.insertMember("moment", HOFFSET(TreatedPathEvent, moment),
+                    H5::PredType::NATIVE_UINT8);
+  return type;
+}
+
+inline H5::CompType test() {
+  H5::CompType type(sizeof(TestEvent));
+  type.insertMember("person_id", HOFFSET(TestEvent, person_id),
+                    H5::PredType::NATIVE_INT);
+  type.insertMember("test_id", HOFFSET(TestEvent, test_id),
+                    H5::PredType::NATIVE_UINT16);
+  type.insertMember("response_id", HOFFSET(TestEvent, response_id),
+                    H5::PredType::NATIVE_UINT16);
+  type.insertMember("sample_time", HOFFSET(TestEvent, sample_time),
+                    H5::PredType::NATIVE_DOUBLE);
+  type.insertMember("result_time", HOFFSET(TestEvent, result_time),
+                    H5::PredType::NATIVE_DOUBLE);
+  type.insertMember("infected", HOFFSET(TestEvent, infected),
+                    H5::PredType::NATIVE_UINT8);
+  type.insertMember("positive", HOFFSET(TestEvent, positive),
+                    H5::PredType::NATIVE_UINT8);
+  type.insertMember("delivered", HOFFSET(TestEvent, delivered),
+                    H5::PredType::NATIVE_UINT8);
+  return type;
+}
+
 inline H5::CompType campaignDay() {
   H5::CompType type(sizeof(CampaignDayEvent));
   type.insertMember("day", HOFFSET(CampaignDayEvent, day),

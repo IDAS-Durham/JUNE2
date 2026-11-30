@@ -55,6 +55,7 @@ disease:
             type: constant
             value: 2.0
         - symptom_tag: mild
+          onset: true
           completion_time:
             type: constant
             value: 5.0

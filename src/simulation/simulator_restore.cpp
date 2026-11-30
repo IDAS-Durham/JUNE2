@@ -144,6 +144,12 @@ size_t overlayShardPopulation(H5::H5File& f, WorldState& world,
       readVec<double>(f, "/population/immunity_natural_acquisition_time", F64);
   auto imm_w =
       readVec<double>(f, "/population/immunity_natural_waning_rate", F64);
+  auto last_start =
+      readVec<double>(f, "/population/immunity_last_start_day", F64);
+  auto last_traj =
+      readVec<uint8_t>(f, "/population/immunity_last_trajectory", U8);
+  auto last_onset = readVec<uint16_t>(
+      f, "/population/immunity_last_onset_offset", H5::PredType::NATIVE_UINT16);
   auto dead = readVec<uint8_t>(f, "/population/is_dead", U8);
   auto dt = readVec<double>(f, "/population/death_time", F64);
   auto m_ps = readMasks(f, "/population/active_symptom_policy_participation",
@@ -164,6 +170,9 @@ size_t overlayShardPopulation(H5::H5File& f, WorldState& world,
     p->immunity.natural_level = imm_l[i];
     p->immunity.natural_acquisition_time = imm_a[i];
     p->immunity.natural_waning_rate = imm_w[i];
+    p->immunity.last_start_day = static_cast<float>(last_start[i]);
+    p->immunity.last_trajectory = last_traj[i];
+    p->immunity.last_onset_offset = last_onset[i];
     p->is_dead = dead[i] != 0;
     p->death_time = dt[i];
     ApplicablePolicyMasks masks =
@@ -188,6 +197,7 @@ size_t overlayShardPopulation(H5::H5File& f, WorldState& world,
     // Clear any default-constructed infection/vaccine; reinstated below.
     p->infection.reset();
     p->vaccine_trajectory.reset();
+    p->drug_courses.reset();
   }
   return n;
 }
@@ -211,6 +221,9 @@ size_t overlayShardInfection(H5::H5File& f, WorldState& world,
   auto sft = readVec<double>(f, "/infection/transmission_shift", F64);
   auto tt = readVec<double>(f, "/infection/traj_infection_time", F64);
   auto tf = readVec<double>(f, "/infection/traj_infectiousness_factor", F64);
+  auto tix = readVec<int32_t>(f, "/infection/trajectory_index", I32);
+  auto onx = readVec<int32_t>(f, "/infection/onset_index", I32);
+  auto already = readVec<double>(f, "/infection/already_infected_days", F64);
   auto lc = readVec<double>(f, "/infection/last_checked_time", F64);
   auto csy = readVec<uint16_t>(f, "/infection/cached_symptom_id", U16);
   auto css = readVec<double>(f, "/infection/cached_symptom_start_time", F64);
@@ -225,6 +238,9 @@ size_t overlayShardInfection(H5::H5File& f, WorldState& world,
     InfectionTrajectory tr;
     tr.infection_time = tt[i];
     tr.infectiousness_factor = tf[i];
+    tr.trajectory_index = tix[i];
+    tr.onset_index = static_cast<int16_t>(onx[i]);
+    tr.already_infected_days = already[i];
     int64_t off = toff[i];
     int32_t cnt = tcnt[i];
     tr.transitions.reserve(cnt);
@@ -286,6 +302,133 @@ size_t overlayShardVaccine(H5::H5File& f, WorldState& world,
     ++n;
   }
   return n;
+}
+
+// Overlay one shard's /drug_courses/ records onto the people this rank owns.
+// Every rank reads every shard, so a checkpoint with courses and a run with no
+// drugs fails the same way everywhere.
+size_t overlayShardDrugCourses(H5::H5File& f, WorldState& world,
+                               DrugManager* drugs) {
+  const auto I32 = H5::PredType::NATIVE_INT32;
+  const auto F64 = H5::PredType::NATIVE_DOUBLE;
+  const auto pid = readVec<int32_t>(f, "/drug_courses/person_id", I32);
+  if (pid.empty()) return 0;
+  if (!drugs)
+    throw std::runtime_error(
+        "restoreFromCheckpoint: the checkpoint holds drug courses but this "
+        "run has no case_response_file. Resume with the drugs it ran with.");
+  const auto count = readVec<int32_t>(f, "/drug_courses/course_counts", I32);
+  const auto drug = readStrs(f, "/drug_courses/drug_name");
+  const auto regimen = readStrs(f, "/drug_courses/regimen_name");
+  const auto start = readVec<double>(f, "/drug_courses/start_day", F64);
+  const auto priority = readVec<int32_t>(f, "/drug_courses/priority", I32);
+  size_t n = 0, at = 0;
+  for (size_t i = 0; i < pid.size(); ++i) {
+    Person* p = world.getPerson(pid[i]);
+    for (int32_t k = 0; k < count[i]; ++k, ++at) {
+      // An unknown name throws, on every rank, since every rank reads it
+      const Regimen& r = drugs->findRegimen(drug[at], regimen[at]);
+      if (p) drugs->addCourse(*p, r, start[at], priority[at]);
+    }
+    if (p) ++n;
+  }
+  return n;
+}
+
+// Overlay one shard's /case_response/ records onto the people this rank owns.
+// Every rank reads every shard, so an unknown name fails the same way on every
+// rank.
+void overlayShardResponses(H5::H5File& f, WorldState& world,
+                           ResponseRunner* runner, DrugManager* drugs,
+                           bool adopt_counters) {
+  const auto I32 = H5::PredType::NATIVE_INT32;
+  const auto U8 = H5::PredType::NATIVE_UINT8;
+  const auto person = readVec<int32_t>(f, "/case_response/pending_person", I32);
+  const auto cool_person =
+      readVec<int32_t>(f, "/case_response/cooldown_person", I32);
+  const auto window_day = readVec<int32_t>(f, "/case_response/window_day", I32);
+  const auto counters = readVec<int64_t>(f, "/case_response/counters",
+                                         H5::PredType::NATIVE_INT64);
+  const bool saved = !(person.empty() && cool_person.empty() &&
+                       window_day.empty() && counters.empty());
+  if (!saved && !runner) return;
+  if (!saved)
+    throw std::runtime_error(
+        "restoreFromCheckpoint: the checkpoint holds no response state but "
+        "this run has responses in its case_response_file, so the Contact "
+        "window would start with no history. Resume with the responses it "
+        "ran with, or none.");
+  if (!runner)
+    throw std::runtime_error(
+        "restoreFromCheckpoint: the checkpoint holds response state but this "
+        "run has no responses in its case_response_file. Resume with the "
+        "responses it ran with.");
+  // Every rank reads every shard, and only the sum of the counters over the
+  // ranks is read, so one rank takes them all
+  runner->addSavedCounters(counters, adopt_counters);
+  if (adopt_counters) {
+    const auto stage = readVec<int32_t>(f, "/case_response/no_rule_stage", I32);
+    const auto count = readVec<int64_t>(f, "/case_response/no_rule_count",
+                                        H5::PredType::NATIVE_INT64);
+    for (size_t i = 0; i < stage.size(); ++i)
+      runner->addSavedNoRule(static_cast<uint16_t>(stage[i]), count[i]);
+  }
+  const auto window_slot =
+      readVec<uint8_t>(f, "/case_response/window_slot", U8);
+  const auto window_count =
+      readVec<int32_t>(f, "/case_response/window_count", I32);
+  const auto window_attendee =
+      readVec<int32_t>(f, "/case_response/window_attendee", I32);
+  const auto window_type = readStrs(f, "/case_response/window_type");
+  for (size_t i = 0, at = 0; i < window_day.size(); at += window_count[i++])
+    runner->restoreWindowRecord(
+        window_day[i], window_slot[i], window_type[i],
+        {window_attendee.begin() + at,
+         window_attendee.begin() + at + window_count[i]});
+  const auto kind = readVec<uint8_t>(f, "/case_response/pending_kind", U8);
+  const auto gate = readVec<uint8_t>(f, "/case_response/pending_gate", U8);
+  const auto index_case =
+      readVec<int32_t>(f, "/case_response/pending_index_case", I32);
+  const auto trigger_day =
+      readVec<int32_t>(f, "/case_response/pending_trigger_day", I32);
+  const auto due = readVec<int32_t>(f, "/case_response/pending_due", I32);
+  const auto course_start =
+      readVec<int32_t>(f, "/case_response/pending_course_start", I32);
+  const auto flags = readVec<uint8_t>(f, "/case_response/pending_flags", U8);
+  const auto anchor_day =
+      readVec<int32_t>(f, "/case_response/pending_anchor_day", I32);
+  const auto test = readStrs(f, "/case_response/pending_test");
+  const auto response = readStrs(f, "/case_response/pending_response");
+  const auto drug = readStrs(f, "/case_response/pending_drug");
+  const auto regimen = readStrs(f, "/case_response/pending_regimen");
+  for (size_t i = 0; i < person.size(); ++i) {
+    ResponseRunner::Pending p;
+    p.kind = static_cast<ResponseRunner::Pending::Kind>(kind[i]);
+    p.gate = gate[i];
+    p.person = person[i];
+    p.index_case = index_case[i];
+    p.trigger_day = trigger_day[i];
+    p.due = due[i];
+    p.course_start = course_start[i];
+    p.flags = flags[i];
+    p.anchor_day = anchor_day[i];
+    p.response = runner->findResponse(response[i]);
+    if (p.kind == ResponseRunner::Pending::TreatedPath) {
+      const Regimen& r = drugs->findRegimen(drug[i], regimen[i]);
+      p.drug = r.drug_index;
+      p.regimen = r.regimen_index;
+    }
+    if (p.kind == ResponseRunner::Pending::Result)
+      p.test = drugs->findTest(test[i]);
+    if (world.getPerson(p.person)) runner->restorePending(p);
+  }
+  const auto cool_response = readStrs(f, "/case_response/cooldown_response");
+  const auto cool_day = readVec<int32_t>(f, "/case_response/cooldown_day", I32);
+  for (size_t i = 0; i < cool_person.size(); ++i) {
+    const int r = runner->findResponse(cool_response[i]);
+    if (world.getPerson(cool_person[i]))
+      runner->restoreCooldown({r, cool_person[i], cool_day[i]});
+  }
 }
 
 // Overlay one shard's /venue_fomite/ records onto world_.venues owned by this
@@ -483,6 +626,70 @@ void Simulator::restoreCheckpointStateFile(const fs::path& cp) {
   if (!cst.empty()) current_simulation_time_ = cst[0];
   auto dtc = readVec<int32_t>(f, "/scalars/day_type_counts", I32);
   day_type_counts_.assign(dtc.begin(), dtc.end());
+  restoreDrugStock(cp);
+  restoreActiveWhen(cp);
+}
+
+// The courses left in each stock. The checkpoint must hold exactly the drugs
+// that have a stock now, or the run would restart a pile it cannot rebuild.
+void Simulator::restoreDrugStock(const fs::path& cp) {
+  H5::H5File f((cp / "state.h5").string(), H5F_ACC_RDONLY);
+  std::vector<std::string> names;
+  std::vector<int64_t> levels;
+  if (H5Lexists(f.getId(), "/drug_stock", H5P_DEFAULT) > 0) {
+    names = readStrs(f, "/drug_stock/names");
+    levels =
+        readVec<int64_t>(f, "/drug_stock/levels", H5::PredType::NATIVE_INT64);
+  }
+  std::vector<std::string> wanted;
+  if (drug_manager_)
+    for (const auto& drug : drug_manager_->config().drugs)
+      if (drug.stock) wanted.push_back(drug.name);
+  if (names != wanted || levels.size() != names.size()) {
+    const auto join = [](const std::vector<std::string>& v) {
+      std::string out;
+      for (const auto& n : v) out += (out.empty() ? "" : ", ") + n;
+      return out.empty() ? std::string("none") : out;
+    };
+    throw std::runtime_error(
+        "restoreFromCheckpoint: the checkpoint holds the stock of drugs [" +
+        join(names) + "] but this run's case_response_file has stocks for [" +
+        join(wanted) + "] (" + (cp / "state.h5").string() + ")");
+  }
+  const auto& drugs = drug_manager_->config().drugs;
+  for (size_t i = 0; i < names.size(); ++i)
+    for (size_t d = 0; d < drugs.size(); ++d)
+      if (drugs[d].name == names[i])
+        response_runner_->restoreStockLevel(static_cast<int>(d), levels[i]);
+}
+
+// The on or off state of each response's active_when, by response name. The
+// runner refuses a checkpoint that names other responses than this run has.
+void Simulator::restoreActiveWhen(const fs::path& cp) {
+  H5::H5File f((cp / "state.h5").string(), H5F_ACC_RDONLY);
+  std::vector<ResponseRunner::ActiveState> stored;
+  if (H5Lexists(f.getId(), "/response_triggers", H5P_DEFAULT) > 0) {
+    const auto names = readStrs(f, "/response_triggers/names");
+    const auto state = readVec<int64_t>(f, "/response_triggers/state",
+                                        H5::PredType::NATIVE_INT64);
+    if (state.size() != 3 * names.size())
+      throw std::runtime_error(
+          "restoreFromCheckpoint: response_triggers arrays differ in length "
+          "in " +
+          (cp / "state.h5").string());
+    for (size_t i = 0; i < names.size(); ++i)
+      stored.push_back(
+          {names[i], {state[3 * i] != 0, state[3 * i + 1], state[3 * i + 2]}});
+  }
+  if (!response_runner_) {
+    if (!stored.empty())
+      throw std::runtime_error(
+          "restoreFromCheckpoint: the checkpoint holds active_when state but "
+          "this run has no responses (" +
+          (cp / "state.h5").string() + ")");
+    return;
+  }
+  response_runner_->restoreActiveStates(stored);
 }
 
 void Simulator::restoreFromCheckpoint(const std::string& checkpoint_dir) {
@@ -538,12 +745,17 @@ void Simulator::restoreFromCheckpoint(const std::string& checkpoint_dir) {
         overlayShardPopulation(f, world_, *policy_manager_, roster_match);
     n_inf += overlayShardInfection(f, world_, disease_.get());
     n_vax += overlayShardVaccine(f, world_, config_.vaccination);
+    overlayShardDrugCourses(f, world_, drug_manager_.get());
+    overlayShardResponses(f, world_, response_runner_.get(),
+                          drug_manager_.get(), getRank() == 0);
     n_fom += overlayShardFomite(f, world_);
     overlayShardManagerState(f, world_, lpt_map, frozen_accum, follow_names,
                              follow_accum, active_host_accum);
     overlayShardCalendarEvents(f, world_, ce_snap);
   }
   calendar_event_manager_.restore(std::move(ce_snap));
+  if (response_runner_)
+    response_runner_->finishWindowRestore(completed_day + 1);
 
   const std::vector<PersonId> released_freezes =
       remapFrozenStates(frozen_accum, roster_match, world_,

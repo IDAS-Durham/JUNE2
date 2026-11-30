@@ -59,53 +59,6 @@ std::vector<CoordinatedEncounter> dedupAndSortDailyEncounters(
   return deduped;
 }
 
-// MPI eligibility exchange. Each rank only knows its local participants'
-// eligibility; for encounters with any remote participants we Allgatherv
-// (encounter_id, local_eligible) pairs and sum across ranks. The result
-// maps encounter_id -> global eligible count, with entries only for
-// encounters that had any remote participants. Serial or single-rank
-// builds return an empty map.
-std::unordered_map<int, int> exchangeGlobalEligibility(
-    const std::vector<EncounterEligibility>& slot_encounters,
-    const std::vector<CoordinatedEncounter>& daily_encounters,
-    const WorldState& world, DomainManager* domain_mgr) {
-  std::unordered_map<int, int> global_eligible_map;
-#ifdef USE_MPI
-  if (!domain_mgr) return global_eligible_map;
-  // Collect (encounter_id, local_eligible) for encounters with any remote
-  // participants; these are the only ones that need exchange.
-  std::vector<int32_t>
-      local_pairs;  // flat array: [eid, count, eid, count, ...]
-  for (const auto& ee : slot_encounters) {
-    const auto& enc = daily_encounters[ee.encounter_idx];
-    bool has_remote = false;
-    for (PersonId pid : enc.participants) {
-      if (world.person_index.find(pid) == world.person_index.end()) {
-        has_remote = true;
-        break;
-      }
-    }
-    if (has_remote) {
-      local_pairs.push_back(static_cast<int32_t>(enc.encounter_id));
-      local_pairs.push_back(static_cast<int32_t>(ee.local_eligible));
-    }
-  }
-
-  std::vector<int32_t> all_pairs = mpi_utils::allgathervInt32(local_pairs);
-
-  for (size_t i = 0; i < all_pairs.size(); i += 2) {
-    global_eligible_map[static_cast<int>(all_pairs[i])] +=
-        static_cast<int>(all_pairs[i + 1]);
-  }
-#else
-  (void)slot_encounters;
-  (void)daily_encounters;
-  (void)world;
-  (void)domain_mgr;
-#endif
-  return global_eligible_map;
-}
-
 // Pass 2: stamp the per-encounter venue_id / encounter_type_id onto every
 // local eligible participant of any encounter that meets its min_required
 // threshold. Then for virtual venues (negative IDs) register the host-rank
@@ -114,7 +67,7 @@ std::unordered_map<int, int> exchangeGlobalEligibility(
 void applyEncounterInjection(
     const std::vector<EncounterEligibility>& slot_encounters,
     const std::vector<CoordinatedEncounter>& daily_encounters,
-    const std::unordered_map<int, int>& global_eligible_map,
+    const encounters::GlobalEligibility& global, const WorldState& world,
     std::vector<PersonLocation>& locations, DomainManager* domain_mgr) {
   for (size_t i = 0; i < slot_encounters.size(); ++i) {
     const auto& ee = slot_encounters[i];
@@ -122,13 +75,8 @@ void applyEncounterInjection(
 
     // Use global eligible count if available (MPI mode with remote
     // participants); otherwise use local count (serial or all-local).
-    int total_eligible;
-    auto ge_it = global_eligible_map.find(enc.encounter_id);
-    if (ge_it != global_eligible_map.end()) {
-      total_eligible = ge_it->second;
-    } else {
-      total_eligible = ee.local_eligible;
-    }
+    const int total_eligible =
+        encounters::eligibleCountOnEveryRank(ee, enc, global);
 
     if (total_eligible < ee.min_required || ee.local_eligible <= 0) continue;
 
@@ -277,13 +225,25 @@ void Simulator::injectCoordinatedEncountersIntoSlot(int time_slot_index) {
 
   // Pass 1.5: in MPI mode, sum local_eligible across ranks for encounters
   // that span ranks so every rank sees the true global count.
-  std::unordered_map<int, int> global_eligible_map = exchangeGlobalEligibility(
-      slot_encounters, daily_encounters, world_, domain_mgr_);
+  // The ids are only needed by the Contact window, so without it only the
+  // counts travel. Every rank reads the same config, so all take one branch.
+  const bool want_ids = response_runner_ && response_runner_->windowActive();
+  const encounters::GlobalEligibility global_ids =
+      encounters::exchangeGlobalEligibility(slot_encounters, daily_encounters,
+                                            world_, domain_mgr_ != nullptr,
+                                            want_ids);
 
   // Pass 2: stamp venue_id / encounter_type_id onto eligible participants
   // for encounters that meet their min_required threshold.
-  applyEncounterInjection(slot_encounters, daily_encounters,
-                          global_eligible_map, locations_, domain_mgr_);
+  applyEncounterInjection(slot_encounters, daily_encounters, global_ids, world_,
+                          locations_, domain_mgr_);
+
+  // Who the going-ahead encounters asked, for the Contact window. The follow
+  // step comes next and may still move some of them.
+  slot_injected_.clear();
+  if (want_ids)
+    slot_injected_ = encounters::goingAhead(slot_encounters, daily_encounters,
+                                            world_, global_ids.ids);
 }
 
 namespace {
@@ -1173,7 +1133,66 @@ void Simulator::mirrorFollowRule(
     floc.venue_id = hl->second.venue;
     floc.encounter_type_id = fc.encounter_type_id;
     floc.subset_index = hl->second.subset;
+    if (response_runner_ && response_runner_->windowActive())
+      follow_placed_.push_back({follower, host});
   }
+}
+
+void Simulator::recordEncounterAttendance() {
+  if (!response_runner_ || !response_runner_->windowActive()) return;
+  bool exchange = false;
+#ifdef USE_MPI
+  exchange = domain_mgr_ != nullptr && domain_mgr_->getNumRanks() > 1;
+#endif
+  // Every rank takes the same branches, since both inputs are the same on all
+  exchange = exchange && !config_.coordinated_encounters.follows.empty();
+
+  // Followers live on their own rank, and so does the encounter they join, or
+  // not: share the placements, then the records that gained a follower.
+  std::vector<FollowerPlacement> placed = follow_placed_;
+#ifdef USE_MPI
+  if (exchange) {
+    std::vector<int32_t> flat;
+    for (const auto& p : follow_placed_)
+      flat.insert(flat.end(), {p.follower, p.root});
+    placed.clear();
+    const std::vector<int32_t> all = mpi_utils::allgathervInt32(flat);
+    for (size_t i = 0; i + 2 <= all.size(); i += 2)
+      placed.push_back({all[i], all[i + 1]});
+  }
+#endif
+  const int32_t day = current_day_num_;
+  std::vector<EncounterRecord> records =
+      attendanceRecords(day, slot_injected_, placed);
+#ifdef USE_MPI
+  if (exchange) {
+    // ponytail: every rank gets every record that gained a follower, routing by
+    // rank is the upgrade if this volume ever matters
+    std::vector<int32_t> flat;
+    for (const auto& r : records) {
+      if (r.followers == 0) continue;
+      flat.insert(flat.end(), {r.day, r.slot, r.type,
+                               static_cast<int32_t>(r.attendees.size())});
+      flat.insert(flat.end(), r.attendees.begin(), r.attendees.end());
+    }
+    const std::vector<int32_t> all = mpi_utils::allgathervInt32(flat);
+    for (size_t i = 0; i < all.size();) {
+      EncounterRecord r;
+      r.day = all[i];
+      r.slot = static_cast<uint8_t>(all[i + 1]);
+      r.type = static_cast<uint8_t>(all[i + 2]);
+      const size_t n = static_cast<size_t>(all[i + 3]);
+      r.attendees.assign(all.begin() + i + 4, all.begin() + i + 4 + n);
+      r.followers = 1;
+      records.push_back(std::move(r));
+      i += 4 + n;
+    }
+    sortUniqueRecords(records);
+  }
+#endif
+  for (auto& r : records) response_runner_->window().add(std::move(r), world_);
+  slot_injected_.clear();
+  follow_placed_.clear();
 }
 
 }  // namespace june

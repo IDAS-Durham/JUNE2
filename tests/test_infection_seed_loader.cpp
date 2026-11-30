@@ -529,3 +529,21 @@ TEST_CASE("bulk CSV with invalid columns fails through the YAML loader") {
   CHECK_THROWS_WITH(InfectionSeedConfigLoader::loadFromFile(yaml_path.string()),
                     doctest::Contains("Bulk CSV missing required columns"));
 }
+
+TEST_CASE("bulk CSV refuses a column nothing reads") {
+  ScopedTestFiles files{"june_bulk_seed_unknown_column"};
+  const auto csv_path =
+      files.write("seeds.csv",
+                  "name,date,type,geo_level,geo_unit,cases,start_sympton\n"
+                  "bubonic,1348-06-02 08:00,exact,MGU,DURHAM,10,mild\n");
+  InfectionSeedConfig config;
+  try {
+    InfectionSeedConfigLoader::loadBulkCsvSeeds(csv_path.string(), config);
+    FAIL("a misspelt column must stop the load");
+  } catch (const std::exception& e) {
+    const std::string message = e.what();
+    CHECK(message.find("start_sympton") != std::string::npos);
+    CHECK(message.find("start_symptom") !=
+          std::string::npos);  // the known list
+  }
+}

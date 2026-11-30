@@ -1,5 +1,6 @@
 #pragma once
 
+#include <map>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -20,6 +21,8 @@ struct EpiSlotStats {
   int deaths = 0;
   int active_remaining = 0;
 };
+
+class ResponseRunner;
 
 class Epidemiology {
  public:
@@ -51,9 +54,34 @@ class Epidemiology {
     observed_metrics_ = metrics;
   }
 
+  // Case responses. Left null when the run has none, so the hooks in the
+  // infection replay only test a pointer.
+  void setResponseRunner(ResponseRunner* runner) { responses_ = runner; }
+  EventLogger* eventLogger() const { return event_logger_; }
+
   // End of day: scan present state for current metrics, then reduce all
   // active metrics across ranks. No-op when no metric is active.
   void reduceObservedMetrics();
+
+  // Apply a regimen's treated paths to an infected person at their last
+  // processed time and log it. `moment` is 0 for a course reaching its onset,
+  // 1 for an infection that began while a course was in effect. `drug_id` and
+  // `regimen_id` are only written into the log. A person with
+  // no rule for their stage is counted by stage. Returns what happened.
+  TreatedPathResult applyTreatedPath(PersonId pid,
+                                     const std::vector<TreatedRule>& rules,
+                                     uint64_t key, uint8_t moment,
+                                     uint16_t drug_id, uint16_t regimen_id);
+
+  // A checkpoint restore: add to the count for a stage
+  void addTreatedPathNoRule(uint16_t stage, uint64_t n) {
+    no_rule_by_stage_[stage] += n;
+  }
+
+  // People left unchanged for want of a rule, by the stage they were in
+  const std::map<uint16_t, uint64_t>& treatedPathNoRuleByStage() const {
+    return no_rule_by_stage_;
+  }
 
   // Track a newly infected person
   void trackInfection(PersonId pid);
@@ -98,6 +126,7 @@ class Epidemiology {
   EventLogger* event_logger_;
   PolicyManager* policy_manager_ = nullptr;
   ObservedMetrics* observed_metrics_ = nullptr;
+  ResponseRunner* responses_ = nullptr;
   // Time of the last updateInfectionStates, so the daily scan reads the same
   // present state the engine itself last acted on. Only kept while observed
   // metrics are attached.
@@ -109,6 +138,8 @@ class Epidemiology {
   // Track last processed transition time from trajectory for each infected
   // person This allows us to replay only new transitions from the trajectory
   std::unordered_map<PersonId, double> last_processed_transition_time_;
+
+  std::map<uint16_t, uint64_t> no_rule_by_stage_;
 };
 
 }  // namespace june

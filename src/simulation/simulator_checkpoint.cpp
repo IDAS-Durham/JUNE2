@@ -94,8 +94,9 @@ void writeShardPopulation(H5::H5File& f, const std::vector<uint32_t>& ord,
                           const std::vector<Person>& people,
                           const PolicyManager& policy_manager, int comp) {
   std::vector<int32_t> ids, geo, hop, ret, tslot, hop_rep;
-  std::vector<double> imm_l, imm_a, imm_w, death_t;
-  std::vector<uint8_t> dead;
+  std::vector<double> imm_l, imm_a, imm_w, death_t, last_start;
+  std::vector<uint8_t> dead, last_traj;
+  std::vector<uint16_t> last_onset;
   std::vector<PolicyMask> m_ps, m_pt, m_ds, m_dt;
   ids.reserve(ord.size());
   for (uint32_t idx : ord) {
@@ -105,6 +106,9 @@ void writeShardPopulation(H5::H5File& f, const std::vector<uint32_t>& ord,
     imm_l.push_back(p.immunity.natural_level);
     imm_a.push_back(p.immunity.natural_acquisition_time);
     imm_w.push_back(p.immunity.natural_waning_rate);
+    last_start.push_back(p.immunity.last_start_day);
+    last_traj.push_back(p.immunity.last_trajectory);
+    last_onset.push_back(p.immunity.last_onset_offset);
     dead.push_back(p.is_dead ? 1 : 0);
     death_t.push_back(p.death_time);
     const ApplicablePolicyMasks policy_masks =
@@ -129,6 +133,7 @@ void writeShardPopulation(H5::H5File& f, const std::vector<uint32_t>& ord,
   }
   const auto I32 = H5::PredType::NATIVE_INT32;
   const auto U8 = H5::PredType::NATIVE_UINT8;
+  const auto U16 = H5::PredType::NATIVE_UINT16;
   const auto F64 = H5::PredType::NATIVE_DOUBLE;
   writeVec(f, "/population/ids", ids, I32, comp);
   writeVec(f, "/population/geo_unit_ids", geo, I32, comp);
@@ -139,6 +144,9 @@ void writeShardPopulation(H5::H5File& f, const std::vector<uint32_t>& ord,
   writeVec(f, "/population/immunity_natural_acquisition_time", imm_a, F64,
            comp);
   writeVec(f, "/population/immunity_natural_waning_rate", imm_w, F64, comp);
+  writeVec(f, "/population/immunity_last_start_day", last_start, F64, comp);
+  writeVec(f, "/population/immunity_last_trajectory", last_traj, U8, comp);
+  writeVec(f, "/population/immunity_last_onset_offset", last_onset, U16, comp);
   writeVec(f, "/population/is_dead", dead, U8, comp);
   writeVec(f, "/population/death_time", death_t, F64, comp);
   writeMasks(f, "/population/active_symptom_policy_participation", m_ps, comp);
@@ -162,7 +170,8 @@ void writeShardInfection(H5::H5File& f, const std::vector<uint32_t>& ord,
       inf_lc, inf_cs;
   std::vector<uint16_t> inf_csym;
   std::vector<int64_t> traj_off;
-  std::vector<int32_t> traj_cnt;
+  std::vector<int32_t> traj_cnt, traj_idx, onset_idx;
+  std::vector<double> already_days;
   std::vector<double> traj_time;
   std::vector<uint16_t> traj_sym;
   for (uint32_t idx : ord) {
@@ -178,6 +187,9 @@ void writeShardInfection(H5::H5File& f, const std::vector<uint32_t>& ord,
     inf_sf.push_back(in.ckptTransmissionShift());
     inf_tt.push_back(tr.infection_time);
     inf_tf.push_back(tr.infectiousness_factor);
+    traj_idx.push_back(tr.trajectory_index);
+    onset_idx.push_back(tr.onset_index);
+    already_days.push_back(tr.already_infected_days);
     inf_lc.push_back(in.ckptLastCheckedTime());
     inf_csym.push_back(in.ckptCachedSymptomId());
     inf_cs.push_back(in.ckptCachedSymptomStartTime());
@@ -200,6 +212,9 @@ void writeShardInfection(H5::H5File& f, const std::vector<uint32_t>& ord,
   writeVec(f, "/infection/transmission_shift", inf_sf, F64, comp);
   writeVec(f, "/infection/traj_infection_time", inf_tt, F64, comp);
   writeVec(f, "/infection/traj_infectiousness_factor", inf_tf, F64, comp);
+  writeVec(f, "/infection/trajectory_index", traj_idx, I32, comp);
+  writeVec(f, "/infection/onset_index", onset_idx, I32, comp);
+  writeVec(f, "/infection/already_infected_days", already_days, F64, comp);
   writeVec(f, "/infection/last_checked_time", inf_lc, F64, comp);
   writeVec(f, "/infection/cached_symptom_id", inf_csym, U16, comp);
   writeVec(f, "/infection/cached_symptom_start_time", inf_cs, F64, comp);
@@ -252,6 +267,130 @@ void writeShardVaccine(H5::H5File& f, const std::vector<uint32_t>& ord,
   writeVec(f, "/vaccine/dose_days_to_waning", d_wane, F64, comp);
   writeVec(f, "/vaccine/dose_days_to_finished", d_fin, F64, comp);
   writeVec(f, "/vaccine/dose_waning_factor", d_wfac, F64, comp);
+}
+
+// One record per person on a course, in sorted `ord` order. The regimen is
+// written by name and looked up again on restore.
+void writeShardDrugCourses(H5::H5File& f, const std::vector<uint32_t>& ord,
+                           const std::vector<Person>& people,
+                           const DrugManager* drugs, int comp) {
+  std::vector<int32_t> pid, count, priority;
+  std::vector<std::string> drug, regimen;
+  std::vector<double> start;
+  for (uint32_t idx : ord) {
+    const Person& p = people[idx];
+    if (!p.drug_courses) continue;
+    pid.push_back(p.id);
+    count.push_back(static_cast<int32_t>(p.drug_courses->courses.size()));
+    for (const auto& c : p.drug_courses->courses) {
+      drug.push_back(drugs->config().drugs.at(c.regimen->drug_index).name);
+      regimen.push_back(c.regimen->name);
+      start.push_back(c.start_day);
+      priority.push_back(c.priority);
+    }
+  }
+  f.createGroup("/drug_courses");
+  writeVec(f, "/drug_courses/person_id", pid, H5::PredType::NATIVE_INT32, comp);
+  writeVec(f, "/drug_courses/course_counts", count, H5::PredType::NATIVE_INT32,
+           comp);
+  writeStrs(f, "/drug_courses/drug_name", drug);
+  writeStrs(f, "/drug_courses/regimen_name", regimen);
+  writeVec(f, "/drug_courses/start_day", start, H5::PredType::NATIVE_DOUBLE,
+           comp);
+  writeVec(f, "/drug_courses/priority", priority, H5::PredType::NATIVE_INT32,
+           comp);
+}
+
+// Pending response requests and the days of each response's last request, in
+// sorted order. Names are written, not indices, and looked up again on restore.
+void writeShardResponses(H5::H5File& f, const ResponseRunner* runner,
+                         const DrugManager* drugs, int comp) {
+  std::vector<uint8_t> kind, gate, flags;
+  std::vector<int32_t> person, index_case, trigger_day, due, course_start,
+      anchor_day;
+  std::vector<std::string> response, drug, regimen, test;
+  std::vector<int32_t> cool_person, cool_day;
+  std::vector<std::string> cool_response;
+  if (runner) {
+    for (const auto& p : runner->sortedPending()) {
+      kind.push_back(p.kind);
+      gate.push_back(p.gate);
+      person.push_back(p.person);
+      index_case.push_back(p.index_case);
+      trigger_day.push_back(p.trigger_day);
+      due.push_back(p.due);
+      course_start.push_back(p.course_start);
+      flags.push_back(p.flags);
+      anchor_day.push_back(p.anchor_day);
+      const bool is_path = p.kind == ResponseRunner::Pending::TreatedPath;
+      response.push_back(runner->responseName(p.response));
+      drug.push_back(is_path ? drugs->config().drugs.at(p.drug).name : "");
+      regimen.push_back(
+          is_path ? drugs->config().drugs.at(p.drug).regimens.at(p.regimen).name
+                  : "");
+      test.push_back(p.kind == ResponseRunner::Pending::Result
+                         ? drugs->config().tests.at(p.test).name
+                         : "");
+    }
+    for (const auto& c : runner->sortedCooldowns()) {
+      cool_response.push_back(runner->responseName(c.response));
+      cool_person.push_back(c.person);
+      cool_day.push_back(c.day);
+    }
+  }
+  // The Contact window: one row per record, the attendees flat after them
+  std::vector<int32_t> window_day, window_count, window_attendee;
+  std::vector<uint8_t> window_slot;
+  std::vector<std::string> window_type;
+  if (runner)
+    for (const auto& r : runner->window().sortedRecords()) {
+      window_day.push_back(r.day);
+      window_slot.push_back(r.slot);
+      window_type.push_back(runner->encounterTypeName(r.type));
+      window_count.push_back(static_cast<int32_t>(r.attendees.size()));
+      window_attendee.insert(window_attendee.end(), r.attendees.begin(),
+                             r.attendees.end());
+    }
+  // This rank's counters, so a resumed run prints the totals of the whole run
+  std::vector<int64_t> counters;
+  std::vector<int32_t> no_rule_stage;
+  std::vector<int64_t> no_rule_count;
+  if (runner) {
+    counters = runner->savedCounters();
+    for (const auto& [stage, n] : runner->savedNoRule()) {
+      no_rule_stage.push_back(stage);
+      no_rule_count.push_back(n);
+    }
+  }
+  const auto I32 = H5::PredType::NATIVE_INT32;
+  const auto U8 = H5::PredType::NATIVE_UINT8;
+  f.createGroup("/case_response");
+  writeVec(f, "/case_response/counters", counters, H5::PredType::NATIVE_INT64,
+           comp);
+  writeVec(f, "/case_response/no_rule_stage", no_rule_stage, I32, comp);
+  writeVec(f, "/case_response/no_rule_count", no_rule_count,
+           H5::PredType::NATIVE_INT64, comp);
+  writeVec(f, "/case_response/window_day", window_day, I32, comp);
+  writeVec(f, "/case_response/window_slot", window_slot, U8, comp);
+  writeVec(f, "/case_response/window_count", window_count, I32, comp);
+  writeVec(f, "/case_response/window_attendee", window_attendee, I32, comp);
+  writeStrs(f, "/case_response/window_type", window_type);
+  writeVec(f, "/case_response/pending_kind", kind, U8, comp);
+  writeVec(f, "/case_response/pending_gate", gate, U8, comp);
+  writeVec(f, "/case_response/pending_person", person, I32, comp);
+  writeVec(f, "/case_response/pending_index_case", index_case, I32, comp);
+  writeVec(f, "/case_response/pending_trigger_day", trigger_day, I32, comp);
+  writeVec(f, "/case_response/pending_due", due, I32, comp);
+  writeVec(f, "/case_response/pending_course_start", course_start, I32, comp);
+  writeVec(f, "/case_response/pending_flags", flags, U8, comp);
+  writeVec(f, "/case_response/pending_anchor_day", anchor_day, I32, comp);
+  writeStrs(f, "/case_response/pending_test", test);
+  writeStrs(f, "/case_response/pending_response", response);
+  writeStrs(f, "/case_response/pending_drug", drug);
+  writeStrs(f, "/case_response/pending_regimen", regimen);
+  writeStrs(f, "/case_response/cooldown_response", cool_response);
+  writeVec(f, "/case_response/cooldown_person", cool_person, I32, comp);
+  writeVec(f, "/case_response/cooldown_day", cool_day, I32, comp);
 }
 
 // Gather + write last_processed_transition_time_ as two parallel arrays under
@@ -514,6 +653,8 @@ void Simulator::writeCheckpointRankShard(const fs::path& tmp, int rank,
   writeShardPopulation(f, ord, world_.people, *policy_manager_, comp);
   writeShardInfection(f, ord, world_.people, comp);
   writeShardVaccine(f, ord, world_.people, comp);
+  writeShardDrugCourses(f, ord, world_.people, drug_manager_.get(), comp);
+  writeShardResponses(f, response_runner_.get(), drug_manager_.get(), comp);
   writeShardFomite(f, world_.venues, comp);
 
   writeShardEpidemiology(f, epidemiology_.get(), comp);
@@ -640,6 +781,41 @@ void Simulator::writeCheckpointStateFile(const fs::path& tmp, int completed_day,
              H5::PredType::NATIVE_INT64, 0);
     writeVec(f, "/policy_triggers/unit_rows", unit_rows,
              H5::PredType::NATIVE_INT64, 0);
+  }
+  // The courses left in each stock. One number per drug, the same on every
+  // rank, so a resume at any rank count reads the same level.
+  if (response_runner_ && drug_manager_) {
+    std::vector<std::string> drug_names;
+    std::vector<int64_t> levels;
+    const auto& drugs = drug_manager_->config().drugs;
+    for (size_t d = 0; d < drugs.size(); ++d) {
+      if (!drugs[d].stock) continue;
+      drug_names.push_back(drugs[d].name);
+      levels.push_back(response_runner_->stockLevel(static_cast<int>(d)));
+    }
+    if (!drug_names.empty()) {
+      f.createGroup("/drug_stock");
+      writeStrs(f, "/drug_stock/names", drug_names);
+      writeVec(f, "/drug_stock/levels", levels, H5::PredType::NATIVE_INT64, 0);
+    }
+  }
+  // The on or off state of each response's active_when: closed, anchor day and
+  // anchor value, by response name. The same on every rank.
+  if (response_runner_) {
+    const auto states = response_runner_->activeStates();
+    if (!states.empty()) {
+      std::vector<std::string> names;
+      std::vector<int64_t> values;
+      for (const auto& s : states) {
+        names.push_back(s.response);
+        values.insert(values.end(), {s.cell.closed ? 1 : 0, s.cell.anchor_day,
+                                     s.cell.anchor_value});
+      }
+      f.createGroup("/response_triggers");
+      writeStrs(f, "/response_triggers/names", names);
+      writeVec(f, "/response_triggers/state", values,
+               H5::PredType::NATIVE_INT64, 0);
+    }
   }
   f.close();
 }

@@ -286,7 +286,8 @@ Infection::Infection(const Disease* disease, double infection_time,
                      const TransmissionRecord& transmission,
                      const WorldState* world, const std::string& venue_type,
                      int venue_id, const std::string& trajectory_key_override,
-                     const std::string& start_symptom_override)
+                     const std::string& start_symptom_override,
+                     double already_infected_days)
     : disease_(disease), infection_time_(infection_time) {
   SplitMix64 rng(random_seed);
 
@@ -300,6 +301,7 @@ Infection::Infection(const Disease* disease, double infection_time,
   trajectory_ = generateTrajectoryFromRates(
       rng, person, world, transmission, venue_type, venue_id,
       trajectory_key_override, start_symptom_override);
+  trajectory_.already_infected_days = already_infected_days;
 
   if (disease_->getTransmissionParams().mode ==
           InfectiousnessMode::TRAJECTORY_DRIVEN &&
@@ -316,6 +318,47 @@ Infection::Infection(const Disease* disease, double infection_time,
     // Applied once at creation, not per-timestep.
     max_infectiousness_ *= trajectory_.infectiousness_factor;
   }
+}
+
+TreatedPathResult Infection::applyTreatedPath(
+    const std::vector<TreatedRule>& rules, double boundary, uint64_t key,
+    int& rule_index) {
+  rule_index = -1;
+  auto& transitions = trajectory_.transitions;
+  // The stage the person is in: the last transition at or before the boundary
+  size_t current = 0;
+  for (size_t i = 0; i < transitions.size() && transitions[i].first <= boundary;
+       ++i)
+    current = i;
+  if (transitions.empty() || current + 1 >= transitions.size())
+    return TreatedPathResult::NoFuture;
+
+  const uint16_t stage = transitions[current].second;
+  for (size_t r = 0; r < rules.size() && rule_index < 0; ++r)
+    if (rules[r].if_in == stage) rule_index = static_cast<int>(r);
+  if (rule_index < 0) return TreatedPathResult::NoRule;
+
+  const TreatedRule& rule = rules[rule_index];
+  if (rule.probability < 1.0) {
+    SplitMix64 draw(mix_seed(key, 1));
+    if (!(uniform01(draw) < rule.probability))
+      return TreatedPathResult::NotDrawn;
+  }
+
+  // Keep up to the current stage; the next stage's start is where it ends
+  const double stage_end = transitions[current + 1].first;
+  transitions.resize(current + 1);
+  if (trajectory_.onset_index > static_cast<int>(current))
+    trajectory_.onset_index = -1;  // the marked stage will not be lived
+  SplitMix64 durations(mix_seed(key, 2));
+  double start = stage_end;
+  for (size_t k = 0; k < rule.then.size(); ++k) {
+    transitions.push_back({start, rule.then[k].symptom_id});
+    if (k + 1 < rule.then.size())
+      start += sampleFromDistribution(*rule.then[k].completion_time, durations);
+  }
+  last_checked_time_ = -1.0;  // the stage cache described the old path
+  return TreatedPathResult::Applied;
 }
 
 std::unique_ptr<Infection> Infection::fromCheckpoint(
@@ -434,10 +477,18 @@ void Infection::buildTransitionsFromStages(InfectionTrajectory& traj,
         break;
       }
     }
+    // A start the path does not have would place the person at its first
+    // stage without a word
+    if (traj_def.stages[start_stage_idx].symptom_tag != start_target)
+      throw std::runtime_error("trajectory '" + traj_def.selection_key +
+                               "' has no stage '" + start_target +
+                               "', so a person cannot start there");
   }
   double current_time = infection_time_;
   for (int s = start_stage_idx; s < (int)traj_def.stages.size(); ++s) {
     const auto& stage = traj_def.stages[s];
+    if (stage.onset && traj.onset_index < 0)
+      traj.onset_index = static_cast<int16_t>(s - start_stage_idx);
     traj.transitions.push_back(
         {current_time, disease_->getSymptomId(stage.symptom_tag)});
     current_time += sampleFromDistribution(stage.completion_time, rng);
@@ -515,14 +566,22 @@ void Infection::applyVaccineEfficacyShift(std::vector<double>& rates,
 }
 
 std::optional<InfectionTrajectory> Infection::tryBuildForcedTrajectory(
-    const std::string& key, SplitMix64& rng) {
+    const std::string& key, const std::string& start_symptom_override,
+    SplitMix64& rng) {
   const auto& trajectories = disease_->getTrajectories();
-  for (const auto& traj_def : trajectories) {
+  for (size_t i = 0; i < trajectories.size(); ++i) {
+    const auto& traj_def = trajectories[i];
     if (traj_def.selection_key == key) {
       InfectionTrajectory traj;
       traj.infection_time = infection_time_;
+      traj.trajectory_index = static_cast<int32_t>(i);
+      // A start stated by the caller wins over the Trajectory's own, as it
+      // does for a path drawn from the rates
       buildTransitionsFromStages(traj, traj_def,
-                                 traj_def.start_stage.value_or(""), rng);
+                                 !start_symptom_override.empty()
+                                     ? start_symptom_override
+                                     : traj_def.start_stage.value_or(""),
+                                 rng);
       traj.infectiousness_factor = traj_def.infectiousness_factor;
       return traj;
     }
@@ -535,32 +594,31 @@ InfectionTrajectory Infection::generateTrajectoryFromRates(
     const TransmissionRecord& transmission, const std::string& venue_type,
     int venue_id, const std::string& trajectory_key_override,
     const std::string& start_symptom_override) {
-  if (!person) {
-    std::cerr
-        << "WARNING: person pointer is null in generateTrajectoryFromRates"
-        << std::endl;
-    InfectionTrajectory traj;
-    traj.infection_time = infection_time_;
-    return traj;
-  }
+  if (!person)
+    throw std::runtime_error(
+        "Infection for disease '" + disease_->getName() +
+        "' was built with no person, so no path can be chosen for it");
 
   InfectionTrajectory traj;
   traj.infection_time = infection_time_;
 
   const auto& trajectories = disease_->getTrajectories();
-  if (trajectories.empty()) {
-    std::cerr << "WARNING: No trajectories defined for disease: "
-              << disease_->getName() << std::endl;
-    return traj;
-  }
+  if (trajectories.empty())
+    throw std::runtime_error("disease '" + disease_->getName() +
+                             "' defines no Trajectories, so an infection "
+                             "has no path to follow");
 
   if (!trajectory_key_override.empty()) {
-    if (auto forced = tryBuildForcedTrajectory(trajectory_key_override, rng)) {
+    if (auto forced = tryBuildForcedTrajectory(trajectory_key_override,
+                                               start_symptom_override, rng)) {
       return std::move(*forced);
     }
-    std::cerr << "WARNING: trajectory_key_override '" << trajectory_key_override
-              << "' not found; falling back to rate-based selection."
-              << std::endl;
+    std::string known;
+    for (const auto& t : trajectories)
+      known += (known.empty() ? "" : ", ") + t.selection_key;
+    throw std::runtime_error("trajectory_key '" + trajectory_key_override +
+                             "' names no Trajectory of disease '" +
+                             disease_->getName() + "'. Known: " + known);
   }
 
   InfectionContext infection_ctx =
@@ -574,6 +632,7 @@ InfectionTrajectory Infection::generateTrajectoryFromRates(
 
   const auto& final_def = trajectories[selected_idx];
   traj.infectiousness_factor = final_def.infectiousness_factor;
+  traj.trajectory_index = selected_idx;
   // start_symptom_override (from seeding) takes priority over the trajectory's
   // start_stage field.
   const std::string start_target = !start_symptom_override.empty()

@@ -128,6 +128,11 @@ class WorldState {
   std::vector<uint16_t> schedule_counts;
   size_t num_day_types = 0;
 
+  // Simulation time now, in days. The simulator sets it at the start of a day
+  // and again at the daily pass (the end of that day). Selection properties
+  // that count days from an event read it.
+  double clock = 0.0;
+
   // Venues & Subsets
   std::vector<Subset> subsets;
   std::vector<PersonId> subset_members;

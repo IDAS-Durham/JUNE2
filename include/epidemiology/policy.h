@@ -23,6 +23,7 @@ namespace june {
 
 // Forward declarations
 class Disease;
+class DrugManager;
 
 // =============================================================================
 // Activity Exemption - Specific conditions to exempt an activity
@@ -458,7 +459,8 @@ struct SymptomPolicy {
 
   void resolve(const WorldState& world, const Disease& disease) {
     for (auto& crit : applies_to) {
-      crit.resolveOrThrow(world, "symptom policy '" + name + "' applies_to");
+      crit.resolveFixedOrThrow(world,
+                               "symptom policy '" + name + "' applies_to");
     }
 
     // Intern action
@@ -505,7 +507,8 @@ struct TemporalPolicy {
 
   void resolve(const WorldState& world) {
     for (auto& crit : applies_to) {
-      crit.resolveOrThrow(world, "temporal policy '" + name + "' applies_to");
+      crit.resolveFixedOrThrow(world,
+                               "temporal policy '" + name + "' applies_to");
     }
     action.resolve(world, name);
   }
@@ -603,6 +606,10 @@ class PolicyManager {
   void addTransmissionEffect(PolicyTransmissionEffect effect) {
     transmission_effects_.push_back(std::move(effect));
   }
+
+  // Drug courses cut onward transmission through the same modifier table, so
+  // set this before initializeTransmissionModifiers.
+  void setDrugManager(DrugManager* drugs) { drugs_ = drugs; }
 
   void initializeTransmissionModifiers(const Disease& disease,
                                        double current_time);
@@ -750,6 +757,8 @@ class PolicyManager {
   TransmissionModifierTable transmission_modifier_table_;
   bool transmission_modifiers_initialized_ = false;
   size_t transmission_mode_count_ = 0;
+  DrugManager* drugs_ = nullptr;
+  double last_drug_day_ = -1.0;
   // Policies of each kind whose window holds the current time; a change marks
   // a window edge.
   struct PolicyWindowBits {

@@ -50,6 +50,12 @@ class EventLogger {
                                uint64_t group_id);
   void logFollow(PersonId host, PersonId follower, double time, uint8_t rule_id,
                  int slot);
+  void logTest(PersonId person_id, uint16_t test_id, uint16_t response_id,
+               double sample_time, double result_time, bool infected,
+               bool positive, bool delivered);
+  void logTreatedPath(PersonId person_id, uint16_t stage, uint16_t rule_index,
+                      double time, uint16_t drug_id, uint16_t regimen_id,
+                      uint8_t moment);
   // The counts are whole-world totals that every rank already holds, and the
   // logger does not know its rank. Per-rank files are concatenated when they
   // are merged, so a caller that logged on every rank would write each row once
@@ -98,7 +104,8 @@ class EventLogger {
            hospital_admissions_.size() + icu_admissions_.size() +
            hospital_discharges_.size() + vaccinations_.size() +
            relationships_.size() + coordinated_encounters_.size() +
-           follows_.size() + campaign_days_.size();
+           follows_.size() + campaign_days_.size() + treated_paths_.size() +
+           tests_.size();
   }
 
   size_t getInfectionCount() const { return infections_.size(); }
@@ -114,6 +121,11 @@ class EventLogger {
   size_t getHospitalDischargeCount() const {
     return hospital_discharges_.size();
   }
+  size_t getTreatedPathCount() const { return treated_paths_.size(); }
+  const std::vector<TreatedPathEvent>& getTreatedPathEvents() const {
+    return treated_paths_;
+  }
+  const std::vector<TestEvent>& getTestEvents() const { return tests_; }
   size_t getVaccinationCount() const { return vaccinations_.size(); }
   const std::vector<CampaignDayEvent>& getCampaignDayEvents() const {
     return campaign_days_;
@@ -142,6 +154,8 @@ class EventLogger {
   std::vector<RelationshipEvent> relationships_;
   std::vector<CoordinatedEncounterEvent> coordinated_encounters_;
   std::vector<FollowEvent> follows_;
+  std::vector<TreatedPathEvent> treated_paths_;
+  std::vector<TestEvent> tests_;
   std::vector<CampaignDayEvent> campaign_days_;
 
   std::vector<size_t> scheduled_encounters_;  // per day type index

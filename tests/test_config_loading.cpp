@@ -141,6 +141,31 @@ TEST_CASE("ConfigLoader - Vaccine dose onset") {
     CHECK_THROWS_WITH(load(fields), doctest::Contains("days_to_effective 14"));
   }
 
+  SUBCASE("milestones out of order throw and name the fields") {
+    const auto misordered = [&](const std::string& effective,
+                                const std::string& waning,
+                                const std::string& finished) {
+      return std::vector<std::string>{
+          "days_to_effective: " + effective, "days_to_waning: " + waning,
+          "days_to_finished: " + finished};
+    };
+    // effective after waning
+    auto fields = misordered("120", "100", "200");
+    CHECK_THROWS_WITH(load(fields),
+                      doctest::Contains("vaccine 'TestVax' dose 1"));
+    CHECK_THROWS_WITH(load(fields), doctest::Contains("days_to_effective"));
+    CHECK_THROWS_WITH(load(fields), doctest::Contains("days_to_waning"));
+    // waning after finished
+    fields = misordered("14", "250", "200");
+    CHECK_THROWS_WITH(load(fields), doctest::Contains("days_to_waning"));
+    CHECK_THROWS_WITH(load(fields), doctest::Contains("days_to_finished"));
+    // finished before effective
+    fields = misordered("14", "14", "10");
+    CHECK_THROWS_WITH(load(fields), doctest::Contains("days_to_finished"));
+    // equal neighbours are allowed
+    CHECK_NOTHROW(load(misordered("14", "14", "14")));
+  }
+
   SUBCASE("a negative onset throws and names the value") {
     auto fields = timing;
     fields.push_back("days_to_onset: -1");

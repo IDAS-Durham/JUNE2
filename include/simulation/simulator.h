@@ -17,10 +17,12 @@
 #include "core/world_state.h"
 #include "epidemiology/calendar_event.h"
 #include "epidemiology/disease.h"
+#include "epidemiology/drug_manager.h"
 #include "epidemiology/epidemiology.h"
 #include "epidemiology/infection_seed.h"
 #include "epidemiology/interaction_manager.h"
 #include "epidemiology/policy.h"
+#include "epidemiology/response_runner.h"
 #include "epidemiology/vaccination_manager.h"
 #include "loaders/disease_loader.h"
 #include "loaders/policy_loader.h"
@@ -65,6 +67,8 @@ class Simulator {
 
   // Get policy manager for external access (per-person policy state, freezes)
   PolicyManager& getPolicyManager() { return *policy_manager_; }
+  DrugManager* getDrugManager() { return drug_manager_.get(); }
+  ResponseRunner* getResponseRunner() { return response_runner_.get(); }
 
   // Write a checkpoint of all mutable simulation state (P3). Atomic: state
   // is written into "<root>.tmp/", then renamed; manifest.yaml is written
@@ -107,6 +111,10 @@ class Simulator {
   // Interaction and transmission management
   std::unique_ptr<InteractionManager> interaction_manager_;
   std::unique_ptr<VaccinationManager> vaccination_manager_;
+  // Null when the run has no case_response_file
+  std::unique_ptr<DrugManager> drug_manager_;
+  // Null unless the case response file has responses
+  std::unique_ptr<ResponseRunner> response_runner_;
   std::unique_ptr<CoordinatedEncounterManager> coordinated_encounter_manager_;
 
   std::unique_ptr<CompartmentalModelManager> compartmental_model_manager_;
@@ -180,6 +188,9 @@ class Simulator {
   // slot is already settled. A scenario may configure several rules at once;
   // each keeps its own binding state and they are applied in config order.
   void injectFollowsIntoSlot(int time_slot_index);
+  // After the follow step: write down who was at each encounter that went
+  // ahead, from where people finally are, into the Contact window
+  void recordEncounterAttendance();
 
   // One rule's binding state. follower_host maps a follower to the host it
   // shadows; active_hosts is the set of hosts currently bound (for a stochastic
@@ -195,6 +206,10 @@ class Simulator {
     int follow_day = -1;
   };
   std::vector<FollowRuntime> follow_state_;
+  // This slot's encounters that went ahead and the followers a rule placed,
+  // for the Contact window. Empty unless some response reads the window.
+  std::vector<InjectedEncounter> slot_injected_;
+  std::vector<FollowerPlacement> follow_placed_;
 
   // Form one follow rule's bindings for this slot and find where its hosts are.
   // committed_followers accumulates across rules in config order: everyone an
@@ -285,6 +300,8 @@ class Simulator {
   // Per-rank manager state (lpt, frozen_states) is overlaid from the shards,
   // not from here.
   void restoreCheckpointStateFile(const std::filesystem::path& cp);
+  void restoreDrugStock(const std::filesystem::path& cp);
+  void restoreActiveWhen(const std::filesystem::path& cp);
 
   // Throw if --days / end_date leaves nothing to simulate after a resume.
   // --days is anchored to the ORIGINAL start_date, not the checkpoint, so a

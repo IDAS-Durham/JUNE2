@@ -119,6 +119,27 @@ TEST_CASE("Simulator run() multi-day smoke test") {
   std::remove("test_sim_run.h5");
 }
 
+TEST_CASE("The clock selections read follows the days, with no case response") {
+  WorldState world;
+  buildSmallWorld(world);
+  Config config = makeSmallWorldConfig(world, "2020-01-04");
+  // Recovered half a day into day 0
+  world.people[0].immunity.natural_acquisition_time = 0.5;
+  Simulator sim(world, config, nullptr,
+                "tests/configs/simulator_infection_seeds.yaml",
+                "test_sim_clock.h5");
+  REQUIRE_FALSE(sim.getResponseRunner());
+  REQUIRE_NOTHROW(sim.run());
+  // The last day simulated is day 2, so the recovery was at least 1.5 days ago
+  SelectionCriterion recent;
+  recent.property_path = "days_since_recovery";
+  recent.operator_type = ">=";
+  recent.value = PropertyValue(1.5);
+  recent.resolveOrThrow(world, "test");
+  CHECK(recent.evaluate(world.people[0], &world));
+  std::remove("test_sim_clock.h5");
+}
+
 TEST_CASE("Every infected person has exactly one /lookups/people row") {
   // Nobody keeps immunity, so people are infected again and again, and a
   // one record buffer flushes after every slot. A flush then often holds only
