@@ -1,0 +1,350 @@
+# Case response for the showcase scenario. Built up stage by stage: this file
+# holds drugs, tests, contact categories and responses so far. A key for
+# something the engine does not run yet is refused by the loader.
+#
+# A drug is one product with named regimens. A regimen has the milestone shape
+# of a vaccine dose, without a waning factor: nothing before days_to_onset, a
+# ramp up to the peak at days_to_effective, the peak until days_to_waning, a fall
+# to nothing at days_to_finished, and no effect from then on.
+#
+#   infection_efficacy       susceptibility cut, per disease and age band, the
+#                            same forms as a vaccine dose
+#   infectiousness_efficacy  cut on onward transmission: one number for every
+#                            transmission mode, or a map of mode name to number
+#   treated_paths            what an infected person does next, by the stage
+#                            they are in when the course takes effect
+#   compatible_with          other drugs this regimen may run beside. Both sides
+#                            have to list each other
+#
+# Disease names, mode names and stage names are checked against disease.yaml.
+
+drugs:
+    antiviral:
+        # A limited supply: this many courses to begin with, and a delivery of
+        # more on every seventh day. Courses nobody took carry over. Every
+        # response that gives the drug must be in priority, which serves them
+        # in that order, one fully before the next gets any. Inside a response
+        # the earliest request goes first and ties are drawn by a keyed draw
+        # every rank agrees on. A request that finds the pile empty waits for up
+        # to max_wait_days of its action, then expires and is counted. Leave
+        # stock out for an unlimited supply
+        stock:
+            initial: 20000
+            resupply: {courses: 2000, per_days: 7}
+            priority: [treat_confirmed, offer_confirmed_household, offer_close_contacts, offer_workplace_school]
+        regimens:
+            post_exposure:
+                days_to_onset: 1
+                days_to_effective: 1
+                days_to_waning: 10
+                days_to_finished: 10
+                infection_efficacy:
+                    covid19: {"0-17": 0.5, "18-64": 0.6, "65-120": 0.4}
+                infectiousness_efficacy:
+                    respiratory: 0.5
+                    physical_contact: 0.5
+                    fomite: 0.5
+                treated_paths:
+                    covid19:
+                        - if_in: exposed
+                          probability: 0.3
+                          then: [{stage: recovered}]
+            treatment:
+                days_to_onset: 1
+                days_to_effective: 2
+                days_to_waning: 5
+                days_to_finished: 5
+                infectiousness_efficacy: 0.3
+                treated_paths:
+                    covid19:
+                        - if_in: mild
+                          then: [{stage: recovered}]
+                        - if_in: hospitalised
+                          then:
+                              - stage: mild
+                                completion_time: {type: constant, value: 8}
+                              - stage: recovered
+
+# A test has a specificity, the days from sample to result, and a sensitivity
+# curve over days since infection with the shape of a vaccine dose: nothing
+# before days_to_onset, a ramp to the peak at days_to_effective, the peak until
+# days_to_waning, and a fall to after_finished (0 when left out) at
+# days_to_finished. A person who is infected tests positive with the curve's
+# value, times the test_height of their path in disease.yaml. A person who was
+# never infected tests positive with probability 1 - specificity. Someone who has
+# recovered is read from the record of their last infection, and a person who is
+# infected again from the infection they have now.
+#
+# The sample is taken at the end of the day the last gate is passed, and the
+# result is decided then from the person's state at that moment. It comes back
+# result_days_after days later (every step costs at least a day). Someone who
+# died before the result day has their result dropped and counted.
+
+tests:
+    pcr:
+        specificity: 0.99
+        result_days_after: 1
+        sensitivity:
+            peak: 0.9
+            days_to_onset: 1
+            days_to_effective: 3
+            days_to_waning: 10
+            days_to_finished: 20
+            after_finished: 0.1
+
+# A contact category is a named list of links. A link says two people are in
+# contact when both are registered to the same venue for the named activity.
+# Only venues held whole by one rank can be linked for now. The activity must
+# have a fixed venue for its people, so a venue made on the fly cannot be one.
+#
+#   shared_venue     an activity name from the world
+#   max_group_size   required. No counted venue may hold more people than this,
+#                    or the run stops at startup. Everyone in a venue is a
+#                    contact, so a limit keeps an offer from reaching a crowd
+#   venue_types      optional list of venue types. Only venues of those types
+#                    count. In this world "residence" is also a student dorm
+#                    block of 2,969 people, so the link names household
+
+#
+# Two more kinds of link, for close contact tracing.
+#
+#   network                  the person's partners in a named network. A
+#                            standing link with no time dimension
+#   coordinated_encounters   a list of encounter names and a required
+#                            lookback_days. Everyone who attended an encounter of
+#                            one of those types with the person, on a day within
+#                            lookback_days before the day the lookback counts
+#                            back from (the onset for a response with
+#                            lookback_from: onset, else the day it fired). Who
+#                            attended is what happened, after follow rules have
+#                            moved people: a person a follow rule took elsewhere
+#                            was not there, and a follower who went along with an
+#                            attendee was, as a contact of that group only
+#
+# A shared venue link may reach a venue another rank owns, such as a workplace
+# or a school: the members are asked for from the owning rank during the daily
+# pass, so the result is the same at any rank count. max_group_size is checked
+# at startup over every venue of the link, with people added up over the ranks.
+# primary_activity is a person's workplace or school, and its venues are fixed,
+# so it can be linked. The venue types below are the real groups of that
+# activity. Leisure and medical_facility use venues made on the fly, and commute
+# is a transport line, so a link on one of them stops the run at startup.
+#
+# contact_history_days (optional, top level) keeps more days of attendance than
+# the least the responses need, which is worked out at startup and printed. It
+# may only raise that. A lookback that still reaches past what is kept is counted
+# in the run summary.
+
+contact_categories:
+    household:
+        links:
+            - {shared_venue: residence, max_group_size: 240, venue_types: [household]}
+    workplace_and_school:
+        links:
+            - {shared_venue: primary_activity, max_group_size: 60, venue_types: [office, care_home, classroom, uni_groups_by_year]}
+    close_contacts:
+        links:
+            - {coordinated_encounters: [couple_time, social_encounters, gym_buddies], lookback_days: 5}
+            - {network: friendships}
+
+# A response says when something happens to a person, who is affected, what they
+# must pass, and what is then done.
+#
+#   when: {enters: [...]}  fires once per infection, the first time the person
+#                          enters any of the listed stages (the stage they are
+#                          placed in at infection counts)
+#   subjects: self         the person who entered the stage
+#   subjects: {contacts: <category>, selection: [...]}
+#                          the other people the category links to the person
+#                          who entered the stage. Each is a separate subject,
+#                          and the gates, cooldown and action run on them. The
+#                          optional selection is checked on the contact when
+#                          the first gate is decided, with the same filters as
+#                          a vaccine tier. days_since_recovery counts days from
+#                          the end of a person's last infection, and matches
+#                          nobody who never recovered. The optional exclude is
+#                          a second filter: a contact who matches all of it is
+#                          left out, so "not recently recovered" is
+#                          exclude: [days_since_recovery < 30], and a person
+#                          who never recovered is kept
+#   gates                  steps a person must pass in order. Each has an
+#                          optional probability (a number, filter rows or a CSV
+#                          file, as in a vaccine uptake) and days_after, the wait
+#                          before the step is decided. Every step costs at least
+#                          a day, so 0 and 1 both mean the next day
+#   action                 give_drug starts a course of the named regimen. A
+#                          person on an active course of the drug is not given
+#                          another, and that is counted
+#   priority               lowest number first when two responses ask for one
+#                          person on the same day. Each response has its own
+#   cooldown_days          a person this response asked for less than this many
+#                          days ago is skipped and counted
+
+# Testing and what follows a positive result.
+#
+#   action: {request_test: {test: <name>}}  takes a sample of the person
+#   when: {test_positive: {requested_by: [...]}}
+#                          fires when a positive result returns, for a test one
+#                          of the listed responses requested, or requested_by:
+#                          any. requested_by is required, so one forgotten key
+#                          cannot start a response from every test
+#   trace_if_dead: true    a positive result for someone who has died still
+#                          starts the response for their contacts. Left out, the
+#                          result is dropped and counted
+#   subjects.lookback_from: onset
+#   subjects.if_no_onset   the day a lookback counts back from when the person
+#                          has no onset: sample_day, or response_day. The anchor
+#                          is carried with each request. A household link has no
+#                          time dimension, so nothing reads it yet
+#
+# The responses below test people who feel ill or are admitted, treat those who
+# test positive, and offer the household of a confirmed case the post exposure
+# regimen. An earlier scenario that treats and offers straight away on entering
+# mild is kept at the bottom, to use in place of these.
+
+responses:
+    test_symptomatic:
+        when: {enters: [mild]}
+        subjects: self
+        gates:
+            - {probability: 0.5, days_after: 1}
+        action: {request_test: {test: pcr}}
+        priority: 1
+        cooldown_days: 14
+
+    test_admitted:
+        when: {enters: [hospitalised]}
+        subjects: self
+        action: {request_test: {test: pcr}}
+        priority: 2
+        cooldown_days: 14
+
+    treat_confirmed:
+        when: {test_positive: {requested_by: [test_symptomatic, test_admitted]}}
+        subjects: self
+        action: {give_drug: {drug: antiviral, regimen: treatment, max_wait_days: 3}}
+        priority: 3
+        cooldown_days: 14
+
+    offer_confirmed_household:
+        when: {test_positive: {requested_by: any}}
+        subjects:
+            contacts: household
+            lookback_from: onset
+            if_no_onset: sample_day
+            exclude:
+                - {property: days_since_recovery, operator: "<", value: 30}
+        gates:
+            - {probability: 0.4, days_after: 1}
+        action: {give_drug: {drug: antiviral, regimen: post_exposure, max_wait_days: 2}}
+        trace_if_dead: true
+        priority: 4
+        cooldown_days: 14
+
+# Offer the post exposure regimen to the close contacts of a confirmed case: the
+# people at an encounter with them in the five days before their onset, and their
+# friends. The household offer above has the lower priority number, so a person
+# who is both is asked by it first and the second request is blocked by the
+# course.
+
+    offer_close_contacts:
+        when: {test_positive: {requested_by: any}}
+        subjects:
+            contacts: close_contacts
+            lookback_from: onset
+            if_no_onset: sample_day
+        gates:
+            - {probability: 0.4, days_after: 1}
+        action: {give_drug: {drug: antiviral, regimen: post_exposure, max_wait_days: 2}}
+        priority: 5
+        cooldown_days: 14
+        # Contact tracing of this kind only runs while intensive care is under
+        # strain. active_when is the trigger form a Policy uses, on a metric
+        # declared in policies.yaml. It switches on when icu_now reaches
+        # activate_at and off when it falls to deactivate_at. While it is off the
+        # response still fires, asks for nothing, and the run summary counts each
+        # skip. A change holds from the next day.
+        active_when: {metric: icu_now, activate_at: 40, deactivate_at: 15}
+
+# Offer the same regimen to the people who share a workplace or a school with a
+# confirmed case. Workplaces and schools are held by other ranks than many of
+# their members, so this is the response that needs the cross rank lookup.
+
+    offer_workplace_school:
+        when: {test_positive: {requested_by: any}}
+        subjects:
+            contacts: workplace_and_school
+        gates:
+            - {probability: 0.4, days_after: 1}
+        action: {give_drug: {drug: antiviral, regimen: post_exposure, max_wait_days: 1}}
+        trace_if_dead: true
+        priority: 6
+        cooldown_days: 14
+        active_when: {metric: icu_now, activate_at: 40, deactivate_at: 15}
+
+# Routine testing of a group. On every seventh day each person aged 65 or over
+# is reached once, on a day of the week drawn from their id, so the same people
+# are reached on the same days at any rank count. A third of them take the
+# test. A positive result starts the household, close contact and workplace
+# offers above like any other positive, a false one included. For everyone on
+# the same day of the period, add same_day: true to every_days. group: {} with
+# no selection is everyone.
+
+    routine_test_elderly:
+        when: {every_days: {period: 7}}
+        subjects:
+            group:
+                selection:
+                    - {property: age, operator: ">=", value: 65}
+        gates:
+            - {probability: 0.3}
+        action: {request_test: {test: pcr}}
+        priority: 7
+        cooldown_days: 5
+
+# Earlier scenario, with no tests: treat 50% of people who feel ill, and offer
+# 40% of their household the post exposure regimen. Use these two in place of
+# the live responses above, and change the stock priority list of the antiviral
+# to name them, since every response that gives a stocked drug must be in it.
+#
+#    treat_symptomatic:
+#        when: {enters: [mild]}
+#        subjects: self
+#        gates:
+#            - {probability: 0.5, days_after: 1}
+#        action: {give_drug: {drug: antiviral, regimen: treatment}}
+#        priority: 1
+#        cooldown_days: 14
+#
+#    # Offer the post exposure regimen to the household of a symptomatic case,
+#    # 40% of them, leaving out anyone who recovered in the last 30 days. The
+#    # household of a person who enters mild is everyone else in their household
+#    # venue.
+#    offer_household:
+#        when: {enters: [mild]}
+#        subjects:
+#            contacts: household
+#            exclude:
+#                - {property: days_since_recovery, operator: "<", value: 30}
+#        gates:
+#            - {probability: 0.4, days_after: 1}
+#        action: {give_drug: {drug: antiviral, regimen: post_exposure}}
+#        priority: 2
+#        cooldown_days: 14
+#
+#    # The same offer limited to household members with a risk property. Use it
+#    # in place of offer_household, not beside it: one course of the drug per
+#    # person is all the engine allows, so the second request would be blocked.
+#    #
+#    # offer_household_risk:
+#    #     when: {enters: [mild]}
+#    #     subjects:
+#    #         contacts: household
+#    #         selection:
+#    #             - {property: "properties.comorbidities", operator: contains, value: "immunosuppression"}
+#    #     gates:
+#    #         - {probability: 0.4, days_after: 1}
+#    #     action: {give_drug: {drug: antiviral, regimen: post_exposure}}
+#    #     priority: 2
+#    #     cooldown_days: 14
+

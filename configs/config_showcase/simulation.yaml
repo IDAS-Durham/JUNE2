@@ -1,0 +1,86 @@
+# Showcase scenario: County Durham, spring 2020.
+#
+# This scenario is built to exercise as many configuration options as the
+# engine reads, so each file is a worked example and not a calibrated model.
+# It runs on worlds/world_state.h5:
+#
+#   ./build/disease_sim --world worlds/world_state.h5 \
+#       --config configs/config_showcase/simulation.yaml
+#
+# Only keys the loaders actually read are used here. Keys that are accepted by
+# the YAML parser but never consulted by the engine are left out on purpose.
+
+time:
+    # day_type_cycle in schedules.yaml is positional (sim_day % 7), so this has
+    # to be a Monday. End date is exclusive: 13 whole weeks, 91 days.
+    #   day 0   Mon 2 Mar   first seeds
+    #   day 14  Mon 16 Mar  first temporary policy window opens
+    #   day 35  Mon 6 Apr   vaccine campaign opens
+    #   day 91  Mon 1 Jun   run stops
+    start_date: "2020-03-02"
+    end_date: "2020-06-01"
+
+config_paths:
+    disease_file: "configs/config_showcase/disease.yaml"
+    contact_matrices_file: "configs/config_showcase/contact_matrices.yaml"
+    schedules_file: "configs/config_showcase/schedules.yaml"
+    vaccines_file: "configs/config_showcase/vaccines.yaml"
+    activity_preferences_file: "configs/config_showcase/activity_preferences.yaml"
+    coordinated_encounters_file: "configs/config_showcase/coordinated_encounters.yaml"
+    performance_file: "configs/config_showcase/performance.yaml"
+    parallel_file: "configs/config_showcase/parallel.yaml"
+    policies_file: "configs/config_showcase/policies.yaml"
+    # Drugs, and later tests and responses. Leave this line out to run without.
+    case_response_file: "configs/config_showcase/case_response.yaml"
+    infection_seeds_file: "configs/config_showcase/infection_seeds.yaml"
+    # Calendar events: a dated event that sends the people of a catchment area
+    # onto a temporary schedule. Venues for the event come from the on-the-fly
+    # allocator below.
+    calendar_events_file: "configs/config_showcase/calendar_events.csv"
+    calendar_event_catchment_rules_file: "configs/config_showcase/catchment_rules.csv"
+    on_the_fly_venues_file: "configs/config_showcase/on_the_fly_venues.yaml"
+    # compartmental_model_sidecar is the one path left out. It needs a compiled
+    # plugin library, and a run with a sidecar cannot be checkpointed.
+
+random_seed: 12345
+
+# Prints the peak rescale of every infectiousness curve at load time.
+verbose: true
+
+output:
+    stats_interval_days: 1
+    # "none", "all" or "infected_only" for the two lookup tables below.
+    save_full_person_details: infected_only
+    save_person_activities: infected_only
+    compression_level: 6
+    flush_interval_days: 7
+    max_event_buffer_size: 100000
+    save_population_summary: true
+    # The coordinated encounter log is the largest dataset in the events file.
+    # Encounters still drive transmission with this off.
+    save_coordinated_encounters: true
+    # At most four person properties are stored with the population summary.
+    # Every name listed here must be a person property of the world, or the
+    # run stops with an error. Only the default list skips names a world lacks.
+    # Each person stores a code that points into a table of that property's
+    # values, saved next to the summary.
+    summary_properties: [work_mode, ethnicity, comorbidities]
+
+# Venue types whose riders are split into runtime groups each slot (carriages,
+# buses). Group count is max(1, ceil(riders / target_group_size)), so it scales
+# with demand. Types the world does not have are ignored.
+partial_presence:
+    enabled_venue_types:
+        train_line: {target_group_size: 100}
+        bus_line: {target_group_size: 50}
+
+# Checkpoint and restart. Resume with
+#   --restart-from runs/<run-id>/checkpoints/latest
+# on_dates wins over every_n_days when both are given, and a notice is printed.
+# Use null for the one you are not using.
+checkpoint:
+    enabled: true
+    output_dir: checkpoints/
+    every_n_days: null     # e.g. 28 for one checkpoint every four weeks
+    on_dates: ["2020-04-06", "2020-05-04"]
+    keep_last: 2
