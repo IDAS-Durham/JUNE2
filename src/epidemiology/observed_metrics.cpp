@@ -28,6 +28,15 @@ struct SourceDef {
   bool (*counts)(const Observation& obs, uint16_t stage_id);
 };
 
+// Entering the stage: placed in it at infection, or moved into it from another
+// stage. Going from the stage to itself is not an admission.
+bool isAdmission(const Observation& obs, uint16_t stage_id) {
+  if (obs.symptom_id != stage_id) return false;
+  return obs.kind == ObservationKind::Start ||
+         (obs.kind == ObservationKind::Transition &&
+          obs.previous_symptom_id != stage_id);
+}
+
 const SourceDef kSources[] = {
     // Every infected person, present now.
     {"infection", false, false,
@@ -48,13 +57,9 @@ const SourceDef kSources[] = {
     // People entering the named stage: placed in it at the moment of
     // infection, or moved into it from another stage. Going from the stage to
     // itself is not an admission.
-    {"stage_admission", true, true,
-     [](const Observation& obs, uint16_t stage_id) {
-       if (obs.symptom_id != stage_id) return false;
-       return obs.kind == ObservationKind::Start ||
-              (obs.kind == ObservationKind::Transition &&
-               obs.previous_symptom_id != stage_id);
-     }},
+    {"stage_admission", true, true, isAdmission},
+    // The same entries, counted for the day just ended only.
+    {"stage_admission_today", false, true, isAdmission},
 };
 
 std::string joinNames(const std::vector<std::string>& names) {

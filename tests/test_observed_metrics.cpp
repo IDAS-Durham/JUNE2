@@ -129,6 +129,36 @@ TEST_CASE(
   CHECK(m.value("entered_severe") == 2);
 }
 
+TEST_CASE(
+    "ObservedMetrics - stage_admission_today counts one day and starts over") {
+  WorldState world;
+  const Disease disease = makeMetricDisease();
+  ObservedMetrics m;
+  m.declare("today", cfg("stage_admission_today", "world", "", "severe"));
+  m.declare("total", cfg("stage_admission", "world", "", "severe"));
+  m.resolve(world, disease);
+  m.require("today");
+  m.require("total");
+  CHECK_FALSE(m.isCumulative("today"));  // so a trigger on it uses deactivate_at
+  const Person person{};
+
+  m.onInfection(person, 2);
+  m.onTransition(person, 1, 2);
+  m.onTransition(person, 2, 2);  // staying is not entering
+  m.reduce();
+  CHECK(m.value("today") == 2);
+  CHECK(m.value("total") == 2);
+
+  m.onTransition(person, 1, 2);
+  m.reduce();
+  CHECK(m.value("today") == 1);  // yesterday's two are gone
+  CHECK(m.value("total") == 3);
+
+  m.reduce();  // a day with no admissions
+  CHECK(m.value("today") == 0);
+  CHECK(m.value("total") == 3);
+}
+
 TEST_CASE("ObservedMetrics - resolve rejects unknown names") {
   WorldState world;
   world.activity_names = {"residence", "school"};

@@ -20,13 +20,15 @@
 #            stage            infected people in the named stage now (current)
 #            death            deaths so far (cumulative)
 #            stage_admission  entries into the named stage so far (cumulative)
+#            stage_admission_today  entries into the named stage on the day
+#                             just ended (current)
 #   scope    world            one total
 #            venue            one count per venue, over the people registered to
 #                             it for `activity`
 #            parent_venue     as venue, pooled by parent (school over its
 #                             classrooms, company over its offices)
 #   activity required for venue and parent_venue, not allowed for world
-#   stage    a symptom tag, required by stage and stage_admission only
+#   stage    a symptom tag, required by stage and both admission sources only
 #
 # Counts are read once a day after the last slot and act from the next day.
 observed_metrics:
