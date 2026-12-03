@@ -210,6 +210,23 @@ inline H5::CompType test() {
   return type;
 }
 
+inline H5::CompType drugCourse() {
+  H5::CompType type(sizeof(DrugCourseEvent));
+  type.insertMember("person_id", HOFFSET(DrugCourseEvent, person_id),
+                    H5::PredType::NATIVE_INT);
+  type.insertMember("drug_id", HOFFSET(DrugCourseEvent, drug_id),
+                    H5::PredType::NATIVE_UINT16);
+  type.insertMember("regimen_id", HOFFSET(DrugCourseEvent, regimen_id),
+                    H5::PredType::NATIVE_UINT16);
+  type.insertMember("start_time", HOFFSET(DrugCourseEvent, start_time),
+                    H5::PredType::NATIVE_DOUBLE);
+  type.insertMember("response_id", HOFFSET(DrugCourseEvent, response_id),
+                    H5::PredType::NATIVE_UINT16);
+  type.insertMember("infected", HOFFSET(DrugCourseEvent, infected),
+                    H5::PredType::NATIVE_UINT8);
+  return type;
+}
+
 inline H5::CompType campaignDay() {
   H5::CompType type(sizeof(CampaignDayEvent));
   type.insertMember("day", HOFFSET(CampaignDayEvent, day),

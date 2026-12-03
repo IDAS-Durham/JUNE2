@@ -174,7 +174,12 @@ contact_categories:
 #                          a day, so 0 and 1 both mean the next day
 #   action                 give_drug starts a course of the named regimen. A
 #                          person on an active course of the drug is not given
-#                          another, and that is counted
+#                          another, and that is counted. Each course started is
+#                          a row of /events/drug_courses: person_id, drug_id,
+#                          regimen_id, start_time (the day it acts from),
+#                          response_id, and infected (1 when the person had an
+#                          infection when given it). The ids are positions in
+#                          this file
 #   priority               lowest number first when two responses ask for one
 #                          person on the same day. Each response has its own
 #   cooldown_days          a person this response asked for less than this many

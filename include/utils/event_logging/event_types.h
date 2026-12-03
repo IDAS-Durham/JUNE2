@@ -202,6 +202,22 @@ struct TestEvent {
 static_assert(packed<TestEvent, PersonId, uint16_t, uint16_t, double, double,
                      uint8_t, uint8_t, uint8_t, uint8_t[5]>);
 
+// A drug course a response started. `start_time` is the day the course acts
+// from, the day after the response gave it. `infected` is 1 when the person
+// had an infection when the course was given. drug_id, regimen_id and
+// response_id are positions in the case response file.
+struct DrugCourseEvent {
+  PersonId person_id;
+  uint16_t drug_id;
+  uint16_t regimen_id;
+  double start_time;
+  uint16_t response_id;
+  uint8_t infected;
+  uint8_t pad_tail_[5] = {};
+};
+static_assert(packed<DrugCourseEvent, PersonId, uint16_t, uint16_t, double,
+                     uint16_t, uint8_t, uint8_t[5]>);
+
 // What a vaccination campaign's dose budget did in one tier on one day. Every
 // count is over the whole world, so every rank would write the same row.
 struct CampaignDayEvent {

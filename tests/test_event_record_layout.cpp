@@ -115,6 +115,22 @@ TEST_CASE("event records written raw to HDF5 carry zero padding") {
              {offsetof(TreatedPathEvent, drug_id), 2},
              {offsetof(TreatedPathEvent, regimen_id), 2},
              {offsetof(TreatedPathEvent, moment), 1}}) == 0);
+
+  CHECK(nonzeroGapBytes<DrugCourseEvent>(
+            [](void* p) {
+              new (p) DrugCourseEvent{.person_id = 1,
+                                      .drug_id = 2,
+                                      .regimen_id = 3,
+                                      .start_time = 4.0,
+                                      .response_id = 5,
+                                      .infected = 1};
+            },
+            {{offsetof(DrugCourseEvent, person_id), 4},
+             {offsetof(DrugCourseEvent, drug_id), 2},
+             {offsetof(DrugCourseEvent, regimen_id), 2},
+             {offsetof(DrugCourseEvent, start_time), 8},
+             {offsetof(DrugCourseEvent, response_id), 2},
+             {offsetof(DrugCourseEvent, infected), 1}}) == 0);
 }
 
 // ---------------------------------------------------------------------------

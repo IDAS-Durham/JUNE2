@@ -117,6 +117,17 @@ void EventLogger::logTest(PersonId person_id, uint16_t test_id,
                     .delivered = delivered});
 }
 
+void EventLogger::logDrugCourse(PersonId person_id, uint16_t drug_id,
+                                uint16_t regimen_id, double start_time,
+                                uint16_t response_id, bool infected) {
+  drug_courses_.push_back({.person_id = person_id,
+                           .drug_id = drug_id,
+                           .regimen_id = regimen_id,
+                           .start_time = start_time,
+                           .response_id = response_id,
+                           .infected = infected});
+}
+
 void EventLogger::logTreatedPath(PersonId person_id, uint16_t stage,
                                  uint16_t rule_index, double time,
                                  uint16_t drug_id, uint16_t regimen_id,
@@ -157,6 +168,7 @@ void EventLogger::clear() {
   follows_.clear();
   treated_paths_.clear();
   tests_.clear();
+  drug_courses_.clear();
   campaign_days_.clear();
 }
 
