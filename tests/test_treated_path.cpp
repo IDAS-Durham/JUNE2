@@ -416,8 +416,111 @@ TEST_CASE("Treated path - loader checks") {
   fails("- {if_in: mild, then: []}", "at least one step");
   fails("- {if_in: mild, then: [{stage: recovered}], extra: 1}", "extra");
   fails("{if_in: mild}", "list of rules");
+  fails("- {on_path: nonsense, if_in: mild, then: [{stage: recovered}]}",
+        "names no Trajectory");
+  fails("- {on_path: plain, if_in: hospitalised, then: [{stage: recovered}]}",
+        "not a stage of Trajectory 'plain'");
+  fails("- {on_path: hospital, if_in: mild, then: [{stage: recovered}]}",
+        "needs occurrence");
+  fails(
+      "- {on_path: hospital, if_in: mild, occurrence: 3, then: [{stage: "
+      "recovered}]}",
+      "outside 1 to 2");
+  fails("- {if_in: mild, occurrence: 1, then: [{stage: recovered}]}",
+        "no on_path");
+  fails(
+      "- {on_path: plain, if_in: mild, then: [{stage: recovered}]}\n"
+      "- {on_path: plain, if_in: mild, then: [{stage: dead_home}]}",
+      "listed more than once for this path");
 
   CHECK_NOTHROW(f.rules());
+  // A rule for the stage alone and one for a path can share a stage
+  CHECK_NOTHROW(f.rules(
+      "- {if_in: mild, then: [{stage: recovered}]}\n"
+      "- {on_path: plain, if_in: mild, then: [{stage: dead_home}]}"));
+}
+
+TEST_CASE("Treated path - on_path matches the drawn path and its occurrence") {
+  Fixture f;
+  // The stage only rule is listed first: the path rule still wins
+  const auto rules = f.rules(R"(
+- if_in: mild
+  then: [{stage: recovered}]
+- on_path: hospital
+  if_in: mild
+  occurrence: 1
+  then:
+    - {stage: severe, completion_time: {type: constant, value: 4}}
+    - {stage: recovered}
+)");
+  Person& person = f.world.people[0];
+  int rule = -1;
+
+  SUBCASE("the first mild of the hospital path takes the path rule") {
+    person.infection = f.infect(person, "hospital");
+    CHECK(person.infection->applyTreatedPath(rules, 3.0, 77, rule) ==
+          TreatedPathResult::Applied);
+    CHECK(rule == 1);
+    // mild keeps its end on day 4, severe for 4 days, recovered on day 8
+    CHECK(person.infection->getTrajectory().transitions ==
+          Transitions{{0.0, f.id("exposed")},
+                      {2.0, f.id("mild")},
+                      {4.0, f.id("severe")},
+                      {8.0, f.id("recovered")}});
+  }
+
+  SUBCASE("the second mild of the same path falls back to the stage rule") {
+    person.infection = f.infect(person, "hospital");
+    CHECK(person.infection->applyTreatedPath(rules, 8.0, 77, rule) ==
+          TreatedPathResult::Applied);
+    CHECK(rule == 0);
+  }
+
+  SUBCASE("mild on another path falls back to the stage rule") {
+    person.infection = f.infect(person, "plain");
+    CHECK(person.infection->applyTreatedPath(rules, 3.0, 77, rule) ==
+          TreatedPathResult::Applied);
+    CHECK(rule == 0);
+  }
+
+  SUBCASE("a path a treated path has changed is no longer the drawn one") {
+    const auto second = f.rules(R"(
+- if_in: hospitalised
+  then:
+    - {stage: mild, completion_time: {type: constant, value: 8}}
+    - {stage: severe, completion_time: {type: constant, value: 2}}
+    - {stage: recovered}
+- on_path: hospital
+  if_in: mild
+  occurrence: 2
+  then: [{stage: dead_home}]
+)");
+    person.infection = f.infect(person, "hospital");
+    REQUIRE(person.infection->applyTreatedPath(second, 5.0, 77, rule) ==
+            TreatedPathResult::Applied);
+    // Now in the second mild, but not on the hospital path as drawn
+    CHECK(person.infection->applyTreatedPath(second, 8.0, 78, rule) ==
+          TreatedPathResult::NoRule);
+  }
+
+  SUBCASE("a seed that starts late counts occurrences on the whole path") {
+    const auto late = f.rules(R"(
+- on_path: hospital
+  if_in: mild
+  occurrence: 2
+  then: [{stage: dead_home}]
+)");
+    // Starts in hospitalised (days 0 to 3), so its only mild is the second
+    person.infection = std::make_unique<Infection>(
+        &f.disease, 0.0, &person, 5, kNoTransmissionContext, &f.world, "", -1,
+        "hospital", "hospitalised");
+    REQUIRE(person.infection->getTrajectory().transitions.size() == 3);
+    CHECK(person.infection->applyTreatedPath(late, 4.0, 77, rule) ==
+          TreatedPathResult::Applied);
+    CHECK(rule == 0);
+    CHECK(person.infection->getTrajectory().transitions.back() ==
+          Transitions::value_type{7.0, f.id("dead_home")});
+  }
 }
 
 TEST_CASE("Treated path - Epidemiology applies at the last processed time") {

@@ -334,8 +334,31 @@ TreatedPathResult Infection::applyTreatedPath(
     return TreatedPathResult::NoFuture;
 
   const uint16_t stage = transitions[current].second;
-  for (size_t r = 0; r < rules.size() && rule_index < 0; ++r)
-    if (rules[r].if_in == stage) rule_index = static_cast<int>(r);
+  // Which time the drawn Trajectory enters this stage, or 0 when the person is
+  // no longer on it as drawn (a treated path changed it). A seed's later start
+  // drops leading stages, so the transitions are the Trajectory's tail.
+  int occurrence = 0;
+  if (trajectory_.trajectory_index >= 0) {
+    const auto& stages =
+        disease_->getTrajectories()[trajectory_.trajectory_index].stages;
+    const size_t offset = stages.size() - transitions.size();
+    bool as_drawn = stages.size() >= transitions.size();
+    for (size_t i = 0; as_drawn && i < transitions.size(); ++i)
+      as_drawn = disease_->getSymptomId(stages[offset + i].symptom_tag) ==
+                 transitions[i].second;
+    for (size_t i = 0; as_drawn && i <= offset + current; ++i)
+      occurrence += disease_->getSymptomId(stages[i].symptom_tag) == stage;
+  }
+  // A rule for this path wins over a rule for the stage alone
+  for (size_t r = 0; r < rules.size(); ++r) {
+    const TreatedRule& rule = rules[r];
+    if (rule.if_in != stage) continue;
+    if (rule.on_path >= 0 && (rule.on_path != trajectory_.trajectory_index ||
+                              rule.occurrence != occurrence))
+      continue;
+    if (rule_index < 0 || rule.on_path >= 0) rule_index = static_cast<int>(r);
+    if (rule.on_path >= 0) break;
+  }
   if (rule_index < 0) return TreatedPathResult::NoRule;
 
   const TreatedRule& rule = rules[rule_index];

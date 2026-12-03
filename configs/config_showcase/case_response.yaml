@@ -12,7 +12,12 @@
 #   infectiousness_efficacy  cut on onward transmission: one number for every
 #                            transmission mode, or a map of mode name to number
 #   treated_paths            what an infected person does next, by the stage
-#                            they are in when the course takes effect
+#                            they are in when the course takes effect. A rule
+#                            can add on_path (a trajectory's selection_key) to
+#                            apply only to people still on that trajectory as
+#                            drawn, and occurrence (which time the path enters
+#                            the stage, required when it enters it more than
+#                            once). It wins over a rule for the stage alone
 #   compatible_with          other drugs this regimen may run beside. Both sides
 #                            have to list each other
 #
@@ -59,6 +64,14 @@ drugs:
                     covid19:
                         - if_in: mild
                           then: [{stage: recovered}]
+                        # Someone on the path that dies in hospital who is
+                        # treated while still mild is admitted, but recovers
+                        - on_path: hospital_ifr
+                          if_in: mild
+                          then:
+                              - stage: hospitalised
+                                completion_time: {type: constant, value: 6}
+                              - stage: recovered
                         - if_in: hospitalised
                           then:
                               - stage: mild

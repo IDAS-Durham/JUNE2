@@ -105,10 +105,15 @@ struct TreatedStep {
 
 // What happens to a person who is in a stage with tag `if_in` when a course
 // takes effect: with `probability`, the steps replace the rest of their path.
+// A rule with `on_path` (a Trajectory index) applies only to a person still on
+// that Trajectory as drawn, in its `occurrence`-th stage with the tag (1 based),
+// and wins over a rule without one.
 struct TreatedRule {
   uint16_t if_in = 0;
   double probability = 1.0;
   std::vector<TreatedStep> then;
+  int32_t on_path = -1;
+  int occurrence = 1;
 };
 
 // What Infection::applyTreatedPath did

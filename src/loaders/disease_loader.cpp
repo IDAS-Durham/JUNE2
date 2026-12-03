@@ -6,7 +6,9 @@
 #include <cmath>
 #include <iostream>
 #include <map>
+#include <set>
 #include <stdexcept>
+#include <tuple>
 #include <unordered_set>
 
 #include "loaders/config_loader_detail.h"
@@ -932,20 +934,57 @@ std::vector<TreatedRule> DiseaseLoader::parseTreatedPaths(
   };
 
   std::vector<TreatedRule> rules;
-  std::unordered_set<uint16_t> seen;
+  std::set<std::tuple<uint16_t, int32_t, int>> seen;
   int number = 0;
   for (const auto& rule_node : node) {
     const std::string rule_where = where + " rule " + std::to_string(++number);
     if (!rule_node.IsMap())
       throw std::runtime_error(rule_where + " must be a mapping");
-    rejectUnknownKeys(rule_node, {"if_in", "probability", "then"},
+    rejectUnknownKeys(rule_node,
+                      {"if_in", "probability", "then", "on_path", "occurrence"},
                       rule_where + ": ");
     TreatedRule rule;
     rule.if_in = tagId(rule_node["if_in"], rule_where + " if_in");
     const std::string& if_in = rule_node["if_in"].Scalar();
-    if (!seen.insert(rule.if_in).second)
+    if (rule_node["on_path"]) {
+      const std::string key = rule_node["on_path"].as<std::string>();
+      const auto& trajectories = disease.getTrajectories();
+      std::string known;
+      for (size_t t = 0; t < trajectories.size(); ++t) {
+        if (trajectories[t].selection_key == key)
+          rule.on_path = static_cast<int32_t>(t);
+        known += (known.empty() ? "" : ", ") + trajectories[t].selection_key;
+      }
+      if (rule.on_path < 0)
+        throw std::runtime_error(rule_where + " on_path '" + key +
+                                 "' names no Trajectory of disease '" +
+                                 disease.getName() + "'. Known: " + known);
+      int count = 0;
+      for (const auto& stage : trajectories[rule.on_path].stages)
+        count += stage.symptom_tag == if_in;
+      if (count == 0)
+        throw std::runtime_error(rule_where + " if_in '" + if_in +
+                                 "' is not a stage of Trajectory '" + key +
+                                 "', so it can never apply");
+      if (rule_node["occurrence"])
+        rule.occurrence = rule_node["occurrence"].as<int>();
+      else if (count > 1)
+        throw std::runtime_error(
+            rule_where + " needs occurrence: Trajectory '" + key + "' enters '" +
+            if_in + "' " + std::to_string(count) + " times");
+      if (rule.occurrence < 1 || rule.occurrence > count)
+        throw std::runtime_error(
+            rule_where + " occurrence " + std::to_string(rule.occurrence) +
+            " is outside 1 to " + std::to_string(count) + ", the times '" +
+            key + "' enters '" + if_in + "'");
+    } else if (rule_node["occurrence"]) {
+      throw std::runtime_error(rule_where +
+                               " has occurrence but no on_path to count it in");
+    }
+    if (!seen.insert({rule.if_in, rule.on_path, rule.occurrence}).second)
       throw std::runtime_error(rule_where + " if_in '" + if_in +
-                               "' is listed more than once");
+                               "' is listed more than once" +
+                               (rule.on_path < 0 ? "" : " for this path"));
     if (!in_some_trajectory.count(if_in))
       throw std::runtime_error(rule_where + " if_in '" + if_in +
                                "' is in no Trajectory of disease '" +
