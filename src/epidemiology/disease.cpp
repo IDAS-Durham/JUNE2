@@ -322,8 +322,9 @@ Infection::Infection(const Disease* disease, double infection_time,
 
 TreatedPathResult Infection::applyTreatedPath(
     const std::vector<TreatedRule>& rules, double boundary, uint64_t key,
-    int& rule_index) {
+    int& rule_index, uint8_t moment, int* outcome) {
   rule_index = -1;
+  if (outcome) *outcome = -1;
   auto& transitions = trajectory_.transitions;
   // The stage the person is in: the last transition at or before the boundary
   size_t current = 0;
@@ -349,24 +350,34 @@ TreatedPathResult Infection::applyTreatedPath(
     for (size_t i = 0; as_drawn && i <= offset + current; ++i)
       occurrence += disease_->getSymptomId(stages[i].symptom_tag) == stage;
   }
-  // A rule for this path wins over a rule for the stage alone
+  // Of the rules that match, one for this path wins, then one for this moment
+  int best = -1;
   for (size_t r = 0; r < rules.size(); ++r) {
     const TreatedRule& rule = rules[r];
     if (rule.if_in != stage) continue;
+    if (rule.at >= 0 && rule.at != moment) continue;
     if (rule.on_path >= 0 && (rule.on_path != trajectory_.trajectory_index ||
                               rule.occurrence != occurrence))
       continue;
-    if (rule_index < 0 || rule.on_path >= 0) rule_index = static_cast<int>(r);
-    if (rule.on_path >= 0) break;
+    const int score = (rule.on_path >= 0) * 2 + (rule.at >= 0);
+    if (score > best) best = score, rule_index = static_cast<int>(r);
   }
   if (rule_index < 0) return TreatedPathResult::NoRule;
 
+  // One draw picks the branch: the first whose running total passes it
   const TreatedRule& rule = rules[rule_index];
-  if (rule.probability < 1.0) {
-    SplitMix64 draw(mix_seed(key, 1));
-    if (!(uniform01(draw) < rule.probability))
-      return TreatedPathResult::NotDrawn;
+  SplitMix64 draw(mix_seed(key, 1));
+  const double u = uniform01(draw);
+  const TreatedOutcome* chosen = nullptr;
+  double total = 0.0;
+  for (size_t o = 0; o < rule.outcomes.size() && !chosen; ++o) {
+    total += rule.outcomes[o].probability;
+    if (u < total) {
+      chosen = &rule.outcomes[o];
+      if (outcome) *outcome = static_cast<int>(o);
+    }
   }
+  if (!chosen) return TreatedPathResult::NotDrawn;
 
   // Keep up to the current stage; the next stage's start is where it ends
   const double stage_end = transitions[current + 1].first;
@@ -375,10 +386,11 @@ TreatedPathResult Infection::applyTreatedPath(
     trajectory_.onset_index = -1;  // the marked stage will not be lived
   SplitMix64 durations(mix_seed(key, 2));
   double start = stage_end;
-  for (size_t k = 0; k < rule.then.size(); ++k) {
-    transitions.push_back({start, rule.then[k].symptom_id});
-    if (k + 1 < rule.then.size())
-      start += sampleFromDistribution(*rule.then[k].completion_time, durations);
+  for (size_t k = 0; k < chosen->then.size(); ++k) {
+    transitions.push_back({start, chosen->then[k].symptom_id});
+    if (k + 1 < chosen->then.size())
+      start +=
+          sampleFromDistribution(*chosen->then[k].completion_time, durations);
   }
   last_checked_time_ = -1.0;  // the stage cache described the old path
   return TreatedPathResult::Applied;

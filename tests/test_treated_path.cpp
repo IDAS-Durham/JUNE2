@@ -300,6 +300,102 @@ TEST_CASE("Treated path - probability is a keyed draw") {
   for (uint64_t key = 20000; key-- > 0;) CHECK(drawn(key) == forward[key]);
 }
 
+TEST_CASE("Treated path - outcomes split people by one keyed draw") {
+  Fixture f;
+  // 70% recover, 20% die, 10% are left as they were
+  const auto rules = f.rules(R"(
+- if_in: mild
+  outcomes:
+    - {probability: 0.7, then: [{stage: recovered}]}
+    - {probability: 0.2, then: [{stage: dead_home}]}
+)");
+  Person& person = f.world.people[0];
+  const auto branch = [&](uint64_t key) {
+    person.infection = f.infect(person, "plain");
+    int rule = -1, outcome = -2;
+    const auto result =
+        person.infection->applyTreatedPath(rules, 3.0, key, rule, 0, &outcome);
+    if (result == TreatedPathResult::NotDrawn) {
+      CHECK(outcome == -1);
+      return -1;
+    }
+    REQUIRE(result == TreatedPathResult::Applied);
+    const uint16_t last =
+        person.infection->getTrajectory().transitions.back().second;
+    CHECK(last == f.id(outcome == 0 ? "recovered" : "dead_home"));
+    return outcome;
+  };
+  std::map<int, int> counts;
+  std::vector<int> forward;
+  for (uint64_t key = 0; key < 20000; ++key) {
+    forward.push_back(branch(key));
+    ++counts[forward.back()];
+  }
+  CHECK(counts[0] / 20000.0 == doctest::Approx(0.7).epsilon(0.03));
+  CHECK(counts[1] / 20000.0 == doctest::Approx(0.2).epsilon(0.05));
+  CHECK(counts[-1] / 20000.0 == doctest::Approx(0.1).epsilon(0.08));
+  for (uint64_t key = 20000; key-- > 0;) CHECK(branch(key) == forward[key]);
+}
+
+TEST_CASE("Treated path - one then is the same draw as one outcome") {
+  Fixture f;
+  const auto single = f.rules(R"(
+- {if_in: mild, probability: 0.3, then: [{stage: recovered}]}
+)");
+  const auto listed = f.rules(R"(
+- if_in: mild
+  outcomes: [{probability: 0.3, then: [{stage: recovered}]}]
+)");
+  Person& person = f.world.people[0];
+  for (uint64_t key = 0; key < 2000; ++key) {
+    int rule = -1;
+    person.infection = f.infect(person, "plain");
+    const auto a = person.infection->applyTreatedPath(single, 3.0, key, rule);
+    person.infection = f.infect(person, "plain");
+    const auto b = person.infection->applyTreatedPath(listed, 3.0, key, rule);
+    CHECK(a == b);
+  }
+}
+
+TEST_CASE("Treated path - at picks the moment, and on_path still wins") {
+  Fixture f;
+  const auto rules = f.rules(R"(
+- {if_in: exposed, then: [{stage: dead_home}]}
+- {if_in: exposed, at: onset, then: [{stage: recovered}]}
+- if_in: exposed
+  at: infection
+  then:
+    - {stage: severe, completion_time: {type: constant, value: 1}}
+    - {stage: recovered}
+- {on_path: quiet, if_in: exposed, then: [{stage: dead_home}]}
+)");
+  Person& person = f.world.people[0];
+  int rule = -1;
+  const auto apply = [&](const char* key, uint8_t moment) {
+    person.infection = f.infect(person, key);
+    REQUIRE(person.infection->applyTreatedPath(rules, 1.0, 77, rule, moment) ==
+            TreatedPathResult::Applied);
+    return rule;
+  };
+  CHECK(apply("plain", 0) == 1);  // at: onset beats the rule for either moment
+  CHECK(apply("plain", 1) == 2);  // at: infection
+  CHECK(apply("quiet", 0) == 3);  // a rule for the path beats a rule for the moment
+  // With no rule for this moment, the rule for either moment applies
+  const auto onset_only = f.rules(R"(
+- {if_in: exposed, at: onset, then: [{stage: recovered}]}
+- {if_in: exposed, then: [{stage: dead_home}]}
+)");
+  person.infection = f.infect(person, "plain");
+  REQUIRE(person.infection->applyTreatedPath(onset_only, 1.0, 77, rule, 1) ==
+          TreatedPathResult::Applied);
+  CHECK(rule == 1);
+  // and with only an onset rule, someone infected on the course is left alone
+  const auto only = f.rules("- {if_in: exposed, at: onset, then: [{stage: recovered}]}");
+  person.infection = f.infect(person, "plain");
+  CHECK(person.infection->applyTreatedPath(only, 1.0, 77, rule, 1) ==
+        TreatedPathResult::NoRule);
+}
+
 TEST_CASE("Treated path - step durations are a keyed draw too") {
   Fixture f;
   const auto rules = f.rules(R"(
@@ -433,7 +529,32 @@ TEST_CASE("Treated path - loader checks") {
       "- {on_path: plain, if_in: mild, then: [{stage: dead_home}]}",
       "listed more than once for this path");
 
+  fails("- {if_in: mild, at: later, then: [{stage: recovered}]}",
+        "not onset or infection");
+  fails(
+      "- {if_in: mild, at: onset, then: [{stage: recovered}]}\n"
+      "- {if_in: mild, at: onset, then: [{stage: dead_home}]}",
+      "at this moment");
+  fails(
+      "- {if_in: mild, then: [{stage: recovered}], outcomes: [{probability: "
+      "1, then: [{stage: recovered}]}]}",
+      "takes no then or probability");
+  fails(
+      "- {if_in: mild, outcomes: [{probability: 0.7, then: [{stage: "
+      "recovered}]}, {probability: 0.4, then: [{stage: dead_home}]}]}",
+      "more than 1");
+  fails("- {if_in: mild, outcomes: [{then: [{stage: recovered}]}]}",
+        "needs a probability");
+  fails("- {if_in: mild, outcomes: []}", "at least one");
+  fails("- {if_in: mild, outcomes: [{probability: 0.5, then: [{stage: asymptomatic}]}]}",
+        "never ends");
+
   CHECK_NOTHROW(f.rules());
+  // The same stage may have a rule for each moment and one for either
+  CHECK_NOTHROW(f.rules(
+      "- {if_in: mild, then: [{stage: recovered}]}\n"
+      "- {if_in: mild, at: onset, then: [{stage: recovered}]}\n"
+      "- {if_in: mild, at: infection, then: [{stage: dead_home}]}"));
   // A rule for the stage alone and one for a path can share a stage
   CHECK_NOTHROW(f.rules(
       "- {if_in: mild, then: [{stage: recovered}]}\n"

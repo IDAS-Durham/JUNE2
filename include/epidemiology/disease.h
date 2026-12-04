@@ -103,17 +103,28 @@ struct TreatedStep {
   std::optional<DistributionParams> completion_time;
 };
 
-// What happens to a person who is in a stage with tag `if_in` when a course
-// takes effect: with `probability`, the steps replace the rest of their path.
-// A rule with `on_path` (a Trajectory index) applies only to a person still on
-// that Trajectory as drawn, in its `occurrence`-th stage with the tag (1 based),
-// and wins over a rule without one.
-struct TreatedRule {
-  uint16_t if_in = 0;
+// One branch of a treated path rule: with `probability`, `then` replaces the
+// rest of the path.
+struct TreatedOutcome {
   double probability = 1.0;
   std::vector<TreatedStep> then;
+};
+
+// What happens to a person who is in a stage with tag `if_in` when a course
+// takes effect. One keyed draw picks at most one outcome; when the outcome
+// probabilities add up to less than one, the rest of the people are left as
+// they were. A rule with `on_path` (a Trajectory index) applies only to a
+// person still on that Trajectory as drawn, in its `occurrence`-th stage with
+// the tag (1 based). A rule with `at` applies only at that moment: 0 when a
+// course reaches its onset on someone already infected, 1 when someone is
+// infected while a course is in effect. Of the rules that match, one with
+// on_path wins, then one with at.
+struct TreatedRule {
+  uint16_t if_in = 0;
+  std::vector<TreatedOutcome> outcomes;
   int32_t on_path = -1;
   int occurrence = 1;
+  int8_t at = -1;  // -1: either moment
 };
 
 // What Infection::applyTreatedPath did
@@ -454,9 +465,12 @@ class Infection {
   // stage's end, which Trajectory-Driven mode bakes into its shift, never
   // moves. `key` makes both the probability draw and the step durations a pure
   // function of the caller's key. `rule_index` is set when a rule matched.
+  // `moment` is the `at` of the rules that may match, and `outcome` is set to
+  // the branch that was drawn.
   TreatedPathResult applyTreatedPath(const std::vector<TreatedRule>& rules,
                                      double boundary, uint64_t key,
-                                     int& rule_index);
+                                     int& rule_index, uint8_t moment = 0,
+                                     int* outcome = nullptr);
 
   // Check status
   bool isSymptomatic(double current_time) const;

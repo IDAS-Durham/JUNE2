@@ -121,7 +121,8 @@ TEST_CASE("Checkpoint - a treated path survives a restore") {
         "", -1, "hospital");
     TreatedRule rule;
     rule.if_in = disease.getSymptomId("mild");
-    rule.then.push_back({disease.getSymptomId("recovered"), std::nullopt});
+    rule.outcomes.push_back(
+        {1.0, {{disease.getSymptomId("recovered"), std::nullopt}}});
     int rule_index = -1;
     REQUIRE(world.people[0].infection->applyTreatedPath({rule}, 2.5, 4,
                                                         rule_index) ==

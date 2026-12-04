@@ -186,6 +186,8 @@ inline H5::CompType treatedPath() {
                     H5::PredType::NATIVE_UINT16);
   type.insertMember("moment", HOFFSET(TreatedPathEvent, moment),
                     H5::PredType::NATIVE_UINT8);
+  type.insertMember("outcome", HOFFSET(TreatedPathEvent, outcome),
+                    H5::PredType::NATIVE_UINT8);
   return type;
 }
 

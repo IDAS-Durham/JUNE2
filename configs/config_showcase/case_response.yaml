@@ -17,7 +17,17 @@
 #                            apply only to people still on that trajectory as
 #                            drawn, and occurrence (which time the path enters
 #                            the stage, required when it enters it more than
-#                            once). It wins over a rule for the stage alone
+#                            once). It wins over a rule for the stage alone.
+#                            A rule can add at: onset (the course reached its
+#                            onset on someone already infected) or at:
+#                            infection (someone was infected while the course
+#                            was in effect), and a rule for the moment wins over
+#                            a rule for either. In place of then and
+#                            probability, outcomes lists branches, each a
+#                            probability and its own then. One draw picks at
+#                            most one; people left over keep their path. The
+#                            branch drawn is the outcome column of
+#                            /events/treated_paths
 #   compatible_with          other drugs this regimen may run beside. Both sides
 #                            have to list each other
 #
@@ -51,9 +61,27 @@ drugs:
                     fomite: 0.5
                 treated_paths:
                     covid19:
+                        # Already infected when the course takes effect: 30%
+                        # are cured, 50% have a short mild illness, the rest
+                        # keep their path. Infected while on the course: the
+                        # susceptibility cut above already acted, so no second
+                        # cure, only the short mild illness
                         - if_in: exposed
-                          probability: 0.3
-                          then: [{stage: recovered}]
+                          at: onset
+                          outcomes:
+                              - probability: 0.3
+                                then: [{stage: recovered}]
+                              - probability: 0.5
+                                then:
+                                    - stage: mild
+                                      completion_time: {type: constant, value: 3}
+                                    - stage: recovered
+                        - if_in: exposed
+                          at: infection
+                          then:
+                              - stage: mild
+                                completion_time: {type: constant, value: 3}
+                              - stage: recovered
             treatment:
                 days_to_onset: 1
                 days_to_effective: 2

@@ -55,7 +55,7 @@ class EventLogger {
                bool positive, bool delivered);
   void logTreatedPath(PersonId person_id, uint16_t stage, uint16_t rule_index,
                       double time, uint16_t drug_id, uint16_t regimen_id,
-                      uint8_t moment);
+                      uint8_t moment, uint8_t outcome);
   void logDrugCourse(PersonId person_id, uint16_t drug_id, uint16_t regimen_id,
                      double start_time, uint16_t response_id, bool infected);
   // The counts are whole-world totals that every rank already holds, and the

@@ -308,12 +308,14 @@ TreatedPathResult Epidemiology::applyTreatedPath(
   const uint16_t stage =
       infection.getTrajectory().getCurrentSymptomId(boundary);
   int rule_index = -1;
-  const TreatedPathResult result =
-      infection.applyTreatedPath(rules, boundary, key, rule_index);
+  int outcome = -1;
+  const TreatedPathResult result = infection.applyTreatedPath(
+      rules, boundary, key, rule_index, moment, &outcome);
   if (result == TreatedPathResult::NoRule) ++no_rule_by_stage_[stage];
   if (result == TreatedPathResult::Applied && event_logger_)
     event_logger_->logTreatedPath(pid, stage, static_cast<uint16_t>(rule_index),
-                                  boundary, drug_id, regimen_id, moment);
+                                  boundary, drug_id, regimen_id, moment,
+                                  static_cast<uint8_t>(outcome));
   return result;
 }
 
