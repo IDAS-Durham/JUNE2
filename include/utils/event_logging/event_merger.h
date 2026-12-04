@@ -146,4 +146,11 @@ void mergePopulationNetworks(H5::H5File& out_file,
 void mergeEventFiles(const std::vector<std::string>& input_files,
                      const std::string& output_file);
 
+// True if every input file opens and, for every /events table any input
+// holds, `merged_file` has as many rows as the inputs together.
+// mergeEventFiles skips inputs it cannot read, so check this before deleting
+// them.
+bool mergedEventFileIsComplete(const std::vector<std::string>& input_files,
+                               const std::string& merged_file);
+
 }  // namespace june

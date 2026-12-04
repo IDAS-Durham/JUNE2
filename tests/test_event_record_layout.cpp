@@ -425,3 +425,67 @@ TEST_CASE("merging slim rank files keeps every recorded row") {
   CHECK(readRegistry(merged, "/metadata/registries/recorded_event_types") ==
         std::vector<std::string>{"deaths", "hospital_admissions"});
 }
+
+// ---------------------------------------------------------------------------
+// Merge verification: rank files are deleted only after a complete merge
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// Writes one events file per entry of `deaths_per_file`, each holding that
+// many death rows, and returns their paths.
+std::vector<std::string> writeDeathFiles(const ScopedTestFiles& dir,
+                                         const std::vector<int>& deaths_per_file) {
+  const Config config = slimConfig({"deaths"});
+  std::vector<std::string> files;
+  for (size_t index = 0; index < deaths_per_file.size(); ++index) {
+    files.push_back(
+        dir.path("rank" + std::to_string(index) + ".h5").string());
+    EventLogger logger(config.simulation.recorded_event_types);
+    for (int person = 0; person < deaths_per_file[index]; ++person)
+      logger.logDeath(person, 3, 0.5);
+    // The end-of-run save, which writes a file even with no rows.
+    logger.saveToHDF5WithLookups(files.back(), WorldState{}, config, {});
+  }
+  return files;
+}
+
+}  // namespace
+
+TEST_CASE("a merge holding every rank row is complete") {
+  ScopedTestFiles dir("june_merge_check");
+  const auto rank_files = writeDeathFiles(dir, {2, 0, 1});
+  const std::string merged = dir.path("merged.h5").string();
+  mergeEventFiles(rank_files, merged);
+
+  CHECK(mergedEventFileIsComplete(rank_files, merged));
+}
+
+TEST_CASE("a merge missing a rank file's rows is not complete") {
+  ScopedTestFiles dir("june_merge_check");
+  const auto rank_files = writeDeathFiles(dir, {2, 1});
+  const std::string merged = dir.path("merged.h5").string();
+  mergeEventFiles({rank_files[0]}, merged);
+
+  CHECK_FALSE(mergedEventFileIsComplete(rank_files, merged));
+}
+
+TEST_CASE("a missing or unreadable rank file makes a merge not complete") {
+  ScopedTestFiles dir("june_merge_check");
+  const auto rank_files = writeDeathFiles(dir, {2});
+  const std::string merged = dir.path("merged.h5").string();
+  mergeEventFiles(rank_files, merged);
+
+  SUBCASE("missing") {
+    CHECK_FALSE(mergedEventFileIsComplete(
+        {rank_files[0], dir.path("absent.h5").string()}, merged));
+  }
+  SUBCASE("unreadable") {
+    const std::string garbage = dir.write("garbage.h5", "not hdf5").string();
+    CHECK_FALSE(mergedEventFileIsComplete({rank_files[0], garbage}, merged));
+  }
+  SUBCASE("merged file missing") {
+    CHECK_FALSE(mergedEventFileIsComplete(rank_files,
+                                          dir.path("none.h5").string()));
+  }
+}

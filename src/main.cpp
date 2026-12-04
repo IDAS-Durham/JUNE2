@@ -351,8 +351,22 @@ int main(int argc, char* argv[]) {
                                ext);
         }
 
-        // Merge into a single file
+        // Merge into a single file, then delete the rank files unless asked to
+        // keep them or the merged file might lack some of their rows. A merge
+        // that throws ends the run before anything is deleted.
         mergeEventFiles(rank_files, final_output);
+        if (!config.simulation.keep_rank_event_files) {
+          if (mergedEventFileIsComplete(rank_files, final_output)) {
+            for (const auto& rank_file : rank_files)
+              std::filesystem::remove(rank_file);
+            std::cout << "Deleted " << rank_files.size()
+                      << " rank event files." << std::endl;
+          } else {
+            std::cerr << "Warning: merged event file not verified; keeping "
+                         "rank event files."
+                      << std::endl;
+          }
+        }
       }
     } else
 #endif

@@ -1,6 +1,8 @@
 #include "utils/event_logging/event_merger.h"
 
+#include <filesystem>
 #include <iostream>
+#include <map>
 #include <stdexcept>
 
 #include "utils/event_logging/event_schemas.h"
@@ -88,6 +90,57 @@ void mergeEventFiles(const std::vector<std::string>& input_files,
     std::cerr << "Error writing merged file: " << e.getDetailMsg() << std::endl;
     throw std::runtime_error("Failed to write merged event file");
   }
+}
+
+namespace {
+
+// Rows of every /events table in `filename`, by table name. Throws if the file
+// does not exist or is not HDF5.
+std::map<std::string, hsize_t> eventTableRowCounts(const std::string& filename) {
+  if (!std::filesystem::exists(filename) || H5Fis_hdf5(filename.c_str()) <= 0)
+    throw std::runtime_error("not an HDF5 file: " + filename);
+  H5::H5File file(filename, H5F_ACC_RDONLY);
+  std::map<std::string, hsize_t> row_counts;
+  if (H5Lexists(file.getId(), "/events", H5P_DEFAULT) <= 0) return row_counts;
+  H5::Group events = file.openGroup("/events");
+  for (hsize_t index = 0; index < events.getNumObjs(); ++index) {
+    const std::string name = events.getObjnameByIdx(index);
+    hsize_t rows = 0;
+    events.openDataSet(name).getSpace().getSimpleExtentDims(&rows);
+    row_counts[name] = rows;
+  }
+  return row_counts;
+}
+
+}  // namespace
+
+bool mergedEventFileIsComplete(const std::vector<std::string>& input_files,
+                               const std::string& merged_file) {
+  try {
+    std::map<std::string, hsize_t> input_rows;
+    for (const auto& input : input_files)
+      for (const auto& [name, rows] : eventTableRowCounts(input))
+        input_rows[name] += rows;
+
+    const auto merged_rows = eventTableRowCounts(merged_file);
+    for (const auto& [name, rows] : input_rows) {
+      const auto found = merged_rows.find(name);
+      const hsize_t merged = found == merged_rows.end() ? 0 : found->second;
+      if (merged != rows) {
+        std::cerr << "Merged /events/" << name << " has " << merged
+                  << " rows; the inputs have " << rows << "." << std::endl;
+        return false;
+      }
+    }
+    return true;
+  } catch (const std::exception& e) {
+    std::cerr << "Could not check merged event file: " << e.what()
+              << std::endl;
+  } catch (const H5::Exception& e) {
+    std::cerr << "Could not check merged event file: " << e.getDetailMsg()
+              << std::endl;
+  }
+  return false;
 }
 
 }  // namespace june

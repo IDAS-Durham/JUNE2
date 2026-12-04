@@ -795,6 +795,9 @@ struct SimulationConfig {
   std::string save_full_person_details_for = "event_people";
   std::string save_person_activities_for = "none";
   bool save_venue_lookup = true;
+  // MPI runs: keep the per-rank event files after they are merged. By default
+  // they are deleted once the merged file is checked to hold all their rows.
+  bool keep_rank_event_files = false;
   int compression_level = 6;
   int flush_interval_days = 0;  // 0 = only at the end
   int max_event_buffer_size = 100000;

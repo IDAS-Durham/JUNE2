@@ -741,6 +741,12 @@ TEST_CASE("SimulationConfig - recorded_event_types and save_venue_lookup") {
         "output.recorded_event_types must be a list of event type names.",
         std::runtime_error);
   }
+
+  SUBCASE("rank event files are deleted after a merge unless kept") {
+    CHECK(load("").keep_rank_event_files == false);
+    CHECK(load("  keep_rank_event_files: true\n").keep_rank_event_files ==
+          true);
+  }
 }
 
 TEST_CASE("ConfigLoader - Optional Files Handling") {
