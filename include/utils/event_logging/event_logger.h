@@ -7,6 +7,7 @@
 #include "core/config.h"
 #include "core/types.h"
 #include "core/world_state.h"
+#include "event_type_names.h"
 #include "event_types.h"
 
 namespace june {
@@ -25,7 +26,13 @@ void saveToHDF5WithLookups(
 
 class EventLogger {
  public:
+  // Records every type in recordableEventTypeNames().
   EventLogger();
+  // Records only the named types (names from recordableEventTypeNames(); an
+  // unknown one throws std::invalid_argument). A log call for any other type
+  // is dropped. Coordinated encounters are always logged: their caller checks
+  // output.save_coordinated_encounters.
+  explicit EventLogger(const std::vector<std::string>& recorded_event_types);
 
   // Log events
   void logInfection(PersonId person_id, PersonId infector_id, VenueId venue_id,
@@ -157,6 +164,20 @@ class EventLogger {
   std::vector<TreatedPathEvent> treated_paths_;
   std::vector<TestEvent> tests_;
   std::vector<CampaignDayEvent> campaign_days_;
+
+  // Which event types are recorded; set once at construction.
+  bool record_infections_ = false;
+  bool record_symptom_changes_ = false;
+  bool record_deaths_ = false;
+  bool record_hospital_admissions_ = false;
+  bool record_icu_admissions_ = false;
+  bool record_hospital_discharges_ = false;
+  bool record_vaccinations_ = false;
+  bool record_relationships_ = false;
+  bool record_follows_ = false;
+  bool record_treated_paths_ = false;
+  bool record_tests_ = false;
+  bool record_campaign_days_ = false;
 
   std::vector<size_t> scheduled_encounters_;  // per day type index
   std::vector<size_t> actual_encounters_;     // per day type index

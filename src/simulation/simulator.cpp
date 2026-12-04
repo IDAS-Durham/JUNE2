@@ -401,6 +401,7 @@ Simulator::Simulator(WorldState& world, Config& config,
       activity_manager_(world, config),
       runtime_group_allocator_(
           std::make_unique<RuntimeGroupAllocator>(world, config)),
+      event_logger_(config.simulation.recorded_event_types),
       current_day_num_(0),
       current_simulation_time_(0.0) {
   // Checkpointing is incompatible with the compartmental-model plugin: the

@@ -119,6 +119,22 @@ TEST_CASE("Simulator run() multi-day smoke test") {
   std::remove("test_sim_run.h5");
 }
 
+TEST_CASE("Simulator's event logger records only the configured types") {
+  WorldState world;
+  buildSmallWorld(world);
+  Config config = makeSmallWorldConfig(world, "2020-01-04");
+  config.simulation.recorded_event_types = {"deaths"};
+  Simulator sim(world, config, nullptr,
+                "tests/configs/simulator_infection_seeds.yaml",
+                "test_sim_recorded_types.h5");
+
+  EventLogger* logger = sim.getEventLogger();
+  logger->logDeath(0, 0, 0.5);
+  logger->logInfection(0, 1, 0, 0.5, 0, TransmissionRecord{});
+  CHECK(logger->getDeathCount() == 1);
+  CHECK(logger->getInfectionCount() == 0);
+}
+
 TEST_CASE("The clock selections read follows the days, with no case response") {
   WorldState world;
   buildSmallWorld(world);

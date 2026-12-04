@@ -1,10 +1,36 @@
 #include "utils/event_logging/event_logger.h"
 
 #include <iostream>
+#include <stdexcept>
+#include <unordered_map>
 
 namespace june {
 
-EventLogger::EventLogger() {
+EventLogger::EventLogger() : EventLogger(recordableEventTypeNames()) {}
+
+EventLogger::EventLogger(const std::vector<std::string>& recorded_event_types) {
+  const std::unordered_map<std::string, bool*> flag_by_name = {
+      {"infections", &record_infections_},
+      {"symptom_changes", &record_symptom_changes_},
+      {"deaths", &record_deaths_},
+      {"hospital_admissions", &record_hospital_admissions_},
+      {"icu_admissions", &record_icu_admissions_},
+      {"hospital_discharges", &record_hospital_discharges_},
+      {"vaccinations", &record_vaccinations_},
+      {"relationships", &record_relationships_},
+      {"follows", &record_follows_},
+      {"treated_paths", &record_treated_paths_},
+      {"tests", &record_tests_},
+      {"campaign_days", &record_campaign_days_}};
+  for (const std::string& name : recorded_event_types) {
+    auto found = flag_by_name.find(name);
+    if (found == flag_by_name.end()) {
+      throw std::invalid_argument("EventLogger: unknown event type '" + name +
+                                  "'");
+    }
+    *found->second = true;
+  }
+
   // Reserve some space to avoid frequent reallocations
   infections_.reserve(10000);
   symptom_changes_.reserve(50000);
@@ -21,6 +47,7 @@ void EventLogger::logInfection(PersonId person_id, PersonId infector_id,
                                VenueId venue_id, double time,
                                uint8_t encounter_type_id,
                                const TransmissionRecord& transmission) {
+  if (!record_infections_) return;
   infections_.push_back(
       {.person_id = person_id,
        .infector_id = infector_id,
@@ -35,33 +62,39 @@ void EventLogger::logInfection(PersonId person_id, PersonId infector_id,
 void EventLogger::logSymptomChange(PersonId person_id, VenueId venue_id,
                                    double time, uint8_t old_symptom_id,
                                    uint8_t new_symptom_id) {
+  if (!record_symptom_changes_) return;
   symptom_changes_.push_back(
       {person_id, venue_id, time, old_symptom_id, new_symptom_id});
 }
 
 void EventLogger::logDeath(PersonId person_id, VenueId venue_id, double time) {
+  if (!record_deaths_) return;
   deaths_.push_back({person_id, venue_id, time});
 }
 
 void EventLogger::logHospitalAdmission(PersonId person_id, VenueId hospital_id,
                                        double time, const std::string& reason) {
+  if (!record_hospital_admissions_) return;
   hospital_admissions_.push_back({person_id, hospital_id, time, reason});
 }
 
 void EventLogger::logICUAdmission(PersonId person_id, VenueId hospital_id,
                                   double time) {
+  if (!record_icu_admissions_) return;
   icu_admissions_.push_back({person_id, hospital_id, time});
 }
 
 void EventLogger::logHospitalDischarge(PersonId person_id, VenueId hospital_id,
                                        double time,
                                        const std::string& outcome) {
+  if (!record_hospital_discharges_) return;
   hospital_discharges_.push_back({person_id, hospital_id, time, outcome});
 }
 
 void EventLogger::logVaccination(PersonId person_id,
                                  const std::string& vaccine_type,
                                  int dose_index, double time) {
+  if (!record_vaccinations_) return;
   VaccinationEvent event;
   event.person_id = person_id;
   copyFixedField(event.vaccine_type, vaccine_type);
@@ -73,6 +106,7 @@ void EventLogger::logVaccination(PersonId person_id,
 void EventLogger::logRelationship(PersonId person_a, PersonId person_b,
                                   double time, double dissolution_time,
                                   const std::string& tie_tag) {
+  if (!record_relationships_) return;
   RelationshipEvent event;
   event.person_a = person_a;
   event.person_b = person_b;
@@ -96,6 +130,7 @@ void EventLogger::logCoordinatedEncounter(PersonId person_a, PersonId person_b,
 
 void EventLogger::logFollow(PersonId host, PersonId follower, double time,
                             uint8_t rule_id, int slot) {
+  if (!record_follows_) return;
   follows_.push_back({.host = host,
                       .follower = follower,
                       .time = time,
@@ -107,6 +142,7 @@ void EventLogger::logTest(PersonId person_id, uint16_t test_id,
                           uint16_t response_id, double sample_time,
                           double result_time, bool infected, bool positive,
                           bool delivered) {
+  if (!record_tests_) return;
   tests_.push_back({.person_id = person_id,
                     .test_id = test_id,
                     .response_id = response_id,
@@ -121,6 +157,7 @@ void EventLogger::logTreatedPath(PersonId person_id, uint16_t stage,
                                  uint16_t rule_index, double time,
                                  uint16_t drug_id, uint16_t regimen_id,
                                  uint8_t moment) {
+  if (!record_treated_paths_) return;
   treated_paths_.push_back({.person_id = person_id,
                             .stage = stage,
                             .rule_index = rule_index,
@@ -134,6 +171,7 @@ void EventLogger::logCampaignDay(int day, uint16_t campaign_id,
                                  uint16_t tier_id, int64_t candidates,
                                  int64_t doses_given, int64_t declined,
                                  int64_t allotment, int64_t started_total) {
+  if (!record_campaign_days_) return;
   campaign_days_.push_back({.day = day,
                             .campaign_id = campaign_id,
                             .tier_id = tier_id,
