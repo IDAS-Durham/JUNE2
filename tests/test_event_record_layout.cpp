@@ -322,3 +322,106 @@ TEST_CASE("clearing the logger drops buffered campaign days") {
   logger.clear();
   CHECK(logger.getTotalRecordCount() == 0);
 }
+
+// ---------------------------------------------------------------------------
+// Slim output: recorded event types registry, optional venue lookup
+// ---------------------------------------------------------------------------
+
+namespace {
+
+Config slimConfig(const std::vector<std::string>& recorded) {
+  Config config = configWithCampaigns({});
+  config.simulation.recorded_event_types = recorded;
+  config.simulation.save_venue_lookup = false;
+  return config;
+}
+
+bool hasLink(const std::string& filename, const std::string& path) {
+  H5::H5File file(filename, H5F_ACC_RDONLY);
+  return H5Lexists(file.getId(), path.c_str(), H5P_DEFAULT) > 0;
+}
+
+std::vector<PersonId> readDeathPeople(const std::string& filename) {
+  H5::H5File file(filename, H5F_ACC_RDONLY);
+  H5::DataSet dataset = file.openDataSet("/events/deaths");
+  hsize_t count = 0;
+  dataset.getSpace().getSimpleExtentDims(&count);
+  std::vector<DeathEvent> rows(count);
+  dataset.read(rows.data(), event_schema::death());
+  std::vector<PersonId> people;
+  for (const auto& row : rows) people.push_back(row.person_id);
+  return people;
+}
+
+}  // namespace
+
+TEST_CASE("recorded event types registry lists the configured types once") {
+  ScopedTestFiles dir("june_slim_output");
+  const std::string file = dir.path("events.h5").string();
+  const Config config = slimConfig({"hospital_admissions", "deaths"});
+
+  EventLogger logger(config.simulation.recorded_event_types);
+  logger.logDeath(1, 3, 0.5);
+  logger.flush(file, config, WorldState{}, {});
+  logger.logDeath(2, 3, 1.5);
+  logger.flush(file, config, WorldState{}, {});  // appending flush
+
+  CHECK(readRegistry(file, "/metadata/registries/recorded_event_types") ==
+        std::vector<std::string>{"hospital_admissions", "deaths"});
+}
+
+TEST_CASE("recorded event types registry is written when nothing is recorded") {
+  ScopedTestFiles dir("june_slim_output");
+  const std::string file = dir.path("events.h5").string();
+  const Config config = slimConfig({});
+
+  // The end-of-run save, which runs even with nothing buffered.
+  EventLogger logger(config.simulation.recorded_event_types);
+  logger.saveToHDF5WithLookups(file, WorldState{}, config, {});
+
+  REQUIRE(hasLink(file, "/metadata/registries/recorded_event_types"));
+  CHECK(readRegistry(file, "/metadata/registries/recorded_event_types")
+            .empty());
+}
+
+TEST_CASE("venue lookup follows save_venue_lookup") {
+  ScopedTestFiles dir("june_slim_output");
+  const std::string with = dir.path("with.h5").string();
+  const std::string without = dir.path("without.h5").string();
+  Config config = slimConfig({"deaths"});
+
+  EventLogger logger(config.simulation.recorded_event_types);
+  logger.saveToHDF5WithLookups(without, WorldState{}, config, {});
+  config.simulation.save_venue_lookup = true;
+  logger.saveToHDF5WithLookups(with, WorldState{}, config, {});
+
+  CHECK_FALSE(hasLink(without, "/lookups/venues"));
+  CHECK(hasLink(with, "/lookups/venues"));
+}
+
+TEST_CASE("merging slim rank files keeps every recorded row") {
+  ScopedTestFiles dir("june_slim_output");
+  const std::string a = dir.path("a.h5").string();
+  const std::string b = dir.path("b.h5").string();
+  const Config config = slimConfig({"deaths", "hospital_admissions"});
+
+  for (const auto& [file, people] :
+       {std::pair{a, std::vector<PersonId>{1, 2}},
+        std::pair{b, std::vector<PersonId>{7}}}) {
+    EventLogger logger(config.simulation.recorded_event_types);
+    for (PersonId person : people) logger.logDeath(person, 3, 0.5);
+    logger.logInfection(9, 8, 3, 0.5, 0, TransmissionRecord{});  // unrecorded
+    logger.flush(file, config, WorldState{}, {});
+  }
+
+  const std::string merged = dir.path("merged.h5").string();
+  mergeEventFiles({a, b}, merged);
+
+  CHECK(readDeathPeople(merged) == std::vector<PersonId>{1, 2, 7});
+  CHECK_FALSE(hasLink(merged, "/events/infections"));
+  CHECK_FALSE(hasLink(merged, "/events/hospital_admissions"));
+  CHECK_FALSE(hasLink(merged, "/lookups/venues"));
+  CHECK_FALSE(hasLink(merged, "/lookups/people"));
+  CHECK(readRegistry(merged, "/metadata/registries/recorded_event_types") ==
+        std::vector<std::string>{"deaths", "hospital_admissions"});
+}

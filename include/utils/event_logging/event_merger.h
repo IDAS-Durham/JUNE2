@@ -49,6 +49,19 @@ hsize_t forEachDatasetChunk(const std::vector<std::string>& input_files,
   return total_count;
 }
 
+// True if any input file holds dataset `name`, even an empty one.
+inline bool anyInputHasDataset(const std::vector<std::string>& input_files,
+                               const std::string& name) {
+  for (const auto& f : input_files) {
+    try {
+      H5::H5File file(f, H5F_ACC_RDONLY);
+      if (H5Lexists(file.getId(), name.c_str(), H5P_DEFAULT) > 0) return true;
+    } catch (...) {
+    }
+  }
+  return false;
+}
+
 // Sum the record counts from dataset metadata without reading record data.
 inline hsize_t countDatasetRecords(
     const std::vector<std::string>& input_files, const std::string& name) {
