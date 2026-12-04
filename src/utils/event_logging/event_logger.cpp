@@ -241,12 +241,23 @@ void EventLogger::flush(const std::string& filename, const Config& config,
   clear();
 }
 
-std::unordered_set<PersonId> EventLogger::getInfectedPersonIds() const {
-  std::unordered_set<PersonId> infected_ids;
-  for (const auto& event : infections_) {
-    infected_ids.insert(event.person_id);
-  }
-  return infected_ids;
+std::unordered_set<PersonId> EventLogger::getEventPersonIds() const {
+  // Unrecorded types never reach their buffers, so every buffer here is
+  // either recorded or empty.
+  std::unordered_set<PersonId> event_person_ids;
+  auto addSubjects = [&event_person_ids](const auto& events) {
+    for (const auto& event : events) event_person_ids.insert(event.person_id);
+  };
+  addSubjects(infections_);
+  addSubjects(symptom_changes_);
+  addSubjects(deaths_);
+  addSubjects(hospital_admissions_);
+  addSubjects(icu_admissions_);
+  addSubjects(hospital_discharges_);
+  addSubjects(vaccinations_);
+  addSubjects(treated_paths_);
+  addSubjects(tests_);
+  return event_person_ids;
 }
 
 }  // namespace june

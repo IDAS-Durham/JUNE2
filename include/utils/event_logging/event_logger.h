@@ -142,8 +142,11 @@ class EventLogger {
     return coordinated_encounters_.size();
   }
 
-  // Helper: Get infected person IDs for the internal HDF5 writer.
-  std::unordered_set<PersonId> getInfectedPersonIds() const;
+  // The event people in the buffers: the person_id of every buffered event.
+  // Pair columns (infector_id, relationship and coordinated-encounter
+  // partners, follow host and follower) do not count. See CONTEXT.md, Event
+  // people.
+  std::unordered_set<PersonId> getEventPersonIds() const;
 
  private:
   friend void event_writer::saveToHDF5WithLookups(
