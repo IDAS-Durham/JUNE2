@@ -425,7 +425,7 @@ schedule_types:
 
 For complex worlds (e.g. medieval) you can drive schedule assignment
 from a `schedules.csv` with `filter.*` columns and `schedule.<name>`
-probability columns. See `configs/config_plague/schedules.csv`.
+probability columns.
 
 ### Activity preferences — `activity_preferences.yaml`
 

@@ -348,8 +348,7 @@ disease:
     - name: physical_contact
       mode_transmissibility_multiplier: 1.0
     # NOTE: Fomite transmission is now configured as a Stage-Driven mode
-    # (type: fomite) rather than a separate section. See config_plague/disease_plague.yaml
-    # for an example.
+    # (type: fomite) rather than a separate section.
 
     # ==========================================================================
     # MODE 2: Stage-Driven (Symptom-specific biological approach)
