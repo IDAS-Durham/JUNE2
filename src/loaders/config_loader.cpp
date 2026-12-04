@@ -154,18 +154,73 @@ void parseSimulationConfigPaths(const YAML::Node& paths,
 }
 
 // Set `mode` from output[key] when the key is present. The writers only know
-// "none", "all" and "infected_only", and any other spelling would save no
+// "none", "all" and "event_people", and any other spelling would save no
 // table and say nothing, so it throws here instead.
 void readLookupMode(const YAML::Node& output, const std::string& key,
                     std::string& mode) {
   if (!output[key]) return;
   const std::string value = output[key].as<std::string>();
-  if (value != "none" && value != "all" && value != "infected_only") {
+  if (value == "infected_only") {
+    throw std::runtime_error(
+        "output." + key +
+        " is 'infected_only', which was renamed 'event_people': it now also "
+        "covers the people a recorded event other than infection is about.");
+  }
+  if (value != "none" && value != "all" && value != "event_people") {
     throw std::runtime_error("output." + key + " is '" + value +
                              "'; valid values are 'none', 'all' and "
-                             "'infected_only'.");
+                             "'event_people'.");
   }
   mode = value;
+}
+
+// Keys the output block once had, each with the key that replaced it, so an
+// old config is told what to write rather than only that the key is unknown.
+void rejectRenamedOutputKeys(const YAML::Node& output,
+                             const std::string& filename) {
+  const std::pair<const char*, const char*> renamed[] = {
+      {"save_full_person_details", "save_full_person_details_for"},
+      {"save_person_activities", "save_person_activities_for"}};
+  for (const auto& [old_key, new_key] : renamed) {
+    if (output[old_key]) {
+      throw std::runtime_error(filename + ": output." + old_key +
+                               " was renamed output." + new_key + ".");
+    }
+  }
+}
+
+// Read output.recorded_event_types, a list of /events table names. Every name
+// must be recordable and listed once; coordinated encounters are refused here
+// because save_coordinated_encounters switches them.
+std::vector<std::string> readRecordedEventTypes(const YAML::Node& node) {
+  if (!node.IsSequence()) {
+    throw std::runtime_error(
+        "output.recorded_event_types must be a list of event type names.");
+  }
+  const auto& recordable = recordableEventTypeNames();
+  std::vector<std::string> recorded;
+  for (const auto& item : node) {
+    const std::string name = item.as<std::string>();
+    if (name == kCoordinatedEncountersTableName) {
+      throw std::runtime_error(
+          "output.recorded_event_types names 'coordinated_encounters'; set "
+          "output.save_coordinated_encounters instead.");
+    }
+    if (std::find(recordable.begin(), recordable.end(), name) ==
+        recordable.end()) {
+      std::string valid;
+      for (const auto& known : recordable)
+        valid += (valid.empty() ? "'" : ", '") + known + "'";
+      throw std::runtime_error("output.recorded_event_types names '" + name +
+                               "'; valid names are " + valid + ".");
+    }
+    if (std::find(recorded.begin(), recorded.end(), name) != recorded.end()) {
+      throw std::runtime_error("output.recorded_event_types names '" + name +
+                               "' more than once.");
+    }
+    recorded.push_back(name);
+  }
+  return recorded;
 }
 
 // Read the `output:` block onto the SimulationConfig output fields.
@@ -173,19 +228,28 @@ void readLookupMode(const YAML::Node& output, const std::string& key,
 // else is optional.
 void parseSimulationOutput(const YAML::Node& output, SimulationConfig& config,
                            const std::string& filename) {
+  rejectRenamedOutputKeys(output, filename);
   rejectUnknownKeys(
       output,
-      {"stats_interval_days", "save_full_person_details",
-       "save_person_activities", "compression_level", "flush_interval_days",
+      {"stats_interval_days", "recorded_event_types",
+       "save_full_person_details_for", "save_person_activities_for",
+       "save_venue_lookup", "compression_level", "flush_interval_days",
        "max_event_buffer_size", "save_population_summary",
        "save_coordinated_encounters", "summary_properties"},
       filename + ": ", " in 'output'");
   config.stats_interval_days = output["stats_interval_days"].as<int>();
 
-  readLookupMode(output, "save_full_person_details",
-                 config.save_full_person_details);
-  readLookupMode(output, "save_person_activities",
-                 config.save_person_activities);
+  if (output["recorded_event_types"]) {
+    config.recorded_event_types =
+        readRecordedEventTypes(output["recorded_event_types"]);
+  }
+  readLookupMode(output, "save_full_person_details_for",
+                 config.save_full_person_details_for);
+  readLookupMode(output, "save_person_activities_for",
+                 config.save_person_activities_for);
+  if (output["save_venue_lookup"]) {
+    config.save_venue_lookup = output["save_venue_lookup"].as<bool>();
+  }
   if (output["compression_level"]) {
     config.compression_level = output["compression_level"].as<int>();
   }

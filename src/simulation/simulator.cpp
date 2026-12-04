@@ -876,12 +876,12 @@ void Simulator::maybeWriteCheckpoint(int day, int rank) {
 
 // The infected people whose lookup rows are still to be written, marked as
 // written. Both lookup tables draw on this one set, so it is needed when
-// either of them is "infected_only", whatever mode the other is in.
+// either of them is "event_people", whatever mode the other is in.
 std::unordered_set<PersonId> Simulator::takeUnwrittenInfected() {
   std::unordered_set<PersonId> unwritten;
   const SimulationConfig& sim = config_.simulation;
-  if (sim.save_full_person_details != "infected_only" &&
-      sim.save_person_activities != "infected_only") {
+  if (sim.save_full_person_details_for != "event_people" &&
+      sim.save_person_activities_for != "event_people") {
     return unwritten;
   }
   for (PersonId pid : event_logger_.getInfectedPersonIds()) {

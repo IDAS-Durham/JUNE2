@@ -154,7 +154,7 @@ Config configWithCampaigns(const std::vector<std::string>& names) {
   Config config;
   // Nothing but the events and registries is under test; skip the lookups that
   // would need a populated world.
-  config.simulation.save_full_person_details = "none";
+  config.simulation.save_full_person_details_for = "none";
   config.simulation.save_population_summary = false;
   for (const auto& name : names) {
     VaccinationCampaignConfig campaign;

@@ -121,7 +121,7 @@ void saveToHDF5WithLookups(
     // Always write lookups and metadata at the end, even if file exists
     event_writer_detail::openOrCreateGroup(file, "/lookups");
 
-    if (config.simulation.save_full_person_details != "none") {
+    if (config.simulation.save_full_person_details_for != "none") {
       writePersonLookupTable(file, world, config, person_ids_filter, exists);
     }
     if (config.simulation.save_population_summary && !exists) {
@@ -132,7 +132,7 @@ void saveToHDF5WithLookups(
     if (!exists) {
       writeVenueLookupTable(file, world, config);
     }
-    if (config.simulation.save_person_activities != "none") {
+    if (config.simulation.save_person_activities_for != "none") {
       writePersonActivitiesTable(file, world, config, person_ids_filter,
                                  exists);
     }

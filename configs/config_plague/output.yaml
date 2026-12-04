@@ -9,9 +9,9 @@ output:
 
   # Person lookup table saving mode
   # "all"           = Save all people (original behavior, large files)
-  # "infected_only" = Save only infected people (recommended, 95% smaller)
+  # "event_people"  = Save only people a recorded event is about (recommended)
   # "none"          = Don't save person lookup table
-  save_full_person_details: "infected_only"
+  save_full_person_details_for: "event_people"
 
   # Population summary: minimal demographic data for all people
   # This provides denominators for attack rates while using minimal space
@@ -20,6 +20,6 @@ output:
 
   # Person activities table saving mode
   # "all"           = Save all people's activities (very large)
-  # "infected_only" = Save only infected people's activities (recommended)
+  # "event_people"  = Save only those people's activities
   # "none"          = Don't save activities (smallest, recommended unless needed)
-  save_person_activities: "none"
+  save_person_activities_for: "none"

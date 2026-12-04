@@ -612,11 +612,11 @@ TEST_CASE("SimulationConfig - lookup table modes are validated") {
   };
 
   SUBCASE("every valid value loads") {
-    for (const char* value : {"none", "all", "infected_only"}) {
-      CHECK(load("save_full_person_details", value).save_full_person_details ==
-            value);
-      CHECK(load("save_person_activities", value).save_person_activities ==
-            value);
+    for (const char* value : {"none", "all", "event_people"}) {
+      CHECK(load("save_full_person_details_for", value)
+                .save_full_person_details_for == value);
+      CHECK(load("save_person_activities_for", value)
+                .save_person_activities_for == value);
     }
   }
 
@@ -624,20 +624,121 @@ TEST_CASE("SimulationConfig - lookup table modes are validated") {
     ScopedTestFiles files("june_config_lookup_mode_default_test");
     const auto yaml_path = files.write("simulation.yaml", yaml_head);
     SimulationConfig cfg = ConfigLoader::loadSimulation(yaml_path.string());
-    CHECK(cfg.save_full_person_details == "infected_only");
-    CHECK(cfg.save_person_activities == "none");
+    CHECK(cfg.save_full_person_details_for == "event_people");
+    CHECK(cfg.save_person_activities_for == "none");
   }
 
   SUBCASE("an unknown value throws and says what is valid") {
     CHECK_THROWS_WITH_AS(
-        load("save_full_person_details", "infected-only"),
-        "output.save_full_person_details is 'infected-only'; valid values "
-        "are 'none', 'all' and 'infected_only'.",
+        load("save_full_person_details_for", "event-people"),
+        "output.save_full_person_details_for is 'event-people'; valid values "
+        "are 'none', 'all' and 'event_people'.",
         std::runtime_error);
     CHECK_THROWS_WITH_AS(
-        load("save_person_activities", "All"),
-        "output.save_person_activities is 'All'; valid values are 'none', "
-        "'all' and 'infected_only'.",
+        load("save_person_activities_for", "All"),
+        "output.save_person_activities_for is 'All'; valid values are 'none', "
+        "'all' and 'event_people'.",
+        std::runtime_error);
+  }
+
+  SUBCASE("the old value infected_only throws and names event_people") {
+    for (const char* key :
+         {"save_full_person_details_for", "save_person_activities_for"}) {
+      CHECK_THROWS_WITH_AS(
+          load(key, "infected_only"),
+          ("output." + std::string(key) +
+           " is 'infected_only', which was renamed 'event_people': it now "
+           "also covers the people a recorded event other than infection is "
+           "about.")
+              .c_str(),
+          std::runtime_error);
+    }
+  }
+
+  SUBCASE("the old key names throw and name the new key") {
+    const std::pair<const char*, const char*> renamed[] = {
+        {"save_full_person_details", "save_full_person_details_for"},
+        {"save_person_activities", "save_person_activities_for"}};
+    for (const auto& [old_key, new_key] : renamed) {
+      std::string message;
+      try {
+        load(old_key, "none");
+      } catch (const std::runtime_error& error) {
+        message = error.what();
+      }
+      CHECK(message.find(std::string("output.") + old_key +
+                         " was renamed output." + new_key + ".") !=
+            std::string::npos);
+    }
+  }
+}
+
+TEST_CASE("SimulationConfig - recorded_event_types and save_venue_lookup") {
+  const std::string yaml_head =
+      "time:\n"
+      "  start_date: \"2020-01-01\"\n"
+      "  end_date: \"2020-01-10\"\n"
+      "config_paths: {}\n"
+      "output:\n"
+      "  stats_interval_days: 1\n";
+  // Loads a simulation.yaml whose output block has the extra `lines`.
+  auto load = [&](const std::string& lines) {
+    ScopedTestFiles files("june_config_recorded_event_types_test");
+    const auto yaml_path = files.write("simulation.yaml", yaml_head + lines);
+    return ConfigLoader::loadSimulation(yaml_path.string());
+  };
+
+  SUBCASE("absent keys record every recordable type and save venues") {
+    SimulationConfig cfg = load("");
+    CHECK(cfg.recorded_event_types == recordableEventTypeNames());
+    CHECK(cfg.save_venue_lookup == true);
+  }
+
+  SUBCASE("a list is kept in its own order") {
+    SimulationConfig cfg =
+        load("  recorded_event_types: [hospital_admissions, deaths]\n");
+    CHECK(cfg.recorded_event_types ==
+          std::vector<std::string>{"hospital_admissions", "deaths"});
+  }
+
+  SUBCASE("an empty list records nothing") {
+    CHECK(load("  recorded_event_types: []\n").recorded_event_types.empty());
+  }
+
+  SUBCASE("save_venue_lookup false is honoured") {
+    CHECK(load("  save_venue_lookup: false\n").save_venue_lookup == false);
+  }
+
+  SUBCASE("an unknown name throws and lists the valid ones") {
+    CHECK_THROWS_WITH_AS(
+        load("  recorded_event_types: [death]\n"),
+        "output.recorded_event_types names 'death'; valid names are "
+        "'infections', 'symptom_changes', 'deaths', 'hospital_admissions', "
+        "'icu_admissions', 'hospital_discharges', 'vaccinations', "
+        "'relationships', 'follows', 'treated_paths', 'tests', "
+        "'campaign_days'.",
+        std::runtime_error);
+  }
+
+  SUBCASE("coordinated_encounters throws and names its own switch") {
+    CHECK_THROWS_WITH_AS(
+        load("  recorded_event_types: [deaths, coordinated_encounters]\n"),
+        "output.recorded_event_types names 'coordinated_encounters'; set "
+        "output.save_coordinated_encounters instead.",
+        std::runtime_error);
+  }
+
+  SUBCASE("a name listed twice throws") {
+    CHECK_THROWS_WITH_AS(
+        load("  recorded_event_types: [deaths, deaths]\n"),
+        "output.recorded_event_types names 'deaths' more than once.",
+        std::runtime_error);
+  }
+
+  SUBCASE("a scalar throws") {
+    CHECK_THROWS_WITH_AS(
+        load("  recorded_event_types: deaths\n"),
+        "output.recorded_event_types must be a list of event type names.",
         std::runtime_error);
   }
 }

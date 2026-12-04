@@ -40,8 +40,8 @@ bool hasDataset(const std::string& file, const std::string& dataset_path) {
 
 // Runs the small world to the end of January into `file`. Nobody keeps
 // immunity, so people are infected again and again, and a one record buffer
-// flushes after every slot. `lookup_mode` is save_full_person_details,
-// `activities_mode` is save_person_activities and `contacts` is the daily
+// flushes after every slot. `lookup_mode` is save_full_person_details_for,
+// `activities_mode` is save_person_activities_for and `contacts` is the daily
 // contact rate (low means only the seeded people get infected).
 void runFlushEverySlot(const std::string& file, const std::string& lookup_mode,
                        const std::string& activities_mode = "none",
@@ -51,8 +51,8 @@ void runFlushEverySlot(const std::string& file, const std::string& lookup_mode,
   Config config = makeSmallWorldConfig(world, "2020-01-31");
   config.contact_matrices.default_matrix->contacts = {{contacts}};
   config.simulation.max_event_buffer_size = 1;
-  config.simulation.save_full_person_details = lookup_mode;
-  config.simulation.save_person_activities = activities_mode;
+  config.simulation.save_full_person_details_for = lookup_mode;
+  config.simulation.save_person_activities_for = activities_mode;
 
   Simulator sim(world, config, nullptr,
                 "tests/configs/simulator_infection_seeds.yaml", file);
@@ -145,7 +145,7 @@ TEST_CASE("Every infected person has exactly one /lookups/people row") {
   // one record buffer flushes after every slot. A flush then often holds only
   // repeat infections of people who already have a row.
   const std::string out = "test_sim_lookup_rows.h5";
-  runFlushEverySlot(out, "infected_only");
+  runFlushEverySlot(out, "event_people");
 
   std::vector<int> infections = readPersonIds(out, "/events/infections");
   std::vector<int> rows = readPersonIds(out, "/lookups/people");
@@ -159,7 +159,7 @@ TEST_CASE("Every infected person has exactly one /lookups/people row") {
 }
 
 TEST_CASE(
-    "With save_full_person_details all, every person has exactly one "
+    "With save_full_person_details_for all, every person has exactly one "
     "/lookups/people row") {
   // The run flushes dozens of times, so this also covers the flushes after
   // the first write: they must not write anybody again.
@@ -176,7 +176,7 @@ TEST_CASE(
   CHECK(std::set<int>(rows.begin(), rows.end()) == everyone);
 }
 
-TEST_CASE("With save_full_person_details none, no /lookups/people table") {
+TEST_CASE("With save_full_person_details_for none, no /lookups/people table") {
   const std::string out = "test_sim_lookup_none.h5";
   runFlushEverySlot(out, "none");
 
@@ -185,11 +185,11 @@ TEST_CASE("With save_full_person_details none, no /lookups/people table") {
 }
 
 TEST_CASE(
-    "With save_person_activities all, every person's activities are written "
+    "With save_person_activities_for all, every person's activities are written "
     "once") {
   // Almost nobody is infected here, so "everyone" and "the infected" differ.
   const std::string out = "test_sim_activities_all.h5";
-  runFlushEverySlot(out, "infected_only", "all", 0.0);
+  runFlushEverySlot(out, "event_people", "all", 0.0);
 
   REQUIRE(hasDataset(out, "/lookups/person_activities"));
   std::vector<int> rows = readPersonIds(out, "/lookups/person_activities");
@@ -201,13 +201,13 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "An infected_only activities table holds exactly the infected people, "
+    "An event_people activities table holds exactly the infected people, "
     "whatever mode the people table is in") {
   // Almost nobody is infected here, so "the infected" differs from everyone.
-  for (const char* people_mode : {"none", "all", "infected_only"}) {
+  for (const char* people_mode : {"none", "all", "event_people"}) {
     CAPTURE(people_mode);
-    const std::string out = "test_sim_activities_infected_only.h5";
-    runFlushEverySlot(out, people_mode, "infected_only", 0.0);
+    const std::string out = "test_sim_activities_event_people.h5";
+    runFlushEverySlot(out, people_mode, "event_people", 0.0);
 
     std::vector<int> infections = readPersonIds(out, "/events/infections");
     REQUIRE(hasDataset(out, "/lookups/person_activities"));
