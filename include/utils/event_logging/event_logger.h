@@ -144,8 +144,7 @@ class EventLogger {
 
   // The event people in the buffers: the person_id of every buffered event.
   // Pair columns (infector_id, relationship and coordinated-encounter
-  // partners, follow host and follower) do not count. See CONTEXT.md, Event
-  // people.
+  // partners, follow host and follower) do not count.
   std::unordered_set<PersonId> getEventPersonIds() const;
 
  private:

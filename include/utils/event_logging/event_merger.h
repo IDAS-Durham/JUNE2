@@ -3,6 +3,8 @@
 #include <H5Cpp.h>
 
 #include <algorithm>
+#include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -22,28 +24,33 @@ hsize_t forEachDatasetChunk(const std::vector<std::string>& input_files,
   constexpr hsize_t kChunkSize = 100000;
   hsize_t total_count = 0;
 
-  for (const auto& f : input_files) {
+  for (const auto& input_file : input_files) {
+    // An input that does not open is skipped, as countDatasetRecords skips
+    // it; mergedEventFileIsComplete then refuses the merge. Once the file is
+    // open, any read error propagates so no rows are silently lost.
+    std::unique_ptr<H5::H5File> file;
     try {
-      H5::H5File file(f, H5F_ACC_RDONLY);
-      if (!H5Lexists(file.getId(), name.c_str(), H5P_DEFAULT)) continue;
+      file = std::make_unique<H5::H5File>(input_file, H5F_ACC_RDONLY);
+    } catch (const H5::Exception&) {
+      continue;
+    }
+    if (H5Lexists(file->getId(), name.c_str(), H5P_DEFAULT) <= 0) continue;
 
-      H5::DataSet dataset = file.openDataSet(name);
-      H5::DataSpace input_space = dataset.getSpace();
-      hsize_t dims[1];
-      input_space.getSimpleExtentDims(dims);
+    H5::DataSet dataset = file->openDataSet(name);
+    H5::DataSpace input_space = dataset.getSpace();
+    hsize_t dims[1];
+    input_space.getSimpleExtentDims(dims);
 
-      for (hsize_t offset = 0; offset < dims[0]; offset += kChunkSize) {
-        hsize_t count = std::min(kChunkSize, dims[0] - offset);
-        std::vector<T> buffer(count * values_per_record);
-        hsize_t count_h[1] = {count};
-        hsize_t offset_h[1] = {offset};
-        input_space.selectHyperslab(H5S_SELECT_SET, count_h, offset_h);
-        H5::DataSpace memory_space(1, count_h);
-        dataset.read(buffer.data(), type, memory_space, input_space);
-        callback(buffer, count, total_count);
-        total_count += count;
-      }
-    } catch (...) {
+    for (hsize_t offset = 0; offset < dims[0]; offset += kChunkSize) {
+      hsize_t count = std::min(kChunkSize, dims[0] - offset);
+      std::vector<T> buffer(count * values_per_record);
+      hsize_t count_h[1] = {count};
+      hsize_t offset_h[1] = {offset};
+      input_space.selectHyperslab(H5S_SELECT_SET, count_h, offset_h);
+      H5::DataSpace memory_space(1, count_h);
+      dataset.read(buffer.data(), type, memory_space, input_space);
+      callback(buffer, count, total_count);
+      total_count += count;
     }
   }
   return total_count;
@@ -52,9 +59,9 @@ hsize_t forEachDatasetChunk(const std::vector<std::string>& input_files,
 // True if any input file holds dataset `name`, even an empty one.
 inline bool anyInputHasDataset(const std::vector<std::string>& input_files,
                                const std::string& name) {
-  for (const auto& f : input_files) {
+  for (const auto& input_file : input_files) {
     try {
-      H5::H5File file(f, H5F_ACC_RDONLY);
+      H5::H5File file(input_file, H5F_ACC_RDONLY);
       if (H5Lexists(file.getId(), name.c_str(), H5P_DEFAULT) > 0) return true;
     } catch (...) {
     }
@@ -67,9 +74,9 @@ inline hsize_t countDatasetRecords(
     const std::vector<std::string>& input_files, const std::string& name) {
   hsize_t total_count = 0;
 
-  for (const auto& f : input_files) {
+  for (const auto& input_file : input_files) {
     try {
-      H5::H5File file(f, H5F_ACC_RDONLY);
+      H5::H5File file(input_file, H5F_ACC_RDONLY);
       if (!H5Lexists(file.getId(), name.c_str(), H5P_DEFAULT)) continue;
 
       H5::DataSet dataset = file.openDataSet(name);
@@ -107,7 +114,7 @@ void writeMergedDataset(OutputContainer& out_container,
       out_container.createDataSet(output_name, type, out_space, plist);
 
   hsize_t current_out_offset = 0;
-  forEachDatasetChunk<T>(
+  const hsize_t rows_read = forEachDatasetChunk<T>(
       input_files, input_name, type,
       [&](const std::vector<T>& buffer, hsize_t count, hsize_t) {
         hsize_t count_h[1] = {count};
@@ -118,6 +125,13 @@ void writeMergedDataset(OutputContainer& out_container,
         current_out_offset += count;
       },
       values_per_record);
+  // An input that opened for counting but not for reading would leave rows
+  // at their fill value.
+  if (rows_read != total_count || current_out_offset != total_count)
+    throw std::runtime_error("Merged " + input_name + " has " +
+                             std::to_string(current_out_offset) +
+                             " rows written of " +
+                             std::to_string(total_count) + " expected");
 }
 
 // Template helper: merge records from multiple files in bounded chunks.
@@ -146,9 +160,14 @@ void mergePopulationNetworks(H5::H5File& out_file,
 void mergeEventFiles(const std::vector<std::string>& input_files,
                      const std::string& output_file);
 
-// True if every input file opens and, for every /events table any input
-// holds, `merged_file` has as many rows as the inputs together.
-// mergeEventFiles skips inputs it cannot read, so check this before deleting
+// True if every input file opens and `merged_file` holds what they hold:
+// - /events tables and the concatenated lookups: as many rows as the inputs
+//   together;
+// - the deduplicated lookups (people, venues, population summary): at least
+//   one row if the inputs have any, and no more than they have together;
+// - everything else (/metadata, people properties, summary value tables):
+//   present.
+// mergeEventFiles skips inputs it cannot open, so check this before deleting
 // them.
 bool mergedEventFileIsComplete(const std::vector<std::string>& input_files,
                                const std::string& merged_file);

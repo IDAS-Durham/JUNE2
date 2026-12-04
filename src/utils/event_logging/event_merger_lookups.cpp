@@ -1,5 +1,6 @@
 #include <iostream>
 #include <map>
+#include <memory>
 #include <stdexcept>
 #include <unordered_set>
 
@@ -111,8 +112,16 @@ void readPropertyValuesFromFile(const std::string& f, const std::string& key,
                                 const std::vector<int32_t>& id_to_merged_idx,
                                 std::vector<std::string>& merged_props) {
   const size_t CHUNK_SIZE = 100000;
+  // An input that does not open is skipped (mergedEventFileIsComplete then
+  // refuses the merge); a read error once it is open propagates.
+  std::unique_ptr<H5::H5File> file_handle;
   try {
-    H5::H5File file(f, H5F_ACC_RDONLY);
+    file_handle = std::make_unique<H5::H5File>(f, H5F_ACC_RDONLY);
+  } catch (const H5::Exception&) {
+    return;
+  }
+  H5::H5File& file = *file_handle;
+  {
     if (!H5Lexists(file.getId(), "/lookups/people", H5P_DEFAULT)) return;
     if (!H5Lexists(file.getId(), ("/lookups/people_properties/" + key).c_str(),
                    H5P_DEFAULT))
@@ -164,7 +173,6 @@ void readPropertyValuesFromFile(const std::string& f, const std::string& key,
         }
       }
     }
-  } catch (...) {
   }
 }
 

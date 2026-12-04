@@ -791,7 +791,8 @@ struct SimulationConfig {
   // all of them.
   std::vector<std::string> recorded_event_types = recordableEventTypeNames();
   // Whom to save /lookups/people and /lookups/person_activities rows for:
-  // "none", "all" or "event_people" (see CONTEXT.md, Event people).
+  // "none", "all" or "event_people": the subject (person_id) of at least one
+  // recorded event; pair columns such as infector_id do not count.
   std::string save_full_person_details_for = "event_people";
   std::string save_person_activities_for = "none";
   bool save_venue_lookup = true;

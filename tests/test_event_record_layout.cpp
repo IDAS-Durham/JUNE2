@@ -401,13 +401,13 @@ TEST_CASE("venue lookup follows save_venue_lookup") {
 
 TEST_CASE("merging slim rank files keeps every recorded row") {
   ScopedTestFiles dir("june_slim_output");
-  const std::string a = dir.path("a.h5").string();
-  const std::string b = dir.path("b.h5").string();
+  const std::string first_rank_file = dir.path("a.h5").string();
+  const std::string second_rank_file = dir.path("b.h5").string();
   const Config config = slimConfig({"deaths", "hospital_admissions"});
 
   for (const auto& [file, people] :
-       {std::pair{a, std::vector<PersonId>{1, 2}},
-        std::pair{b, std::vector<PersonId>{7}}}) {
+       {std::pair{first_rank_file, std::vector<PersonId>{1, 2}},
+        std::pair{second_rank_file, std::vector<PersonId>{7}}}) {
     EventLogger logger(config.simulation.recorded_event_types);
     for (PersonId person : people) logger.logDeath(person, 3, 0.5);
     logger.logInfection(9, 8, 3, 0.5, 0, TransmissionRecord{});  // unrecorded
@@ -415,7 +415,7 @@ TEST_CASE("merging slim rank files keeps every recorded row") {
   }
 
   const std::string merged = dir.path("merged.h5").string();
-  mergeEventFiles({a, b}, merged);
+  mergeEventFiles({first_rank_file, second_rank_file}, merged);
 
   CHECK(readDeathPeople(merged) == std::vector<PersonId>{1, 2, 7});
   CHECK_FALSE(hasLink(merged, "/events/infections"));
@@ -488,4 +488,57 @@ TEST_CASE("a missing or unreadable rank file makes a merge not complete") {
     CHECK_FALSE(mergedEventFileIsComplete(rank_files,
                                           dir.path("none.h5").string()));
   }
+}
+
+TEST_CASE("a merge lacking the inputs' metadata or lookups is not complete") {
+  ScopedTestFiles dir("june_merge_check");
+  const auto rank_files = writeDeathFiles(dir, {2, 1});
+  // A concatenated lookup; the empty world writes none of its own.
+  const std::string network = "/lookups/population_networks/household";
+  for (const auto& rank_file : rank_files) {
+    H5::H5File file(rank_file, H5F_ACC_RDWR);
+    file.createGroup("/lookups/population_networks");
+    H5::Group group = file.createGroup(network);
+    const std::vector<int32_t> people = {4, 5};
+    hsize_t rows = people.size();
+    group
+        .createDataSet("person_id", H5::PredType::NATIVE_INT32,
+                       H5::DataSpace(1, &rows))
+        .write(people.data(), H5::PredType::NATIVE_INT32);
+  }
+  const std::string merged = dir.path("merged.h5").string();
+  mergeEventFiles(rank_files, merged);
+  REQUIRE(mergedEventFileIsComplete(rank_files, merged));
+
+  for (const std::string path :
+       {std::string("/metadata/registries/recorded_event_types"),
+        network + "/person_id"}) {
+    CAPTURE(path);
+    mergeEventFiles(rank_files, merged);
+    {
+      H5::H5File file(merged, H5F_ACC_RDWR);
+      REQUIRE(H5Ldelete(file.getId(), path.c_str(), H5P_DEFAULT) >= 0);
+    }
+    CHECK_FALSE(mergedEventFileIsComplete(rank_files, merged));
+  }
+}
+
+TEST_CASE("a rank table that cannot be read fails the merge") {
+  ScopedTestFiles dir("june_merge_check");
+  auto rank_files = writeDeathFiles(dir, {2});
+  // Rows that do not convert to death records: before, the merge kept the
+  // row count but left the rows unwritten.
+  const std::string unreadable = dir.path("unreadable.h5").string();
+  {
+    H5::H5File file(unreadable, H5F_ACC_TRUNC);
+    file.createGroup("/events");
+    const std::vector<int32_t> values = {1, 2, 3};
+    hsize_t rows = values.size();
+    H5::DataSet dataset = file.createDataSet(
+        "/events/deaths", H5::PredType::NATIVE_INT32, H5::DataSpace(1, &rows));
+    dataset.write(values.data(), H5::PredType::NATIVE_INT32);
+  }
+  rank_files.push_back(unreadable);
+
+  CHECK_THROWS(mergeEventFiles(rank_files, dir.path("merged.h5").string()));
 }
