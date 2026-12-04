@@ -38,6 +38,8 @@ mpirun -n 4 ./build/disease_sim --world worlds/world_2021.h5 \
 
 > Output: `simulation_events.h5` (HDF5 event log) + the contents of
 > `output/` (partition map, stats CSVs, etc.).
+> To load and analyse `simulation_events.h5`, see
+> [june_analysis](https://github.com/gavdoubleu/june_analysis).
 
 ### 1.3 The "configs only" rule
 
