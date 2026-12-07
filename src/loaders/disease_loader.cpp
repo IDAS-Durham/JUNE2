@@ -971,8 +971,8 @@ std::vector<TreatedRule> DiseaseLoader::parseTreatedPaths(
         rule.occurrence = rule_node["occurrence"].as<int>();
       else if (count > 1)
         throw std::runtime_error(
-            rule_where + " needs occurrence: Trajectory '" + key + "' enters '" +
-            if_in + "' " + std::to_string(count) + " times");
+            rule_where + " needs occurrence: Trajectory '" + key +
+            "' enters '" + if_in + "' " + std::to_string(count) + " times");
       if (rule.occurrence < 1 || rule.occurrence > count)
         throw std::runtime_error(
             rule_where + " occurrence " + std::to_string(rule.occurrence) +
@@ -1067,7 +1067,8 @@ std::vector<TreatedRule> DiseaseLoader::parseTreatedPaths(
         rule.outcomes.push_back(std::move(outcome));
       }
       if (total > 1.0 + 1e-9)
-        throw std::runtime_error(rule_where + " outcome probabilities add up to " +
+        throw std::runtime_error(rule_where +
+                                 " outcome probabilities add up to " +
                                  std::to_string(total) + ", more than 1");
     } else {
       TreatedOutcome outcome;
