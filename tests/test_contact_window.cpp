@@ -149,7 +149,7 @@ namespace {
 // An encounter of the given people, of which `local` are on this rank and
 // eligible, held by a rank whose world is `w`
 struct Held {
-  CoordinatedEncounter enc;
+  CoordinatedEncounter enc{};
   encounters::EncounterEligibility ee;
 };
 
@@ -203,7 +203,7 @@ TEST_CASE("Encounters - a person who stayed home is not an attendee") {
   // Person 2 is dead, so computeLocalEligibility leaves them out
   WorldState w = worldOf(0, 9);
   w.people[2].is_dead = true;
-  CoordinatedEncounter enc;
+  CoordinatedEncounter enc{};
   enc.encounter_id = 11;
   enc.slot = 0;
   enc.participants = {1, 2, 3};
