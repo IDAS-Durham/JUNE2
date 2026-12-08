@@ -6,7 +6,9 @@
 #include <cmath>
 #include <iostream>
 #include <map>
+#include <set>
 #include <stdexcept>
+#include <tuple>
 #include <unordered_set>
 
 #include "loaders/config_loader_detail.h"
@@ -932,61 +934,149 @@ std::vector<TreatedRule> DiseaseLoader::parseTreatedPaths(
   };
 
   std::vector<TreatedRule> rules;
-  std::unordered_set<uint16_t> seen;
+  std::set<std::tuple<uint16_t, int32_t, int, int8_t>> seen;
   int number = 0;
   for (const auto& rule_node : node) {
     const std::string rule_where = where + " rule " + std::to_string(++number);
     if (!rule_node.IsMap())
       throw std::runtime_error(rule_where + " must be a mapping");
-    rejectUnknownKeys(rule_node, {"if_in", "probability", "then"},
+    rejectUnknownKeys(rule_node,
+                      {"if_in", "probability", "then", "on_path", "occurrence",
+                       "at", "outcomes"},
                       rule_where + ": ");
     TreatedRule rule;
     rule.if_in = tagId(rule_node["if_in"], rule_where + " if_in");
     const std::string& if_in = rule_node["if_in"].Scalar();
-    if (!seen.insert(rule.if_in).second)
+    if (rule_node["on_path"]) {
+      const std::string key = rule_node["on_path"].as<std::string>();
+      const auto& trajectories = disease.getTrajectories();
+      std::string known;
+      for (size_t t = 0; t < trajectories.size(); ++t) {
+        if (trajectories[t].selection_key == key)
+          rule.on_path = static_cast<int32_t>(t);
+        known += (known.empty() ? "" : ", ") + trajectories[t].selection_key;
+      }
+      if (rule.on_path < 0)
+        throw std::runtime_error(rule_where + " on_path '" + key +
+                                 "' names no Trajectory of disease '" +
+                                 disease.getName() + "'. Known: " + known);
+      int count = 0;
+      for (const auto& stage : trajectories[rule.on_path].stages)
+        count += stage.symptom_tag == if_in;
+      if (count == 0)
+        throw std::runtime_error(rule_where + " if_in '" + if_in +
+                                 "' is not a stage of Trajectory '" + key +
+                                 "', so it can never apply");
+      if (rule_node["occurrence"])
+        rule.occurrence = rule_node["occurrence"].as<int>();
+      else if (count > 1)
+        throw std::runtime_error(
+            rule_where + " needs occurrence: Trajectory '" + key +
+            "' enters '" + if_in + "' " + std::to_string(count) + " times");
+      if (rule.occurrence < 1 || rule.occurrence > count)
+        throw std::runtime_error(
+            rule_where + " occurrence " + std::to_string(rule.occurrence) +
+            " is outside 1 to " + std::to_string(count) + ", the times '" +
+            key + "' enters '" + if_in + "'");
+    } else if (rule_node["occurrence"]) {
+      throw std::runtime_error(rule_where +
+                               " has occurrence but no on_path to count it in");
+    }
+    if (rule_node["at"]) {
+      const std::string at = rule_node["at"].as<std::string>();
+      if (at == "onset")
+        rule.at = 0;
+      else if (at == "infection")
+        rule.at = 1;
+      else
+        throw std::runtime_error(rule_where + " at '" + at +
+                                 "' is not onset or infection");
+    }
+    if (!seen.insert({rule.if_in, rule.on_path, rule.occurrence, rule.at})
+             .second)
       throw std::runtime_error(rule_where + " if_in '" + if_in +
-                               "' is listed more than once");
+                               "' is listed more than once" +
+                               (rule.on_path < 0 ? "" : " for this path") +
+                               (rule.at < 0 ? "" : " at this moment"));
     if (!in_some_trajectory.count(if_in))
       throw std::runtime_error(rule_where + " if_in '" + if_in +
                                "' is in no Trajectory of disease '" +
                                disease.getName() + "', so it can never apply");
-    if (rule_node["probability"])
-      rule.probability = config_detail::readUnitInterval(
-          rule_node["probability"], rule_where + " probability");
-    const YAML::Node& then = rule_node["then"];
-    if (!then || !then.IsSequence() || then.size() == 0)
-      throw std::runtime_error(rule_where +
-                               " needs 'then', a list of at least one step");
-    for (size_t k = 0; k < then.size(); ++k) {
-      const std::string step_where =
-          rule_where + " then step " + std::to_string(k + 1);
-      rejectUnknownKeys(then[k], {"stage", "completion_time"},
-                        step_where + ": ");
-      TreatedStep step;
-      step.symptom_id = tagId(then[k]["stage"], step_where + " stage");
-      const std::string& stage = then[k]["stage"].Scalar();
-      const bool last = k + 1 == then.size();
-      const bool ends =
-          disease.isRecoveredStage(stage) || disease.isFatalStage(stage);
-      if (last && !ends)
-        throw std::runtime_error(step_where + " stage '" + stage +
-                                 "' is the last step but is not a recovered "
-                                 "or fatality stage, so the path never ends");
-      if (!last && ends)
-        throw std::runtime_error(step_where + " stage '" + stage +
-                                 "' ends the infection but is not the last "
-                                 "step");
-      if (last && then[k]["completion_time"])
-        throw std::runtime_error(step_where +
-                                 " is the last step and takes no "
-                                 "completion_time");
-      if (!last) {
-        if (!then[k]["completion_time"])
-          throw std::runtime_error(step_where + " needs a completion_time");
-        step.completion_time = parseDistribution(
-            then[k]["completion_time"], step_where + " completion_time");
+    // A rule is either one `then` with an optional `probability`, or a list
+    // of `outcomes`, each a probability and its own `then`.
+    const auto parseSteps = [&](const YAML::Node& then,
+                                const std::string& here) {
+      if (!then || !then.IsSequence() || then.size() == 0)
+        throw std::runtime_error(here +
+                                 " needs 'then', a list of at least one step");
+      std::vector<TreatedStep> steps;
+      for (size_t k = 0; k < then.size(); ++k) {
+        const std::string step_where =
+            here + " then step " + std::to_string(k + 1);
+        rejectUnknownKeys(then[k], {"stage", "completion_time"},
+                          step_where + ": ");
+        TreatedStep step;
+        step.symptom_id = tagId(then[k]["stage"], step_where + " stage");
+        const std::string& stage = then[k]["stage"].Scalar();
+        const bool last = k + 1 == then.size();
+        const bool ends =
+            disease.isRecoveredStage(stage) || disease.isFatalStage(stage);
+        if (last && !ends)
+          throw std::runtime_error(step_where + " stage '" + stage +
+                                   "' is the last step but is not a recovered "
+                                   "or fatality stage, so the path never ends");
+        if (!last && ends)
+          throw std::runtime_error(step_where + " stage '" + stage +
+                                   "' ends the infection but is not the last "
+                                   "step");
+        if (last && then[k]["completion_time"])
+          throw std::runtime_error(step_where +
+                                   " is the last step and takes no "
+                                   "completion_time");
+        if (!last) {
+          if (!then[k]["completion_time"])
+            throw std::runtime_error(step_where + " needs a completion_time");
+          step.completion_time = parseDistribution(
+              then[k]["completion_time"], step_where + " completion_time");
+        }
+        steps.push_back(std::move(step));
       }
-      rule.then.push_back(std::move(step));
+      return steps;
+    };
+    if (rule_node["outcomes"]) {
+      if (rule_node["then"] || rule_node["probability"])
+        throw std::runtime_error(rule_where +
+                                 " has outcomes, so it takes no then or "
+                                 "probability of its own");
+      const YAML::Node& list = rule_node["outcomes"];
+      if (!list.IsSequence() || list.size() == 0)
+        throw std::runtime_error(rule_where +
+                                 " outcomes must be a list of at least one");
+      double total = 0.0;
+      for (size_t o = 0; o < list.size(); ++o) {
+        const std::string here =
+            rule_where + " outcome " + std::to_string(o + 1);
+        rejectUnknownKeys(list[o], {"probability", "then"}, here + ": ");
+        if (!list[o]["probability"])
+          throw std::runtime_error(here + " needs a probability");
+        TreatedOutcome outcome;
+        outcome.probability = config_detail::readUnitInterval(
+            list[o]["probability"], here + " probability");
+        outcome.then = parseSteps(list[o]["then"], here);
+        total += outcome.probability;
+        rule.outcomes.push_back(std::move(outcome));
+      }
+      if (total > 1.0 + 1e-9)
+        throw std::runtime_error(rule_where +
+                                 " outcome probabilities add up to " +
+                                 std::to_string(total) + ", more than 1");
+    } else {
+      TreatedOutcome outcome;
+      if (rule_node["probability"])
+        outcome.probability = config_detail::readUnitInterval(
+            rule_node["probability"], rule_where + " probability");
+      outcome.then = parseSteps(rule_node["then"], rule_where);
+      rule.outcomes.push_back(std::move(outcome));
     }
     rules.push_back(std::move(rule));
   }
