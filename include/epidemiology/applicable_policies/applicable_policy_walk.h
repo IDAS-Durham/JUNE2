@@ -35,11 +35,12 @@ inline bool drawsCompliance(uint64_t base_seed, PersonId person_id,
   return uniform01(rng) < compliance_rate;
 }
 
-// A voluntary policy keeps no latched decision: whether the Person avoids is
-// derived from the draw and the level every time it is asked.
+// A voluntary policy and one on an own venue trigger keep no latched decision:
+// the verdict is derived from a fixed draw every time it is asked.
 template <typename Policy>
-bool isVoluntary(const Policy& policy) {
-  return policy.trigger && policy.trigger->voluntary();
+bool decidesWhenAsked(const Policy& policy) {
+  return policy.trigger &&
+         (policy.trigger->voluntary() || policy.trigger->ownVenue());
 }
 
 // Left undefined for any other type, so a walk over one fails to compile
@@ -95,15 +96,15 @@ class ApplicablePolicy {
     return drawsCompliance(base_seed_, person_->id, complianceKey(),
                            policy_->action.compliance_rate);
   }
-  // Is the policy acting on the Person? Always for a voluntary policy, which
-  // asks per slot instead; otherwise whether they comply.
-  bool participates() const { return isVoluntary(*policy_) || complies(); }
+  // Is the policy acting on the Person? Always for a policy that decides when
+  // asked, per slot; otherwise whether they comply.
+  bool participates() const { return decidesWhenAsked(*policy_) || complies(); }
 
   // participates(), latching the compliance draw the first time it is asked.
   bool latch() const
     requires kRelocating
   {
-    if (isVoluntary(*policy_)) return true;
+    if (decidesWhenAsked(*policy_)) return true;
     ApplicablePolicyState& state = person_->applicable_policy_state;
     if (!(state.decided_[kSlot] & bit())) {
       if (drawsCompliance(base_seed_, person_->id, complianceKey(),

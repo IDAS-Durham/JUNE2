@@ -760,7 +760,7 @@ void Simulator::writeCheckpointStateFile(const fs::path& tmp, int completed_day,
     std::vector<std::string> keys;
     std::vector<int64_t> state;
     std::vector<int64_t> scopes;
-    std::vector<int64_t> voluntary;
+    std::vector<int64_t> forms;
     std::vector<int64_t> unit_rows;
     for (const auto& t : triggers) {
       const int64_t index = static_cast<int64_t>(keys.size());
@@ -771,14 +771,13 @@ void Simulator::writeCheckpointStateFile(const fs::path& tmp, int completed_day,
       state.insert(state.end(), {t.cell.closed ? 1 : 0, t.cell.anchor_day,
                                  t.cell.anchor_value});
       scopes.push_back(static_cast<int64_t>(t.scope));
-      voluntary.push_back(t.voluntary ? 1 : 0);
+      forms.push_back(static_cast<int64_t>(t.form));
     }
     writeStrs(f, "/policy_triggers/keys", keys);
     writeVec(f, "/policy_triggers/state", state, H5::PredType::NATIVE_INT64, 0);
     writeVec(f, "/policy_triggers/scopes", scopes, H5::PredType::NATIVE_INT64,
              0);
-    writeVec(f, "/policy_triggers/voluntary", voluntary,
-             H5::PredType::NATIVE_INT64, 0);
+    writeVec(f, "/policy_triggers/forms", forms, H5::PredType::NATIVE_INT64, 0);
     writeVec(f, "/policy_triggers/unit_rows", unit_rows,
              H5::PredType::NATIVE_INT64, 0);
   }

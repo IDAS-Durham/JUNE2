@@ -9,7 +9,7 @@ namespace june {
 // state.h5 or a shard changes shape or meaning; restore reads only this one.
 // Policy decisions are stored as 128-bit masks per person, and state.h5 holds
 // the policy names they were written against.
-constexpr int kCheckpointFormatVersion = 13;
+constexpr int kCheckpointFormatVersion = 14;
 
 // Write manifest.yaml into dir. It is written LAST; its presence is the
 // atomic commit marker for a complete checkpoint.

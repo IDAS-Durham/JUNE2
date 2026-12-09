@@ -840,6 +840,12 @@ void Simulator::runOneDay(int day, int rank) {
   // the first slot of the next day.
   epidemiology_->reduceObservedMetrics();
   policy_manager_->advanceTriggers(day);
+  for (const auto& hold : policy_manager_->holdCounts(day)) {
+    if (rank != 0) continue;
+    std::cout << "Day " << day << " policy '" << hold.policy
+              << "': " << hold.held << " venues held, " << hold.started
+              << " newly" << std::endl;
+  }
   if (response_runner_) response_runner_->runDailyPass(day);
 
   dumpDayHashIfEnabled(day, rank, world_, domain_mgr_, response_runner_.get());

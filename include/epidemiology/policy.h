@@ -584,6 +584,19 @@ class PolicyManager {
   // resolved and their applicability computed.
   void checkDecisionUnits();
 
+  // For each Policy with an own venue trigger: the venues it holds, and those
+  // it started holding on `day`, counted over the venues of living people,
+  // whether or not they comply. Collective: every rank must call it.
+  struct HoldCounts {
+    std::string policy;
+    int64_t held = 0;
+    int64_t started = 0;
+  };
+  std::vector<HoldCounts> holdCounts(int64_t day) const;
+
+  // Which rule a stored trigger state belongs to.
+  enum class TriggerForm : uint8_t { Threshold, Response, OwnVenueHold };
+
   // Trigger state for the checkpoint, symptom policies first, keyed by kind and
   // policy name. Restoring needs exactly the same keys.
   struct TriggerState {
@@ -593,9 +606,9 @@ class PolicyManager {
     // Scopes counted per unit: one cell per unit the trigger has touched, in
     // unit order. The cell above is unused then.
     std::vector<std::pair<VenueId, TriggerCell>> units;
-    // A voluntary trigger keeps no state of its own; the flag only lets a
-    // restore refuse a checkpoint that read the same Policy in the other form.
-    bool voluntary = false;
+    // Lets a restore refuse a checkpoint that read the same Policy in another
+    // form.
+    TriggerForm form = TriggerForm::Threshold;
   };
   std::vector<TriggerState> triggerStates() const;
   void restoreTriggerStates(const std::vector<TriggerState>& stored);
@@ -842,6 +855,10 @@ class PolicyManager {
       if (slot_trigger->voluntary()) {
         if (!avoids(*slot_trigger, person, slot_venue_id, draw_key))
           return false;
+      } else if (slot_trigger->ownVenue()) {
+        if (!heldAtOwnVenue(*slot_trigger, person, action.compliance_rate,
+                            draw_key))
+          return false;
       } else if (!unitClosedAt(*slot_trigger, slot_venue_id)) {
         return false;
       }
@@ -859,6 +876,19 @@ class PolicyManager {
 
   // Is the unit this venue counts toward closed by this trigger?
   bool unitClosedAt(const PolicyTrigger& trigger, VenueId venue) const;
+
+  // Is this person's own venue held, and does their decision unit comply? The
+  // draw is fixed like avoids(), so a unit answers the same at every hold.
+  bool heldAtOwnVenue(const PolicyTrigger& trigger, const Person& person,
+                      double compliance_rate, uint64_t draw_key) const;
+
+  // The one venue the person has for the metric's activity, when it is of a
+  // type the trigger lists, else kInvalidVenueId.
+  VenueId ownVenueOf(const PolicyTrigger& trigger, const Person& person) const;
+
+  // The fixed uniform draw of this person's decision unit on one Policy.
+  double decisionUnitDraw(const PolicyTrigger& trigger, const Person& person,
+                          uint64_t draw_key) const;
 
   // Does this person's decision unit avoid the venue they are scheduled at?
   // Pure: the level is the one derived at the last day boundary and the draw is

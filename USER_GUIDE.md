@@ -806,6 +806,51 @@ On a world scope metric the trigger switches the whole policy on and off. A
 symptom policy still only affects people with its listed symptoms while it is in
 force.
 
+### Keeping a whole home in
+
+A trigger can look at each person's own venue instead of the one they are
+scheduled at. When someone becomes ill at home, everyone registered there can be
+kept away from work and leisure for a fixed number of days.
+
+```yaml
+observed_metrics:
+  new_mild_at_home:
+    source: stage_admission_today
+    stage: mild
+    scope: venue
+    activity: residence
+
+policies:
+  temporal_policies:
+    - name: "household_quarantine"
+      start_date: "2020-03-16"
+      override_activities: ["primary_activity", "leisure", "commute", "no_venue"]
+      replacement: "residence"
+      compliance_rate: 0.7
+      decision_unit: {shared_venue: residence}
+      trigger:
+        metric: new_mild_at_home
+        activate_at: 1
+        hold_days: 10
+        own_venue_types: ["household"]
+```
+
+| Field | What it controls |
+|---|---|
+| `hold_days` | Days the venue is held, from the day after the count reaches `activate_at`. Later cases do not extend it. A case after it ends starts a new one. |
+| `own_venue_types` | Only venues of these types are held. A person whose venue is of another type is never affected. |
+| `decision_unit` | A policy field here. `{shared_venue: residence}` makes a home comply or refuse together; `person` lets each member decide. The answer is the same at every hold. |
+| `compliance_rate` | Share of decision units that comply. |
+
+Every member of a held venue is affected, the ill one included. The run prints
+one line a day per such policy with the venues held and newly held, counting
+those that refuse.
+
+The metric must have `scope: venue` and `source: stage_admission_today`, and
+every person the policy applies to needs exactly one venue for its activity.
+Symptom policies, transmission effects and `replacement_schedule` are not
+supported with `hold_days`.
+
 ### Closing venues one at a time
 
 When the metric has `scope: venue` or `scope: parent_venue`, the trigger keeps

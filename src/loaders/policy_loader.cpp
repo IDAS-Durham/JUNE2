@@ -235,7 +235,7 @@ void rejectUnknownPolicyKeys(const YAML::Node& node, const std::string& kind,
         {"name", "start_date", "start_time", "end_date", "end_time",
          "override_activities", "override_venue_types", "exempt_venue_types",
          "replacement", "replacement_schedule", "exempt", "compliance_rate",
-         "applies_to", "trigger", "transmission_effects_file"},
+         "applies_to", "trigger", "transmission_effects_file", "decision_unit"},
         where, within);
   }
 }
@@ -268,6 +268,77 @@ double readNumber(const YAML::Node& value, const std::string& where,
   } catch (const YAML::Exception&) {
   }
   throw std::runtime_error(where + "'" + key + "' must be a finite number.");
+}
+
+// 'person' or '{shared_venue: <activity>}'.
+void readDecisionUnit(const YAML::Node& unit, PolicyTrigger& trigger,
+                      const std::string& where) {
+  if (unit.IsScalar() && unit.as<std::string>() == "person") {
+    // each person decides alone
+  } else if (unit.IsMap() && unit.size() == 1 && unit["shared_venue"] &&
+             unit["shared_venue"].IsScalar()) {
+    trigger.decision_unit.shared_activity =
+        unit["shared_venue"].as<std::string>();
+    if (trigger.decision_unit.shared_activity.empty()) {
+      throw std::runtime_error(where +
+                               "'shared_venue' needs an activity name.");
+    }
+  } else {
+    throw std::runtime_error(where +
+                             "'decision_unit' must be 'person' or "
+                             "'{shared_venue: <activity>}'.");
+  }
+}
+
+// The own venue form: a daily count at the person's own venue holds it for a
+// fixed number of days.
+PolicyTrigger loadOwnVenueHold(const YAML::Node& node,
+                               const ObservedMetrics& metrics,
+                               const std::string& where) {
+  for (const char* key : {"deactivate_at", "calm_days", "tolerance",
+                          "tolerance_pct", "response", "decision_unit"}) {
+    if (node[key]) {
+      throw std::runtime_error(where + "'" + key +
+                               "' cannot be in a trigger with 'hold_days'.");
+    }
+  }
+  for (const char* key :
+       {"metric", "activate_at", "hold_days", "own_venue_types"}) {
+    if (!node[key]) {
+      throw std::runtime_error(where +
+                               "'hold_days' and 'own_venue_types' go together "
+                               "with 'metric' and 'activate_at'; '" +
+                               key + "' is missing.");
+    }
+  }
+  PolicyTrigger trigger;
+  trigger.metric = node["metric"].as<std::string>();
+  metrics.requireDeclared(trigger.metric, where);
+  trigger.scope = metrics.scope(trigger.metric);
+  if (trigger.scope != MetricScope::Venue) {
+    throw std::runtime_error(where + "metric '" + trigger.metric +
+                             "' must have 'scope: venue'.");
+  }
+  if (!metrics.countsDailyEntries(trigger.metric)) {
+    throw std::runtime_error(where + "metric '" + trigger.metric +
+                             "' must have 'source: stage_admission_today'.");
+  }
+  trigger.activate_at =
+      readWholeNumber(node["activate_at"], where, "activate_at");
+  trigger.hold_days = readWholeNumber(node["hold_days"], where, "hold_days");
+  if (trigger.activate_at < 1 || trigger.hold_days < 1) {
+    throw std::runtime_error(where +
+                             "'activate_at' and 'hold_days' must be at least "
+                             "1.");
+  }
+  const YAML::Node types = node["own_venue_types"];
+  if (!types.IsSequence() || types.size() == 0) {
+    throw std::runtime_error(where +
+                             "'own_venue_types' must be a non empty list.");
+  }
+  const auto names = types.as<std::vector<std::string>>();
+  trigger.own_venue_type_names = {names.begin(), names.end()};
+  return trigger;
 }
 
 // The response form of a trigger: a base level, terms of metric and weight, and
@@ -358,22 +429,7 @@ PolicyTrigger loadResponse(const YAML::Node& node,
                              "a 'response' needs 'decision_unit': 'person' or "
                              "'{shared_venue: <activity>}'.");
   }
-  const YAML::Node unit = node["decision_unit"];
-  if (unit.IsScalar() && unit.as<std::string>() == "person") {
-    // each person decides alone
-  } else if (unit.IsMap() && unit.size() == 1 && unit["shared_venue"] &&
-             unit["shared_venue"].IsScalar()) {
-    trigger.decision_unit.shared_activity =
-        unit["shared_venue"].as<std::string>();
-    if (trigger.decision_unit.shared_activity.empty()) {
-      throw std::runtime_error(where +
-                               "'shared_venue' needs an activity name.");
-    }
-  } else {
-    throw std::runtime_error(where +
-                             "'decision_unit' must be 'person' or "
-                             "'{shared_venue: <activity>}'.");
-  }
+  readDecisionUnit(node["decision_unit"], trigger, where);
   return trigger;
 }
 
@@ -388,8 +444,12 @@ PolicyTrigger loadTrigger(const YAML::Node& node,
 
   rejectUnknownKeys(node,
                     {"metric", "activate_at", "deactivate_at", "calm_days",
-                     "tolerance", "tolerance_pct", "response", "decision_unit"},
+                     "tolerance", "tolerance_pct", "response", "decision_unit",
+                     "hold_days", "own_venue_types"},
                     where);
+  if (node["hold_days"] || node["own_venue_types"]) {
+    return loadOwnVenueHold(node, metrics, where);
+  }
   if (node["response"]) return loadResponse(node, metrics, where);
   if (node["decision_unit"]) {
     throw std::runtime_error(where +
@@ -573,14 +633,43 @@ template <typename Policy>
 void loadPolicyTrigger(Policy& policy, const YAML::Node& node,
                        const ObservedMetrics& metrics,
                        const std::string& kind) {
-  if (!node["trigger"]) return;
   const std::string label = kind + "_policy '" + policy.name + "'";
-  policy.trigger = loadTrigger(node["trigger"], metrics, label);
+  if (node["trigger"])
+    policy.trigger = loadTrigger(node["trigger"], metrics, label);
+  if (node["decision_unit"] &&
+      !(policy.trigger && policy.trigger->ownVenue())) {
+    throw std::runtime_error(label +
+                             ": 'decision_unit' belongs to a policy whose "
+                             "trigger has 'hold_days'.");
+  }
+  if (!policy.trigger) return;
   const PolicyTrigger& trigger = *policy.trigger;
   // A threshold trigger on a world scope metric has nothing more to check.
   if (!trigger.decidesPerSlot()) return;
 
   const std::string where = label + " trigger: ";
+  if (trigger.ownVenue()) {
+    if (kind == "symptom") {
+      throw std::runtime_error(where +
+                               "'hold_days' is not built yet for a symptom "
+                               "policy; write a temporal policy.");
+    }
+    for (const char* key :
+         {"replacement_schedule", "transmission_effects_file"}) {
+      if (node[key]) {
+        throw std::runtime_error(where + "'" + key +
+                                 "' is not built yet with 'hold_days'.");
+      }
+    }
+    if (!node["decision_unit"]) {
+      throw std::runtime_error(where +
+                               "a policy with 'hold_days' needs "
+                               "'decision_unit': 'person' or "
+                               "'{shared_venue: <activity>}'.");
+    }
+    readDecisionUnit(node["decision_unit"], *policy.trigger, where);
+    return;
+  }
   if (kind == "symptom" && trigger.perUnit()) {
     throw std::runtime_error(
         where + "metric '" +
