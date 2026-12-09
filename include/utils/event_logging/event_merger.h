@@ -3,6 +3,8 @@
 #include <H5Cpp.h>
 
 #include <algorithm>
+#include <new>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -11,6 +13,12 @@
 namespace june {
 
 namespace event_merger_detail {
+
+// A failure writing the merged file. It must end the merge, so the read loop
+// below lets it through.
+struct MergeWriteError : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
 
 // Visit every input dataset in bounded chunks, preserving file and row order.
 // `values_per_record` is one for typed records and the HDF5 element size when
@@ -43,6 +51,10 @@ hsize_t forEachDatasetChunk(const std::vector<std::string>& input_files,
         callback(buffer, count, total_count);
         total_count += count;
       }
+    } catch (const MergeWriteError&) {
+      throw;
+    } catch (const std::bad_alloc&) {
+      throw;
     } catch (...) {
     }
   }
@@ -70,6 +82,27 @@ inline hsize_t countDatasetRecords(
   return total_count;
 }
 
+// Writes rows to a chunked, deflated dataset, compressing several chunks at once
+// on separate threads and handing HDF5 the compressed bytes. Compression is
+// nearly all of the merge time. The dataset's type must be the in-memory type
+// and hold no variable-length data. Call finish() after the last append().
+class DeflateChunkWriter {
+ public:
+  DeflateChunkWriter(H5::DataSet& dataset, size_t row_bytes);
+  void append(const void* rows, hsize_t count);
+  void finish();
+
+ private:
+  void writeChunks(size_t n_chunks);
+
+  H5::DataSet& dataset_;
+  size_t row_bytes_;
+  hsize_t chunk_rows_ = 0;
+  size_t threads_ = 1;
+  hsize_t written_rows_ = 0;
+  std::vector<unsigned char> pending_;
+};
+
 // Shared writer for typed records and runtime-selected HDF5 fields.
 template <typename T, typename OutputContainer>
 void writeMergedDataset(OutputContainer& out_container,
@@ -92,6 +125,21 @@ void writeMergedDataset(OutputContainer& out_container,
   }
   H5::DataSet out_ds =
       out_container.createDataSet(output_name, type, out_space, plist);
+
+  // Compressed datasets of fixed-size values go through the threaded writer
+  if (plist.getLayout() == H5D_CHUNKED && !type.detectClass(H5T_VLEN) &&
+      !(type.getClass() == H5T_STRING &&
+        H5Tis_variable_str(type.getId()) > 0)) {
+    DeflateChunkWriter writer(out_ds, type.getSize());
+    forEachDatasetChunk<T>(
+        input_files, input_name, type,
+        [&](const std::vector<T>& buffer, hsize_t count, hsize_t) {
+          writer.append(buffer.data(), count);
+        },
+        values_per_record);
+    writer.finish();
+    return;
+  }
 
   hsize_t current_out_offset = 0;
   forEachDatasetChunk<T>(

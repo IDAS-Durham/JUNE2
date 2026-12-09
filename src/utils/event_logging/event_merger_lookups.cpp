@@ -13,23 +13,6 @@ namespace {
 
 using event_writer_detail::openOrCreateGroup;
 
-// Extend `out_ds` by buffer.size() rows, write buffer at the tail, then
-// clear it. `total_written` is the running output row count and must
-// already include the rows about to be flushed.
-template <typename T>
-void flushBufferToDataset(std::vector<T>& buffer, H5::DataSet& out_ds,
-                          const H5::CompType& type, hsize_t total_written) {
-  hsize_t new_size[1] = {total_written};
-  out_ds.extend(new_size);
-  H5::DataSpace out_space = out_ds.getSpace();
-  hsize_t count[1] = {buffer.size()};
-  hsize_t offset[1] = {total_written - buffer.size()};
-  out_space.selectHyperslab(H5S_SELECT_SET, count, offset);
-  H5::DataSpace mem_space(1, count);
-  out_ds.write(buffer.data(), type, mem_space, out_space);
-  buffer.clear();
-}
-
 // Stream unique records from the input files into `out_ds`, deduplicated by
 // the key returned by `key_fn`. `on_unique` runs for each first occurrence.
 template <typename Record, typename Key, typename KeyFn, typename OnUnique>
@@ -39,8 +22,7 @@ hsize_t streamUniqueRecords(H5::DataSet& out_ds, const H5::CompType& type,
                             OnUnique on_unique) {
   std::unordered_set<Key> seen;
   hsize_t total_unique = 0;
-  constexpr size_t CHUNK_SIZE = 100000;
-  std::vector<Record> unique_buffer;
+  event_merger_detail::DeflateChunkWriter writer(out_ds, type.getSize());
 
   event_merger_detail::forEachDatasetChunk<Record>(
       input_files, dataset_path, type,
@@ -48,18 +30,13 @@ hsize_t streamUniqueRecords(H5::DataSet& out_ds, const H5::CompType& type,
         for (hsize_t i = 0; i < count; ++i) {
           const auto& record = chunk[i];
           if (!seen.insert(key_fn(record)).second) continue;
-          unique_buffer.push_back(record);
+          writer.append(&record, 1);
           ++total_unique;
           on_unique(record, total_unique - 1);
-          if (unique_buffer.size() >= CHUNK_SIZE) {
-            flushBufferToDataset(unique_buffer, out_ds, type, total_unique);
-          }
         }
       });
 
-  if (!unique_buffer.empty()) {
-    flushBufferToDataset(unique_buffer, out_ds, type, total_unique);
-  }
+  writer.finish();
   return total_unique;
 }
 

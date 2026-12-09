@@ -24,6 +24,9 @@ endif()
 
 find_package(HDF5 REQUIRED COMPONENTS C CXX)
 find_package(yaml-cpp CONFIG REQUIRED)
+# The event merge compresses chunks itself, on several threads
+find_package(ZLIB REQUIRED)
+find_package(Threads REQUIRED)
 
 # Optional: Find MPI for parallel execution
 option(USE_MPI "Enable MPI parallel execution" ON)
@@ -242,6 +245,7 @@ target_link_libraries(june_core PUBLIC dl)
 
 target_link_libraries(june_core PUBLIC yaml-cpp::yaml-cpp)
 target_link_libraries(june_core PUBLIC hdf5::hdf5_cpp hdf5::hdf5)
+target_link_libraries(june_core PUBLIC ZLIB::ZLIB Threads::Threads)
 
 if(MPI_FOUND)
   target_link_libraries(june_core PUBLIC MPI::MPI_CXX)

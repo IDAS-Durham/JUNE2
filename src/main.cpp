@@ -1,6 +1,10 @@
 #include <getopt.h>
+#ifdef __linux__
+#include <sched.h>
+#endif
 #include <yaml-cpp/yaml.h>
 
+#include <chrono>
 #include <climits>
 #include <cstdlib>
 #include <filesystem>
@@ -8,6 +12,7 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "loaders/config_loader.h"
@@ -351,8 +356,30 @@ int main(int argc, char* argv[]) {
                                ext);
         }
 
+#ifdef __linux__
+        // The launcher pins each rank to one core. The merge compresses on
+        // many threads, so let rank 0 use every core the job holds.
+        cpu_set_t cpus;
+        CPU_ZERO(&cpus);
+        for (int c = 0; c < CPU_SETSIZE; ++c) CPU_SET(c, &cpus);
+        if (sched_setaffinity(0, sizeof(cpus), &cpus) != 0 ||
+            sched_getaffinity(0, sizeof(cpus), &cpus) != 0)
+          throw std::runtime_error("Could not widen CPU affinity for merging");
+        std::cout << "Merging with " << CPU_COUNT(&cpus) << " CPUs available"
+                  << std::endl;
+#endif
+
         // Merge into a single file
         mergeEventFiles(rank_files, final_output);
+      }
+
+      // The other ranks have nothing left to do. Sleep while they wait, as a
+      // blocking MPI call spins and would take cores from the merge.
+      MPI_Request merged;
+      MPI_Ibarrier(MPI_COMM_WORLD, &merged);
+      for (int done = 0; !done;) {
+        MPI_Test(&merged, &done, MPI_STATUS_IGNORE);
+        if (!done) std::this_thread::sleep_for(std::chrono::milliseconds(100));
       }
     } else
 #endif
