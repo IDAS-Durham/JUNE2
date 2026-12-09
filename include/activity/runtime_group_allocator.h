@@ -1,7 +1,9 @@
 #pragma once
 
+#include <algorithm>
 #include <climits>
 #include <cstdint>
+#include <span>
 #include <unordered_map>
 #include <vector>
 
@@ -56,6 +58,8 @@ class RuntimeGroupAllocator {
     PersonId pid;
     SubsetIndex subset;
     uint16_t group;
+    EffectiveWindow window;
+    float f_presence;
   };
 
   RuntimeGroupAllocator(const WorldState& world, const Config& config);
@@ -85,10 +89,8 @@ class RuntimeGroupAllocator {
   // Runtime group index for a specific (venue, person). Returns kNoGroup if the
   // pair wasn't bucketed this slot.
   uint16_t getGroupIndex(VenueId venue_id, PersonId person_id) const {
-    const uint64_t key = (static_cast<uint64_t>(venue_id) << 32) |
-                         static_cast<uint64_t>(person_id);
-    auto it = group_by_vid_pid_.find(key);
-    return it == group_by_vid_pid_.end() ? kNoGroup : it->second;
+    const Rider* r = findRider(venue_id, person_id);
+    return r ? r->group : kNoGroup;
   }
 
   // Number of bins allocated for a venue this slot. Returns 0 if the venue
@@ -109,11 +111,8 @@ class RuntimeGroupAllocator {
   // Returns {0, 0} if the (venue, person) wasn't bucketed this slot.
   EffectiveWindow getPresenceWindow(VenueId venue_id,
                                     PersonId person_id) const {
-    const uint64_t key = (static_cast<uint64_t>(venue_id) << 32) |
-                         static_cast<uint64_t>(person_id);
-    auto it = windows_by_vid_pid_.find(key);
-    return it == windows_by_vid_pid_.end() ? EffectiveWindow{0.0f, 0.0f}
-                                           : it->second;
+    const Rider* r = findRider(venue_id, person_id);
+    return r ? r->window : EffectiveWindow{0.0f, 0.0f};
   }
 
   // Per-rider presence cap f_p = min(1, slot / T_p) for this slot, where T_p is
@@ -125,10 +124,8 @@ class RuntimeGroupAllocator {
   // rank (MPI bit-identity). Returns 1.0 if the (venue, person) wasn't bucketed
   // this slot.
   float getPresenceFactor(VenueId venue_id, PersonId person_id) const {
-    const uint64_t key = (static_cast<uint64_t>(venue_id) << 32) |
-                         static_cast<uint64_t>(person_id);
-    auto it = f_presence_by_vid_pid_.find(key);
-    return it == f_presence_by_vid_pid_.end() ? 1.0f : it->second;
+    const Rider* r = findRider(venue_id, person_id);
+    return r ? r->f_presence : 1.0f;
   }
 
   // Who rides each line this slot. The same on every rank, and it is what the
@@ -139,10 +136,12 @@ class RuntimeGroupAllocator {
 
   // The lines one person rides this slot, in ascending venue order. Empty for
   // someone who rides none.
-  const std::vector<VenueId>& legsOf(PersonId pid) const {
-    static const std::vector<VenueId> kNone;
-    auto it = legs_by_person_.find(pid);
-    return it == legs_by_person_.end() ? kNone : it->second;
+  // The view is valid until the next allocateForSlot or attachFollowers.
+  std::span<const VenueId> legsOf(PersonId pid) const {
+    const auto [first, last] =
+        std::equal_range(leg_pids_.begin(), leg_pids_.end(), pid);
+    return {leg_vids_.data() + (first - leg_pids_.begin()),
+            static_cast<size_t>(last - first)};
   }
 
   // Seat each follower beside its host. The follower takes over the host's
@@ -170,9 +169,21 @@ class RuntimeGroupAllocator {
   uint8_t venueTypeOf(VenueId venue_id) const;
 
  private:
-  // Rebuilds legs_by_person_ and the per-venue rider lists from the
-  // (venue, person) maps, keeping both in a canonical order.
-  void reindexRiders();
+  // Rebuilds the person -> lines index from the per-venue rider lists.
+  void reindexLegs();
+
+  // A line's riders are kept sorted by person id, so one person is found by
+  // binary search and no per-(venue, person) table is needed.
+  const Rider* findRider(VenueId venue_id, PersonId person_id) const {
+    auto line = riders_by_venue_.find(venue_id);
+    if (line == riders_by_venue_.end()) return nullptr;
+    const auto& riders = line->second;
+    auto it = std::lower_bound(
+        riders.begin(), riders.end(), person_id,
+        [](const Rider& r, PersonId pid) { return r.pid < pid; });
+    return it != riders.end() && it->pid == person_id ? &*it : nullptr;
+  }
+
   const WorldState& world_;
   const Config& config_;
 
@@ -180,34 +191,16 @@ class RuntimeGroupAllocator {
   // SimulationConfig::partial_presence::enabled_venue_type_mask at ctor.
   uint64_t venue_type_mask_ = 0;
 
-  // Global (venue, person) → bin map, identical on every rank.
-  // Key layout: (uint64_t(venue_id) << 32) | uint64_t(person_id).
-  std::unordered_map<uint64_t, uint16_t> group_by_vid_pid_;
-
   // Per-venue bin count for this slot. Used by the FOI loop to size
   // per-group scratch buffers without re-deriving from rider counts.
   std::unordered_map<VenueId, uint16_t> num_groups_by_venue_;
 
-  // Global (venue, person) → presence window. Same broadcast as
-  // group_by_vid_pid_; the FOI loop consults this for both local and
-  // cross-rank visitor riders so windows are identical on every rank.
-  std::unordered_map<uint64_t, EffectiveWindow> windows_by_vid_pid_;
-
-  // Global (venue, person) → per-rider presence cap f_p. Broadcast alongside
-  // the windows in the same Allgatherv so it is bit-identical on every rank.
-  // The same f_p is replicated for each of a multi-leg rider's (venue, person)
-  // keys (f_p is a rider-level property, not a per-venue one).
-  std::unordered_map<uint64_t, float> f_presence_by_vid_pid_;
-
-  // Global (venue, person) → the subset the rider occupies on that line, so a
-  // line's members can be binned into its contact matrix without consulting
-  // the location table.
-  std::unordered_map<uint64_t, SubsetIndex> subset_by_vid_pid_;
-
-  // The membership view of the maps above: who is on each line, and which
-  // lines each person is on. Derived, and global like the rest.
+  // Who is on each line, identical on every rank.
   std::unordered_map<VenueId, std::vector<Rider>> riders_by_venue_;
-  std::unordered_map<PersonId, std::vector<VenueId>> legs_by_person_;
+
+  // Which lines each person is on: parallel arrays sorted by (person, venue).
+  std::vector<PersonId> leg_pids_;
+  std::vector<VenueId> leg_vids_;
 
   // Venue type of every line someone rides, as broadcast with its riders. The
   // world's own type map only covers this rank's halo.
