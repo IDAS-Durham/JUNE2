@@ -3,6 +3,7 @@
 #include <zlib.h>
 
 #include <algorithm>
+#include <filesystem>
 #include <iostream>
 #include <stdexcept>
 #include <thread>
@@ -64,31 +65,27 @@ void DeflateChunkWriter::writeChunks(size_t n_chunks) {
   }
   for (auto& worker : workers) worker.join();
 
-  try {
-    for (size_t c = 0; c < n_chunks; ++c) {
-      if (status[c] != Z_OK)
-        throw MergeWriteError("Event merge: zlib failed with code " +
-                                 std::to_string(status[c]));
-      const hsize_t offset = written_rows_;
-      H5::DataSpace space = dataset_.getSpace();
-      hsize_t dims = 0;
-      space.getSimpleExtentDims(&dims);
-      if (offset + chunk_rows_ > dims) {
-        // Grows an extendible dataset; a fixed one already has its final size
-        hsize_t max_dims = 0;
-        space.getSimpleExtentDims(&dims, &max_dims);
-        if (max_dims == H5S_UNLIMITED) {
-          const hsize_t grown = offset + chunk_rows_;
-          dataset_.extend(&grown);
-        }
+  for (size_t c = 0; c < n_chunks; ++c) {
+    if (status[c] != Z_OK)
+      throw std::runtime_error("Event merge: zlib failed with code " +
+                               std::to_string(status[c]));
+    const hsize_t offset = written_rows_;
+    H5::DataSpace space = dataset_.getSpace();
+    hsize_t dims = 0;
+    space.getSimpleExtentDims(&dims);
+    if (offset + chunk_rows_ > dims) {
+      // Grows an extendible dataset; a fixed one already has its final size
+      hsize_t max_dims = 0;
+      space.getSimpleExtentDims(&dims, &max_dims);
+      if (max_dims == H5S_UNLIMITED) {
+        const hsize_t grown = offset + chunk_rows_;
+        dataset_.extend(&grown);
       }
-      if (H5Dwrite_chunk(dataset_.getId(), H5P_DEFAULT, 0, &offset,
-                         packed[c].size(), packed[c].data()) < 0)
-        throw MergeWriteError("Event merge: could not write a chunk");
-      written_rows_ += chunk_rows_;
     }
-  } catch (const H5::Exception& e) {
-    throw MergeWriteError("Event merge: " + e.getDetailMsg());
+    if (H5Dwrite_chunk(dataset_.getId(), H5P_DEFAULT, 0, &offset,
+                       packed[c].size(), packed[c].data()) < 0)
+      throw std::runtime_error("Event merge: could not write a chunk");
+    written_rows_ += chunk_rows_;
   }
   pending_.erase(pending_.begin(), pending_.begin() + n_chunks * chunk_bytes);
 }
@@ -101,6 +98,8 @@ void mergeEventFiles(const std::vector<std::string>& input_files,
   std::cout << "Input files: " << input_files.size() << std::endl;
   std::cout << "Output file: " << output_file << std::endl;
 
+  // A half-written merged file would pass for a complete one, so a failed merge
+  // removes it. The rank files stay.
   try {
     H5::H5File out_file(output_file, H5F_ACC_TRUNC);
     out_file.createGroup("/events");
@@ -161,24 +160,28 @@ void mergeEventFiles(const std::vector<std::string>& input_files,
 
     // Copy metadata (registries) from first input file
     if (!input_files.empty()) {
-      try {
-        H5::H5File first_file(input_files[0], H5F_ACC_RDONLY);
-        if (H5Lexists(first_file.getId(), "/metadata", H5P_DEFAULT)) {
-          H5Ocopy(first_file.getId(), "/metadata", out_file.getId(),
-                  "/metadata", H5P_DEFAULT, H5P_DEFAULT);
-          std::cout << "  Copied /metadata registries from " << input_files[0]
-                    << std::endl;
-        }
-      } catch (const H5::Exception& e) {
-        std::cerr << "Warning: Could not copy metadata: " << e.getDetailMsg()
-                  << std::endl;
-      }
+      event_merger_detail::withInputFile(
+          input_files[0], [&](H5::H5File& first_file) {
+            if (!event_merger_detail::pathExists(first_file, "/metadata"))
+              return;
+            if (H5Ocopy(first_file.getId(), "/metadata", out_file.getId(),
+                        "/metadata", H5P_DEFAULT, H5P_DEFAULT) < 0)
+              throw std::runtime_error(
+                  "Event merge: could not copy /metadata from " +
+                  input_files[0]);
+            std::cout << "  Copied /metadata registries from "
+                      << input_files[0] << std::endl;
+          });
     }
 
     std::cout << "\nMerge complete!" << std::endl;
   } catch (const H5::Exception& e) {
     std::cerr << "Error writing merged file: " << e.getDetailMsg() << std::endl;
+    std::filesystem::remove(output_file);
     throw std::runtime_error("Failed to write merged event file");
+  } catch (...) {
+    std::filesystem::remove(output_file);
+    throw;
   }
 }
 

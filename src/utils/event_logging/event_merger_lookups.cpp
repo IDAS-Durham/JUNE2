@@ -12,6 +12,8 @@ namespace june {
 namespace {
 
 using event_writer_detail::openOrCreateGroup;
+using event_merger_detail::pathExists;
+using event_merger_detail::withInputFile;
 
 // Stream unique records from the input files into `out_ds`, deduplicated by
 // the key returned by `key_fn`. `on_unique` runs for each first occurrence.
@@ -65,17 +67,12 @@ hsize_t mergeUniqueLookup(H5::H5File& out_file,
 void collectPeoplePropertyKeys(const std::vector<std::string>& input_files,
                                std::unordered_set<std::string>& keys) {
   for (const auto& f : input_files) {
-    try {
-      H5::H5File file(f, H5F_ACC_RDONLY);
-      if (H5Lexists(file.getId(), "/lookups/people_properties", H5P_DEFAULT)) {
-        H5::Group group = file.openGroup("/lookups/people_properties");
-        hsize_t n = group.getNumObjs();
-        for (hsize_t i = 0; i < n; ++i) {
-          keys.insert(group.getObjnameByIdx(i));
-        }
-      }
-    } catch (...) {
-    }
+    withInputFile(f, [&](H5::H5File& file) {
+      if (!pathExists(file, "/lookups/people_properties")) return;
+      H5::Group group = file.openGroup("/lookups/people_properties");
+      hsize_t n = group.getNumObjs();
+      for (hsize_t i = 0; i < n; ++i) keys.insert(group.getObjnameByIdx(i));
+    });
   }
 }
 
@@ -86,12 +83,9 @@ void readPropertyValuesFromFile(const std::string& f, const std::string& key,
                                 const std::vector<int32_t>& id_to_merged_idx,
                                 std::vector<std::string>& merged_props) {
   const size_t CHUNK_SIZE = 100000;
-  try {
-    H5::H5File file(f, H5F_ACC_RDONLY);
-    if (!H5Lexists(file.getId(), "/lookups/people", H5P_DEFAULT)) return;
-    if (!H5Lexists(file.getId(), ("/lookups/people_properties/" + key).c_str(),
-                   H5P_DEFAULT))
-      return;
+  withInputFile(f, [&](H5::H5File& file) {
+    if (!pathExists(file, "/lookups/people")) return;
+    if (!pathExists(file, "/lookups/people_properties/" + key)) return;
 
     H5::DataSet id_ds = file.openDataSet("/lookups/people");
     H5::DataSpace id_space = id_ds.getSpace();
@@ -139,8 +133,7 @@ void readPropertyValuesFromFile(const std::string& f, const std::string& key,
         }
       }
     }
-  } catch (...) {
-  }
+  });
 }
 
 // Walk `input_files` and return the union of child-group names under
@@ -152,17 +145,15 @@ std::vector<std::string> discoverChildGroupNames(
   std::vector<std::string> names;
   std::unordered_set<std::string> seen;
   for (const auto& f : input_files) {
-    try {
-      H5::H5File file(f, H5F_ACC_RDONLY);
-      if (!H5Lexists(file.getId(), parent_path.c_str(), H5P_DEFAULT)) continue;
+    withInputFile(f, [&](H5::H5File& file) {
+      if (!pathExists(file, parent_path)) return;
       H5::Group g = file.openGroup(parent_path);
       hsize_t n_obj = g.getNumObjs();
       for (hsize_t i = 0; i < n_obj; ++i) {
         std::string name = g.getObjnameByIdx(i);
         if (seen.insert(name).second) names.push_back(name);
       }
-    } catch (...) {
-    }
+    });
   }
   return names;
 }
@@ -177,16 +168,11 @@ void concatenateOneField(const std::vector<std::string>& input_files,
   H5::DataType dtype = forced_dtype ? *forced_dtype : H5::DataType();
   bool dtype_set = forced_dtype != nullptr;
   for (const auto& f : input_files) {
-    try {
-      H5::H5File file(f, H5F_ACC_RDONLY);
-      if (!H5Lexists(file.getId(), ds_path.c_str(), H5P_DEFAULT)) continue;
-      H5::DataSet ds = file.openDataSet(ds_path);
-      if (!dtype_set) {
-        dtype = ds.getDataType();
-        dtype_set = true;
-      }
-    } catch (...) {
-    }
+    withInputFile(f, [&](H5::H5File& file) {
+      if (dtype_set || !pathExists(file, ds_path)) return;
+      dtype = file.openDataSet(ds_path).getDataType();
+      dtype_set = true;
+    });
   }
   if (!dtype_set) return;
   if (H5Lexists(out_facet.getId(), field.c_str(), H5P_DEFAULT)) return;

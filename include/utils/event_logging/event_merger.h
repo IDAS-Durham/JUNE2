@@ -3,7 +3,6 @@
 #include <H5Cpp.h>
 
 #include <algorithm>
-#include <new>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -14,11 +13,32 @@ namespace june {
 
 namespace event_merger_detail {
 
-// A failure writing the merged file. It must end the merge, so the read loop
-// below lets it through.
-struct MergeWriteError : std::runtime_error {
-  using std::runtime_error::runtime_error;
-};
+// Whether `path` names something in `file`. H5Lexists only answers for the last
+// link, and fails when a group above it is missing, so walk down the path.
+inline bool pathExists(const H5::H5File& file, const std::string& path) {
+  for (size_t slash = path.find('/', 1);; slash = path.find('/', slash + 1)) {
+    const htri_t found = H5Lexists(
+        file.getId(), path.substr(0, slash).c_str(), H5P_DEFAULT);
+    if (found < 0)
+      throw std::runtime_error("Event merge: cannot look up " + path + " in " +
+                               file.getFileName());
+    if (found == 0) return false;
+    if (slash == std::string::npos) return true;
+  }
+}
+
+// Open one rank file and hand it to `read`. A file that cannot be opened or
+// read ends the merge: skipping it would drop that rank's rows.
+template <typename Read>
+void withInputFile(const std::string& path, Read read) {
+  try {
+    H5::H5File file(path, H5F_ACC_RDONLY);
+    read(file);
+  } catch (const H5::Exception& e) {
+    throw std::runtime_error("Event merge failed on " + path + ": " +
+                             e.getDetailMsg());
+  }
+}
 
 // Visit every input dataset in bounded chunks, preserving file and row order.
 // `values_per_record` is one for typed records and the HDF5 element size when
@@ -31,9 +51,8 @@ hsize_t forEachDatasetChunk(const std::vector<std::string>& input_files,
   hsize_t total_count = 0;
 
   for (const auto& f : input_files) {
-    try {
-      H5::H5File file(f, H5F_ACC_RDONLY);
-      if (!H5Lexists(file.getId(), name.c_str(), H5P_DEFAULT)) continue;
+    withInputFile(f, [&](H5::H5File& file) {
+      if (!pathExists(file, name)) return;
 
       H5::DataSet dataset = file.openDataSet(name);
       H5::DataSpace input_space = dataset.getSpace();
@@ -51,12 +70,7 @@ hsize_t forEachDatasetChunk(const std::vector<std::string>& input_files,
         callback(buffer, count, total_count);
         total_count += count;
       }
-    } catch (const MergeWriteError&) {
-      throw;
-    } catch (const std::bad_alloc&) {
-      throw;
-    } catch (...) {
-    }
+    });
   }
   return total_count;
 }
@@ -67,17 +81,12 @@ inline hsize_t countDatasetRecords(
   hsize_t total_count = 0;
 
   for (const auto& f : input_files) {
-    try {
-      H5::H5File file(f, H5F_ACC_RDONLY);
-      if (!H5Lexists(file.getId(), name.c_str(), H5P_DEFAULT)) continue;
-
-      H5::DataSet dataset = file.openDataSet(name);
-      H5::DataSpace input_space = dataset.getSpace();
+    withInputFile(f, [&](H5::H5File& file) {
+      if (!pathExists(file, name)) return;
       hsize_t dims[1];
-      input_space.getSimpleExtentDims(dims);
+      file.openDataSet(name).getSpace().getSimpleExtentDims(dims);
       total_count += dims[0];
-    } catch (...) {
-    }
+    });
   }
   return total_count;
 }
