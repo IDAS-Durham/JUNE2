@@ -169,8 +169,8 @@ void mergeEventFiles(const std::vector<std::string>& input_files,
               throw std::runtime_error(
                   "Event merge: could not copy /metadata from " +
                   input_files[0]);
-            std::cout << "  Copied /metadata registries from "
-                      << input_files[0] << std::endl;
+            std::cout << "  Copied /metadata registries from " << input_files[0]
+                      << std::endl;
           });
     }
 

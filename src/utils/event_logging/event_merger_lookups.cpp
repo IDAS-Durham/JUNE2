@@ -11,9 +11,9 @@ namespace june {
 
 namespace {
 
-using event_writer_detail::openOrCreateGroup;
 using event_merger_detail::pathExists;
 using event_merger_detail::withInputFile;
+using event_writer_detail::openOrCreateGroup;
 
 // Stream unique records from the input files into `out_ds`, deduplicated by
 // the key returned by `key_fn`. `on_unique` runs for each first occurrence.

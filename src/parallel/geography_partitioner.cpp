@@ -80,7 +80,8 @@ void GeographyPartitioner::mapGeoUnitNamesToIds() {
   // try_emplace keeps the first unit of each name
   std::unordered_map<std::string_view, GeoUnitId> id_by_name;
   id_by_name.reserve(world_.geo_units.size());
-  for (const auto& gu : world_.geo_units) id_by_name.try_emplace(gu.name, gu.id);
+  for (const auto& gu : world_.geo_units)
+    id_by_name.try_emplace(gu.name, gu.id);
 
   for (auto& [name, data] : geo_data_) {
     auto it = id_by_name.find(name);

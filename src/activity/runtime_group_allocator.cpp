@@ -217,7 +217,10 @@ void RuntimeGroupAllocator::allocateForSlot(
   for (size_t i = 0; i + 6 < global_packed.size(); i += 7) {
     VenueId v = static_cast<VenueId>(global_packed[i]);
     Rider rider{static_cast<PersonId>(global_packed[i + 1]),
-                static_cast<SubsetIndex>(global_packed[i + 2]), 0, {}, 0.0f};
+                static_cast<SubsetIndex>(global_packed[i + 2]),
+                0,
+                {},
+                0.0f};
     venue_type_by_vid_[v] = static_cast<uint8_t>(global_packed[i + 3]);
     std::memcpy(&rider.window.eff_board, &global_packed[i + 4], sizeof(float));
     std::memcpy(&rider.window.eff_alight, &global_packed[i + 5], sizeof(float));
