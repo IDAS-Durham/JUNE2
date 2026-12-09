@@ -341,6 +341,7 @@ if(BUILD_TESTING)
       test_observed_metrics
       test_policy_trigger
       test_policy_response
+      test_policy_own_venue
       test_simulator
 
       test_deterministic_rng

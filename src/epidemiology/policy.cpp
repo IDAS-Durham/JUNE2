@@ -48,6 +48,25 @@ const PolicyTrigger* slotTrigger(const Policy& policy) {
                                                             : nullptr;
 }
 
+template <typename Policy>
+PolicyManager::TriggerForm formOf(const Policy& policy) {
+  if (policy.trigger->voluntary()) return PolicyManager::TriggerForm::Response;
+  if (policy.trigger->ownVenue())
+    return PolicyManager::TriggerForm::OwnVenueHold;
+  return PolicyManager::TriggerForm::Threshold;
+}
+
+const char* formName(PolicyManager::TriggerForm form) {
+  switch (form) {
+    case PolicyManager::TriggerForm::Response:
+      return "a voluntary response";
+    case PolicyManager::TriggerForm::OwnVenueHold:
+      return "an own venue hold";
+    default:
+      return "a threshold";
+  }
+}
+
 // Visit every triggered policy, symptom policies first. Works for the const
 // and non-const vectors alike.
 template <typename Symptom, typename Temporal, typename Visit>
@@ -149,7 +168,7 @@ void PolicyManager::resolveResponses() {
       symptom_policies_, temporal_policies_,
       [&](const std::string& kind, auto& policy) {
         PolicyTrigger& trigger = *policy.trigger;
-        if (!trigger.voluntary()) return;
+        if (!trigger.voluntary() && !trigger.ownVenue()) return;
         const std::string label =
             kind + "_policy '" + policy.name + "' trigger";
         if (trigger.decision_unit.shared()) {
@@ -162,9 +181,14 @@ void PolicyManager::resolveResponses() {
           }
           trigger.decision_unit.activity_index = static_cast<int16_t>(activity);
         }
+        if (trigger.ownVenue()) {
+          trigger.own_venue_type_mask = PolicyAction::resolveVenueTypeMask(
+              world_, trigger.own_venue_type_names, "own_venue_types",
+              policy.name);
+        }
         if (trigger.perUnit()) {
-          trigger.metric_activity_index =
-              observed_metrics_.activityIndexOf(trigger.terms[0].metric);
+          trigger.metric_activity_index = observed_metrics_.activityIndexOf(
+              trigger.voluntary() ? trigger.terms[0].metric : trigger.metric);
           if (trigger.metric_activity_index < 0) {
             throw std::logic_error(label +
                                    ": the metrics were not resolved before "
@@ -230,6 +254,12 @@ bool PolicyManager::avoids(const PolicyTrigger& trigger, const Person& person,
     if (!counted) return false;
   }
 
+  return level > decisionUnitDraw(trigger, person, draw_key);
+}
+
+double PolicyManager::decisionUnitDraw(const PolicyTrigger& trigger,
+                                       const Person& person,
+                                       uint64_t draw_key) const {
   int64_t key = person.id;
   if (trigger.decision_unit.shared()) {
     const auto venues =
@@ -247,7 +277,59 @@ bool PolicyManager::avoids(const PolicyTrigger& trigger, const Person& person,
   SplitMix64 rng(mix_seed(applicable_policies_.baseSeed(),
                           static_cast<uint64_t>(key), draw_key,
                           kAvoidanceDrawTag));
-  return level > uniform01(rng);
+  return uniform01(rng);
+}
+
+VenueId PolicyManager::ownVenueOf(const PolicyTrigger& trigger,
+                                  const Person& person) const {
+  const auto venues =
+      world_.getActivityVenues(person, trigger.metric_activity_index);
+  if (venues.size() != 1) {
+    throw std::runtime_error(
+        "policy trigger: person " + std::to_string(person.id) + " has " +
+        std::to_string(venues.size()) + " venues for the activity of metric '" +
+        trigger.metric +
+        "', but an own venue trigger needs exactly 1. The startup check "
+        "should have caught this.");
+  }
+  const VenueId venue = venues[0].first;
+  const uint8_t type =
+      SlotVenueType::fromVenue(venue).resolveAgainst(world_).typeId();
+  if (type >= 64 || !(trigger.own_venue_type_mask & (1ULL << type)))
+    return kInvalidVenueId;
+  return venue;
+}
+
+bool PolicyManager::heldAtOwnVenue(const PolicyTrigger& trigger,
+                                   const Person& person, double compliance_rate,
+                                   uint64_t draw_key) const {
+  const VenueId venue = ownVenueOf(trigger, person);
+  if (!unitClosedAt(trigger, venue)) return false;
+  return decisionUnitDraw(trigger, person, draw_key) < compliance_rate;
+}
+
+std::vector<PolicyManager::HoldCounts> PolicyManager::holdCounts(
+    int64_t day) const {
+  std::vector<HoldCounts> out;
+  for (const auto& policy : temporal_policies_) {
+    if (!policy.trigger || !policy.trigger->ownVenue()) continue;
+    const PolicyTrigger& trigger = *policy.trigger;
+    std::vector<VenueId> held;
+    for (const Person& person : world_.people) {
+      if (person.is_dead || !policy.appliesTo(person, &world_)) continue;
+      const VenueId venue = ownVenueOf(trigger, person);
+      if (unitClosedAt(trigger, venue)) held.push_back(venue);
+    }
+    std::sort(held.begin(), held.end());
+    held.erase(std::unique(held.begin(), held.end()), held.end());
+    int64_t started = 0;
+    for (VenueId venue : held)
+      if (trigger.unitCells().at(venue).anchor_day == day) ++started;
+    out.push_back({policy.name,
+                   mpi_runtime::globalSum(static_cast<int64_t>(held.size())),
+                   mpi_runtime::globalSum(started)});
+  }
+  return out;
 }
 
 void PolicyManager::checkDecisionUnits() {
@@ -255,9 +337,12 @@ void PolicyManager::checkDecisionUnits() {
       symptom_policies_, temporal_policies_,
       [&](const std::string& kind, const auto& policy) {
         const PolicyTrigger& trigger = *policy.trigger;
-        if (!trigger.voluntary()) return;
+        if (!trigger.voluntary() && !trigger.ownVenue()) return;
         const std::string label = kind + "_policy '" + policy.name + "'";
-        if (!trigger.decision_unit.shared()) return;
+        // An own venue trigger needs the one venue it is asked about, whoever
+        // decides.
+        const bool needs_own = trigger.ownVenue();
+        if (!needs_own && !trigger.decision_unit.shared()) return;
 
         // People the Policy applies to (exemptions are per activity and cannot
         // be settled here) whom the metric can count.
@@ -266,16 +351,21 @@ void PolicyManager::checkDecisionUnits() {
         int64_t worst_venues = 0;
         for (const Person& person : world_.people) {
           if (person.is_dead || !policy.appliesTo(person, &world_)) continue;
-          if (trigger.perUnit() &&
+          if (!needs_own && trigger.perUnit() &&
               world_.getActivityVenues(person, trigger.metric_activity_index)
                   .empty()) {
             continue;
           }
           ++counts[0];
-          const auto n = world_
-                             .getActivityVenues(
-                                 person, trigger.decision_unit.activity_index)
-                             .size();
+          size_t n = 1;
+          if (needs_own)
+            n = world_.getActivityVenues(person, trigger.metric_activity_index)
+                    .size();
+          if (n == 1 && trigger.decision_unit.shared())
+            n = world_
+                    .getActivityVenues(person,
+                                       trigger.decision_unit.activity_index)
+                    .size();
           if (n == 1) continue;
           ++counts[1];
           if (person.id < worst) {
@@ -291,18 +381,31 @@ void PolicyManager::checkDecisionUnits() {
         worst_venues =
             mpi_runtime::globalSum(lowest == worst ? worst_venues : 0);
         worst = lowest;
-        const std::string unit_text = "decision unit shared_venue '" +
-                                      trigger.decision_unit.shared_activity +
-                                      "'";
         if (counts[1] > 0) {
+          const std::string unit_text =
+              trigger.decision_unit.shared()
+                  ? "decision unit shared_venue '" +
+                        trigger.decision_unit.shared_activity + "'"
+                  : std::string("own venue trigger");
+          // Either activity can be the one at fault, so name both.
+          std::string activities;
+          if (needs_own)
+            activities = "'" +
+                         world_.activity_names.at(static_cast<size_t>(
+                             trigger.metric_activity_index)) +
+                         "'";
+          const auto& shared = trigger.decision_unit.shared_activity;
+          if (trigger.decision_unit.shared() &&
+              activities != "'" + shared + "'")
+            activities += (activities.empty() ? "'" : " or '") + shared + "'";
           throw std::runtime_error(
               "policy trigger: " + label + " " + unit_text + ": person " +
               std::to_string(worst) + " has " + std::to_string(worst_venues) +
-              " venues for activity '" + trigger.decision_unit.shared_activity +
-              "', exactly 1 is required. " + std::to_string(counts[1]) +
-              " of " + std::to_string(counts[0]) +
-              " people checked failed. Fix the world data or use "
-              "'decision_unit: person'.");
+              " venues for activity " + activities +
+              ", exactly 1 is required. " + std::to_string(counts[1]) + " of " +
+              std::to_string(counts[0]) +
+              " people checked failed. Fix the world data or narrow "
+              "'applies_to'.");
         }
       });
 }
@@ -322,7 +425,7 @@ std::vector<PolicyManager::TriggerState> PolicyManager::triggerStates() const {
                                      trigger,
                                      trigger.scope,
                                      {},
-                                     trigger.voluntary()};
+                                     formOf(policy)};
                   for (const auto& [unit, cell] : trigger.unitCells())
                     state.units.emplace_back(unit, cell);
                   out.push_back(std::move(state));
@@ -366,11 +469,9 @@ void PolicyManager::restoreTriggerStates(
              "trigger's state cannot be rebuilt under another scope; resume "
              "with the same metrics.");
     }
-    if (was.voluntary != now.voluntary) {
-      refuse("'" + was.key + "' is " +
-             (was.voluntary ? "a voluntary response" : "a threshold") +
-             " trigger in the checkpoint and " +
-             (now.voluntary ? "a voluntary response" : "a threshold") +
+    if (was.form != now.form) {
+      refuse("'" + was.key + "' is " + formName(was.form) +
+             " trigger in the checkpoint and " + formName(now.form) +
              " trigger in this run. Resume with the same triggered Policies.");
     }
   }

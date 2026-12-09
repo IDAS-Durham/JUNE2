@@ -259,6 +259,10 @@ bool ObservedMetrics::isCumulative(const std::string& name) const {
   return find(name).cumulative;
 }
 
+bool ObservedMetrics::countsDailyEntries(const std::string& name) const {
+  return find(name).cfg.source == "stage_admission_today";
+}
+
 MetricScope ObservedMetrics::scope(const std::string& name) const {
   return find(name).scope;
 }

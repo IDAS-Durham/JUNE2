@@ -6,6 +6,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -75,6 +76,17 @@ struct PolicyTrigger : TriggerCell {
   int16_t metric_activity_index = -1;  // the terms' activity, set on resolve
 
   bool voluntary() const { return !terms.empty(); }
+
+  // Own venue form. The trigger is asked about the person's own registered
+  // venue for the metric's activity, wherever they are scheduled, and holds
+  // that venue for hold_days from the day after it closes. Counts during a
+  // hold do not extend it. Only the listed venue types are held, and the
+  // decision unit above says who complies together.
+  int64_t hold_days = 0;
+  std::unordered_set<std::string> own_venue_type_names;
+  uint64_t own_venue_type_mask = 0;  // set on resolve
+
+  bool ownVenue() const { return hold_days > 0; }
 
   // Does the trigger hold the Policy in force as a whole? A threshold trigger
   // on a world scope metric does while it is closed. A trigger counted per

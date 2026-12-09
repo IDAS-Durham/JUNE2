@@ -5,6 +5,16 @@
 namespace june {
 
 void PolicyTrigger::step(TriggerCell& cell, int64_t day, int64_t value) const {
+  if (ownVenue()) {
+    if (!cell.closed && value >= activate_at) {
+      cell.closed = true;
+      cell.anchor_day = day;
+    } else if (cell.closed && day - cell.anchor_day >= hold_days) {
+      cell = TriggerCell{};  // nothing to remember once a hold ends
+    }
+    return;
+  }
+
   if (!cumulative) {
     if (!cell.closed && value >= activate_at) {
       cell.closed = true;
