@@ -487,11 +487,12 @@ FollowPeople buildFollowPeople(
 // and can be thrown away and recomputed each day rather than saved.
 //
 // For a venue pool, the rank that owns a venue has its full member list, so it
-// finds the venue's lowest two eligible hosts, once per venue, from the shared
-// table. The second is there because a person who is both a follower and
-// host-eligible must not pick themselves. Those answers are shared, and a
-// follower in several pool venues takes the lowest across them. The cost grows
-// with the number of people and not with the square of a venue's size. For a
+// finds the venue's lowest two eligible hosts, once per venue that is in some
+// follower's pool, from the shared table. The second is there because a person
+// who is both a follower and host-eligible must not pick themselves. Answers
+// another rank asked for are shared, and a follower in several pool venues
+// takes the lowest across them. The cost grows with the number of people and
+// not with the square of a venue's size. For a
 // network pool the follower's rank lists its partners itself, and the table
 // says which of them may host, wherever they live. A host on another rank is
 // collected into remote_hosts for the caller to route to its owning rank.
@@ -513,13 +514,31 @@ void rebuildCriteriaBindings(
     PersonId lowest = -1, second = -1;
   };
   std::unordered_map<VenueId, VenueHosts> venue_hosts;
+  // The pool venues of this rank's followers, in the order the followers are
+  // visited below. Only these venues need their hosts found.
+  std::vector<std::vector<VenueId>> pools;
   if (!net) {
-    std::vector<int32_t> owned;
+    std::unordered_set<VenueId> wanted;
+    std::vector<int32_t> elsewhere;  // wanted venues another rank owns
+    for (const Person& f : world.people) {
+      if (!people.canFollow(f.id)) continue;
+      pools.push_back(poolVenues(world, fc, seed, f, 0));
+      for (VenueId v : pools.back())
+        if (wanted.insert(v).second && !world.getVenue(v))
+          elsewhere.push_back(v);
+    }
+    const std::vector<int32_t> asked_all = gatherAllRanks(elsewhere, exchange);
+    const std::unordered_set<VenueId> asked(asked_all.begin(), asked_all.end());
+
+    std::vector<int32_t> answers;
     for (const Venue& v : world.venues) {
       if (std::find(fc.pool_venue_type_ids.begin(),
                     fc.pool_venue_type_ids.end(),
                     v.type_id) == fc.pool_venue_type_ids.end())
         continue;
+      const bool local = wanted.count(v.id) != 0;
+      const bool remote = asked.count(v.id) != 0;
+      if (!local && !remote) continue;
       VenueHosts vh;
       for (const auto& sub : world.getSubsets(v)) {
         for (PersonId m : world.getSubsetMembers(sub)) {
@@ -532,14 +551,16 @@ void rebuildCriteriaBindings(
           }
         }
       }
-      owned.insert(owned.end(), {v.id, vh.lowest, vh.second});
+      if (local) venue_hosts[v.id] = vh;
+      if (remote) answers.insert(answers.end(), {v.id, vh.lowest, vh.second});
     }
-    const std::vector<int32_t> all = gatherAllRanks(owned, exchange);
+    const std::vector<int32_t> all = gatherAllRanks(answers, exchange);
     for (size_t i = 0; i + 3 <= all.size(); i += 3)
       venue_hosts[all[i]] = {all[i + 1], all[i + 2]};
   }
 
   std::vector<std::pair<PersonId, PersonId>> picks;  // (follower, host)
+  size_t next_pool = 0;
   for (const Person& f : world.people) {
     if (!people.canFollow(f.id)) continue;
     PersonId host = -1;
@@ -549,7 +570,7 @@ void rebuildCriteriaBindings(
         if (people.canHost(m)) host = m;
       }
     } else {
-      for (VenueId v : poolVenues(world, fc, seed, f, 0)) {
+      for (VenueId v : pools[next_pool++]) {
         auto it = venue_hosts.find(v);
         if (it == venue_hosts.end())
           throw std::runtime_error("follow rule '" + fc.name +

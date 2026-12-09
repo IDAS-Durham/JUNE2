@@ -11,24 +11,9 @@ namespace june {
 
 namespace {
 
+using event_merger_detail::pathExists;
+using event_merger_detail::withInputFile;
 using event_writer_detail::openOrCreateGroup;
-
-// Extend `out_ds` by buffer.size() rows, write buffer at the tail, then
-// clear it. `total_written` is the running output row count and must
-// already include the rows about to be flushed.
-template <typename T>
-void flushBufferToDataset(std::vector<T>& buffer, H5::DataSet& out_ds,
-                          const H5::CompType& type, hsize_t total_written) {
-  hsize_t new_size[1] = {total_written};
-  out_ds.extend(new_size);
-  H5::DataSpace out_space = out_ds.getSpace();
-  hsize_t count[1] = {buffer.size()};
-  hsize_t offset[1] = {total_written - buffer.size()};
-  out_space.selectHyperslab(H5S_SELECT_SET, count, offset);
-  H5::DataSpace mem_space(1, count);
-  out_ds.write(buffer.data(), type, mem_space, out_space);
-  buffer.clear();
-}
 
 // Stream unique records from the input files into `out_ds`, deduplicated by
 // the key returned by `key_fn`. `on_unique` runs for each first occurrence.
@@ -39,8 +24,7 @@ hsize_t streamUniqueRecords(H5::DataSet& out_ds, const H5::CompType& type,
                             OnUnique on_unique) {
   std::unordered_set<Key> seen;
   hsize_t total_unique = 0;
-  constexpr size_t CHUNK_SIZE = 100000;
-  std::vector<Record> unique_buffer;
+  event_merger_detail::DeflateChunkWriter writer(out_ds, type.getSize());
 
   event_merger_detail::forEachDatasetChunk<Record>(
       input_files, dataset_path, type,
@@ -48,18 +32,13 @@ hsize_t streamUniqueRecords(H5::DataSet& out_ds, const H5::CompType& type,
         for (hsize_t i = 0; i < count; ++i) {
           const auto& record = chunk[i];
           if (!seen.insert(key_fn(record)).second) continue;
-          unique_buffer.push_back(record);
+          writer.append(&record, 1);
           ++total_unique;
           on_unique(record, total_unique - 1);
-          if (unique_buffer.size() >= CHUNK_SIZE) {
-            flushBufferToDataset(unique_buffer, out_ds, type, total_unique);
-          }
         }
       });
 
-  if (!unique_buffer.empty()) {
-    flushBufferToDataset(unique_buffer, out_ds, type, total_unique);
-  }
+  writer.finish();
   return total_unique;
 }
 
@@ -88,17 +67,12 @@ hsize_t mergeUniqueLookup(H5::H5File& out_file,
 void collectPeoplePropertyKeys(const std::vector<std::string>& input_files,
                                std::unordered_set<std::string>& keys) {
   for (const auto& f : input_files) {
-    try {
-      H5::H5File file(f, H5F_ACC_RDONLY);
-      if (H5Lexists(file.getId(), "/lookups/people_properties", H5P_DEFAULT)) {
-        H5::Group group = file.openGroup("/lookups/people_properties");
-        hsize_t n = group.getNumObjs();
-        for (hsize_t i = 0; i < n; ++i) {
-          keys.insert(group.getObjnameByIdx(i));
-        }
-      }
-    } catch (...) {
-    }
+    withInputFile(f, [&](H5::H5File& file) {
+      if (!pathExists(file, "/lookups/people_properties")) return;
+      H5::Group group = file.openGroup("/lookups/people_properties");
+      hsize_t n = group.getNumObjs();
+      for (hsize_t i = 0; i < n; ++i) keys.insert(group.getObjnameByIdx(i));
+    });
   }
 }
 
@@ -109,12 +83,9 @@ void readPropertyValuesFromFile(const std::string& f, const std::string& key,
                                 const std::vector<int32_t>& id_to_merged_idx,
                                 std::vector<std::string>& merged_props) {
   const size_t CHUNK_SIZE = 100000;
-  try {
-    H5::H5File file(f, H5F_ACC_RDONLY);
-    if (!H5Lexists(file.getId(), "/lookups/people", H5P_DEFAULT)) return;
-    if (!H5Lexists(file.getId(), ("/lookups/people_properties/" + key).c_str(),
-                   H5P_DEFAULT))
-      return;
+  withInputFile(f, [&](H5::H5File& file) {
+    if (!pathExists(file, "/lookups/people")) return;
+    if (!pathExists(file, "/lookups/people_properties/" + key)) return;
 
     H5::DataSet id_ds = file.openDataSet("/lookups/people");
     H5::DataSpace id_space = id_ds.getSpace();
@@ -162,8 +133,7 @@ void readPropertyValuesFromFile(const std::string& f, const std::string& key,
         }
       }
     }
-  } catch (...) {
-  }
+  });
 }
 
 // Walk `input_files` and return the union of child-group names under
@@ -175,17 +145,15 @@ std::vector<std::string> discoverChildGroupNames(
   std::vector<std::string> names;
   std::unordered_set<std::string> seen;
   for (const auto& f : input_files) {
-    try {
-      H5::H5File file(f, H5F_ACC_RDONLY);
-      if (!H5Lexists(file.getId(), parent_path.c_str(), H5P_DEFAULT)) continue;
+    withInputFile(f, [&](H5::H5File& file) {
+      if (!pathExists(file, parent_path)) return;
       H5::Group g = file.openGroup(parent_path);
       hsize_t n_obj = g.getNumObjs();
       for (hsize_t i = 0; i < n_obj; ++i) {
         std::string name = g.getObjnameByIdx(i);
         if (seen.insert(name).second) names.push_back(name);
       }
-    } catch (...) {
-    }
+    });
   }
   return names;
 }
@@ -200,16 +168,11 @@ void concatenateOneField(const std::vector<std::string>& input_files,
   H5::DataType dtype = forced_dtype ? *forced_dtype : H5::DataType();
   bool dtype_set = forced_dtype != nullptr;
   for (const auto& f : input_files) {
-    try {
-      H5::H5File file(f, H5F_ACC_RDONLY);
-      if (!H5Lexists(file.getId(), ds_path.c_str(), H5P_DEFAULT)) continue;
-      H5::DataSet ds = file.openDataSet(ds_path);
-      if (!dtype_set) {
-        dtype = ds.getDataType();
-        dtype_set = true;
-      }
-    } catch (...) {
-    }
+    withInputFile(f, [&](H5::H5File& file) {
+      if (dtype_set || !pathExists(file, ds_path)) return;
+      dtype = file.openDataSet(ds_path).getDataType();
+      dtype_set = true;
+    });
   }
   if (!dtype_set) return;
   if (H5Lexists(out_facet.getId(), field.c_str(), H5P_DEFAULT)) return;

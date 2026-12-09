@@ -3,6 +3,7 @@
 #include <H5Cpp.h>
 
 #include <algorithm>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -11,6 +12,33 @@
 namespace june {
 
 namespace event_merger_detail {
+
+// Whether `path` names something in `file`. H5Lexists only answers for the last
+// link, and fails when a group above it is missing, so walk down the path.
+inline bool pathExists(const H5::H5File& file, const std::string& path) {
+  for (size_t slash = path.find('/', 1);; slash = path.find('/', slash + 1)) {
+    const htri_t found = H5Lexists(
+        file.getId(), path.substr(0, slash).c_str(), H5P_DEFAULT);
+    if (found < 0)
+      throw std::runtime_error("Event merge: cannot look up " + path + " in " +
+                               file.getFileName());
+    if (found == 0) return false;
+    if (slash == std::string::npos) return true;
+  }
+}
+
+// Open one rank file and hand it to `read`. A file that cannot be opened or
+// read ends the merge: skipping it would drop that rank's rows.
+template <typename Read>
+void withInputFile(const std::string& path, Read read) {
+  try {
+    H5::H5File file(path, H5F_ACC_RDONLY);
+    read(file);
+  } catch (const H5::Exception& e) {
+    throw std::runtime_error("Event merge failed on " + path + ": " +
+                             e.getDetailMsg());
+  }
+}
 
 // Visit every input dataset in bounded chunks, preserving file and row order.
 // `values_per_record` is one for typed records and the HDF5 element size when
@@ -23,9 +51,8 @@ hsize_t forEachDatasetChunk(const std::vector<std::string>& input_files,
   hsize_t total_count = 0;
 
   for (const auto& f : input_files) {
-    try {
-      H5::H5File file(f, H5F_ACC_RDONLY);
-      if (!H5Lexists(file.getId(), name.c_str(), H5P_DEFAULT)) continue;
+    withInputFile(f, [&](H5::H5File& file) {
+      if (!pathExists(file, name)) return;
 
       H5::DataSet dataset = file.openDataSet(name);
       H5::DataSpace input_space = dataset.getSpace();
@@ -43,8 +70,7 @@ hsize_t forEachDatasetChunk(const std::vector<std::string>& input_files,
         callback(buffer, count, total_count);
         total_count += count;
       }
-    } catch (...) {
-    }
+    });
   }
   return total_count;
 }
@@ -55,20 +81,36 @@ inline hsize_t countDatasetRecords(
   hsize_t total_count = 0;
 
   for (const auto& f : input_files) {
-    try {
-      H5::H5File file(f, H5F_ACC_RDONLY);
-      if (!H5Lexists(file.getId(), name.c_str(), H5P_DEFAULT)) continue;
-
-      H5::DataSet dataset = file.openDataSet(name);
-      H5::DataSpace input_space = dataset.getSpace();
+    withInputFile(f, [&](H5::H5File& file) {
+      if (!pathExists(file, name)) return;
       hsize_t dims[1];
-      input_space.getSimpleExtentDims(dims);
+      file.openDataSet(name).getSpace().getSimpleExtentDims(dims);
       total_count += dims[0];
-    } catch (...) {
-    }
+    });
   }
   return total_count;
 }
+
+// Writes rows to a chunked, deflated dataset, compressing several chunks at once
+// on separate threads and handing HDF5 the compressed bytes. Compression is
+// nearly all of the merge time. The dataset's type must be the in-memory type
+// and hold no variable-length data. Call finish() after the last append().
+class DeflateChunkWriter {
+ public:
+  DeflateChunkWriter(H5::DataSet& dataset, size_t row_bytes);
+  void append(const void* rows, hsize_t count);
+  void finish();
+
+ private:
+  void writeChunks(size_t n_chunks);
+
+  H5::DataSet& dataset_;
+  size_t row_bytes_;
+  hsize_t chunk_rows_ = 0;
+  size_t threads_ = 1;
+  hsize_t written_rows_ = 0;
+  std::vector<unsigned char> pending_;
+};
 
 // Shared writer for typed records and runtime-selected HDF5 fields.
 template <typename T, typename OutputContainer>
@@ -92,6 +134,21 @@ void writeMergedDataset(OutputContainer& out_container,
   }
   H5::DataSet out_ds =
       out_container.createDataSet(output_name, type, out_space, plist);
+
+  // Compressed datasets of fixed-size values go through the threaded writer
+  if (plist.getLayout() == H5D_CHUNKED && !type.detectClass(H5T_VLEN) &&
+      !(type.getClass() == H5T_STRING &&
+        H5Tis_variable_str(type.getId()) > 0)) {
+    DeflateChunkWriter writer(out_ds, type.getSize());
+    forEachDatasetChunk<T>(
+        input_files, input_name, type,
+        [&](const std::vector<T>& buffer, hsize_t count, hsize_t) {
+          writer.append(buffer.data(), count);
+        },
+        values_per_record);
+    writer.finish();
+    return;
+  }
 
   hsize_t current_out_offset = 0;
   forEachDatasetChunk<T>(

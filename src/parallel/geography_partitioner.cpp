@@ -8,6 +8,8 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <string_view>
+#include <unordered_map>
 
 #include "loaders/hdf5_loader.h"
 #include "utils/filtered_csv.h"
@@ -75,13 +77,15 @@ void GeographyPartitioner::loadAdjacency(const std::string& filename) {
 }
 
 void GeographyPartitioner::mapGeoUnitNamesToIds() {
+  // try_emplace keeps the first unit of each name
+  std::unordered_map<std::string_view, GeoUnitId> id_by_name;
+  id_by_name.reserve(world_.geo_units.size());
+  for (const auto& gu : world_.geo_units)
+    id_by_name.try_emplace(gu.name, gu.id);
+
   for (auto& [name, data] : geo_data_) {
-    for (const auto& gu : world_.geo_units) {
-      if (gu.name == name) {
-        data.id = gu.id;
-        break;
-      }
-    }
+    auto it = id_by_name.find(name);
+    if (it != id_by_name.end()) data.id = it->second;
   }
 }
 
