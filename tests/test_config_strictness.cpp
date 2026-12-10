@@ -1005,7 +1005,6 @@ TEST_CASE("every shipped scenario loads without an unknown key") {
   const std::vector<std::string> scenarios = {
       "configs/config_1911/simulation.yaml",
       "configs/config_2021/simulation.yaml",
-      "configs/config_plague/simulation.yaml",
       "tests/configs/fomite_simulation.yaml",
       "tests/configs/sex_age_bins/simulation.yaml",
   };

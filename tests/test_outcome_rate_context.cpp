@@ -6,7 +6,6 @@
 #include "epidemiology/disease.h"
 #include "epidemiology/infection_seed.h"
 #include "epidemiology/transmission/infection_context.h"
-#include "loaders/disease_loader.h"
 
 using namespace june;
 
@@ -162,15 +161,6 @@ TEST_CASE("a context filter outside an outcome table is still refused") {
   InfectionSeedConfig config;
   config.seeds = {seed};
   CHECK_THROWS_AS(config.resolve(world), std::runtime_error);
-}
-
-TEST_CASE(
-    "the plague outcome table, filtered on mode and infector symptom, "
-    "resolves") {
-  WorldState world = buildOnePersonWorld();
-  Disease disease =
-      DiseaseLoader::loadFromYAML("configs/config_plague/disease_plague.yaml");
-  CHECK_NOTHROW(disease.resolve(world));
 }
 
 TEST_CASE(

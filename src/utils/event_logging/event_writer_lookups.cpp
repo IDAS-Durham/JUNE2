@@ -38,11 +38,11 @@ std::string jsonString(const std::string& value) {
 }
 
 // Resolve which people should appear in a /lookups/* table for this write
-// call. `mode` is the config switch ("none"/"all"/"infected_only"). Empty
+// call. `mode` is the config switch ("none"/"all"/"event_people"). Empty
 // result means "skip the whole table". A table in "all" mode is written on
 // the first call only (the append branch returns empty intentionally, it is
 // already written) and ignores the filter. The filter is the people an
-// "infected_only" table still needs; an empty filter means nobody.
+// "event_people" table still needs; an empty filter means nobody.
 std::unordered_set<june::PersonId> selectPeopleToSave(
     const june::WorldState& world, const std::string& mode,
     const std::unordered_set<june::PersonId>& person_ids_filter, bool append) {
@@ -50,7 +50,7 @@ std::unordered_set<june::PersonId> selectPeopleToSave(
   if (mode == "all") {
     if (append) return people_to_save;
     for (const auto& person : world.people) people_to_save.insert(person.id);
-  } else if (mode == "infected_only") {
+  } else if (mode == "event_people") {
     people_to_save = person_ids_filter;
   }
   return people_to_save;
@@ -335,7 +335,7 @@ void writePersonLookupTable(
     H5::H5File& file, const WorldState& world, const Config& config,
     const std::unordered_set<PersonId>& person_ids_filter, bool append) {
   auto people_to_save =
-      selectPeopleToSave(world, config.simulation.save_full_person_details,
+      selectPeopleToSave(world, config.simulation.save_full_person_details_for,
                          person_ids_filter, append);
   if (people_to_save.empty()) return;
 
@@ -395,7 +395,7 @@ void writePersonActivitiesTable(
     H5::H5File& file, const WorldState& world, const Config& config,
     const std::unordered_set<PersonId>& person_ids_filter, bool append) {
   auto people_to_save =
-      selectPeopleToSave(world, config.simulation.save_person_activities,
+      selectPeopleToSave(world, config.simulation.save_person_activities_for,
                          person_ids_filter, append);
   if (people_to_save.empty()) return;
 

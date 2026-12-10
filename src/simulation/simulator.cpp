@@ -401,6 +401,7 @@ Simulator::Simulator(WorldState& world, Config& config,
       activity_manager_(world, config),
       runtime_group_allocator_(
           std::make_unique<RuntimeGroupAllocator>(world, config)),
+      event_logger_(config.simulation.recorded_event_types),
       current_day_num_(0),
       current_simulation_time_(0.0) {
   // Checkpointing is incompatible with the compartmental-model plugin: the
@@ -883,17 +884,17 @@ void Simulator::maybeWriteCheckpoint(int day, int rank) {
   writeCheckpoint(day, formatDate(current_date_));
 }
 
-// The infected people whose lookup rows are still to be written, marked as
+// The event people whose lookup rows are still to be written, marked as
 // written. Both lookup tables draw on this one set, so it is needed when
-// either of them is "infected_only", whatever mode the other is in.
-std::unordered_set<PersonId> Simulator::takeUnwrittenInfected() {
+// either of them is "event_people", whatever mode the other is in.
+std::unordered_set<PersonId> Simulator::takeUnwrittenEventPeople() {
   std::unordered_set<PersonId> unwritten;
   const SimulationConfig& sim = config_.simulation;
-  if (sim.save_full_person_details != "infected_only" &&
-      sim.save_person_activities != "infected_only") {
+  if (sim.save_full_person_details_for != "event_people" &&
+      sim.save_person_activities_for != "event_people") {
     return unwritten;
   }
-  for (PersonId pid : event_logger_.getInfectedPersonIds()) {
+  for (PersonId pid : event_logger_.getEventPersonIds()) {
     if (lookups_written_.insert(pid).second) unwritten.insert(pid);
   }
   return unwritten;
@@ -906,9 +907,9 @@ void Simulator::writeFinalEventsAndLookups(int rank) {
               << events_filename_ << "..." << std::endl;
   }
 
-  // Final save: write lookups for anyone still not written (e.g. if flushes
-  // were missed or people infected in last slots)
-  std::unordered_set<PersonId> remaining_ids = takeUnwrittenInfected();
+  // Final save: write lookups for event people still not written (e.g. if
+  // flushes were missed or events fell in the last slots)
+  std::unordered_set<PersonId> remaining_ids = takeUnwrittenEventPeople();
 
   // saveToHDF5WithLookups handles appending if file exists (from previous
   // flushes).
@@ -1037,9 +1038,11 @@ void Simulator::checkAndFlushEvents(bool is_day_end) {
   if (should_flush && event_logger_.getTotalRecordCount() > 0) {
     // Identify people who need their lookup records written (not already
     // written)
-    std::unordered_set<PersonId> newly_infected = takeUnwrittenInfected();
+    std::unordered_set<PersonId> unwritten_event_people =
+        takeUnwrittenEventPeople();
 
-    event_logger_.flush(events_filename_, config_, world_, newly_infected);
+    event_logger_.flush(events_filename_, config_, world_,
+                        unwritten_event_people);
   }
 }
 void Simulator::initFomiteState() {

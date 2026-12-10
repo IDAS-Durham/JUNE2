@@ -101,6 +101,13 @@ output:
     flush_interval_days:   7
     max_event_buffer_size: 100000
     save_coordinated_encounters: false
+    # Optional; defaults shown.
+    # recorded_event_types: [deaths, hospital_admissions]   # absent = all
+    save_full_person_details_for: event_people
+    save_person_activities_for:   none
+    save_venue_lookup:            true
+    save_population_summary:      true
+    keep_rank_event_files:        false
 
 ```
 
@@ -111,6 +118,23 @@ output:
 | `output.stats_interval_days` | How often summary stats are written. |
 | `output.flush_interval_days` | How often the event buffer is flushed to HDF5. |
 | `output.save_coordinated_encounters` | Write coordinated encounters to `/events/coordinated_encounters`. Default `false` — it's the largest dataset in `simulation_events.h5` and rarely needed for analysis; encounters still happen and still drive transmission either way, only the H5 record is skipped. |
+| `output.recorded_event_types` | List of `/events` table names to log and write: `infections`, `symptom_changes`, `deaths`, `hospital_admissions`, `icu_admissions`, `hospital_discharges`, `vaccinations`, `relationships`, `follows`, `treated_paths`, `tests`, `drug_courses`, `campaign_days`. Absent = all of them. Unlisted types are not logged at all. An unknown or repeated name stops the run; `coordinated_encounters` is refused here (use `save_coordinated_encounters`). The list is written to `/metadata/registries/recorded_event_types`, with `coordinated_encounters` added when `save_coordinated_encounters` is on: a listed type with no table had zero events, an unlisted one is unknown. |
+| `output.save_full_person_details_for` | Whom `/lookups/people` has rows for: `none`, `all` or `event_people` (default) — the `person_id` of any recorded event. Infectors, relationship partners and follow hosts/followers are not event people by that role alone. Was `save_full_person_details`; the old key, and the old value `infected_only`, stop the run naming the new one. |
+| `output.save_person_activities_for` | Same choices for `/lookups/person_activities`. Default `none`. Was `save_person_activities`. |
+| `output.save_venue_lookup` | Write `/lookups/venues`. Default `true`. |
+| `output.save_population_summary` | Write `/lookups/population_summary`. Default `true`. |
+| `output.keep_rank_event_files` | MPI runs only. Each rank writes `simulation_events_rank<N>.h5`; rank 0 merges them into `simulation_events.h5`, checks every `/events` table has the rows of all rank files together, then deletes them. `true` keeps them. If the check fails they are kept and the run stops with an error. |
+
+A small output for fitting, holding only deaths and hospital admissions:
+
+```yaml
+output:
+    stats_interval_days: 1
+    recorded_event_types: [deaths, hospital_admissions]
+    save_full_person_details_for: none
+    save_venue_lookup: false
+    save_population_summary: false
+```
 
 Every row of `/events/coordinated_encounters` carries a `group_id` that is
 shared by the rows of one encounter. It is built from the encounter itself, so
@@ -425,7 +449,7 @@ schedule_types:
 
 For complex worlds (e.g. medieval) you can drive schedule assignment
 from a `schedules.csv` with `filter.*` columns and `schedule.<name>`
-probability columns. See `configs/config_plague/schedules.csv`.
+probability columns.
 
 ### Activity preferences — `activity_preferences.yaml`
 

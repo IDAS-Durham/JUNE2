@@ -369,8 +369,20 @@ int main(int argc, char* argv[]) {
                   << std::endl;
 #endif
 
-        // Merge into a single file
+        // Merge into a single file, then delete the rank files unless asked to
+        // keep them. A failed merge, or a merged file that lacks rows, ends
+        // the run before anything is deleted.
         mergeEventFiles(rank_files, final_output);
+        if (!config.simulation.keep_rank_event_files) {
+          if (!mergedEventFileIsComplete(rank_files, final_output))
+            throw std::runtime_error(
+                "Merged event file " + final_output +
+                " is incomplete; the rank event files are kept.");
+          for (const auto& rank_file : rank_files)
+            std::filesystem::remove(rank_file);
+          std::cout << "Deleted " << rank_files.size() << " rank event files."
+                    << std::endl;
+        }
       }
 
       // The other ranks have nothing left to do. Sleep while they wait, as a
