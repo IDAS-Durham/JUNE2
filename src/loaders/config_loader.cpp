@@ -407,6 +407,12 @@ ScheduleType parseScheduleType(const std::string& name,
     sched_type.flat_slots =
         parseSlotList(type_node["flat_slots"], name, filename);
   }
+  // A hop onto a temporary schedule runs its flat_slots; with none there is
+  // nothing to run and no venue for the hop to pin.
+  if (sched_type.is_temporary && sched_type.flat_slots.empty()) {
+    throw std::runtime_error(filename + ": temporary schedule type '" + name +
+                             "' has no flat_slots.");
+  }
 
   if (type_node["selection"].IsDefined()) {
     parseSelectionCriteria(type_node["selection"],

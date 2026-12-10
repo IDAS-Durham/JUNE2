@@ -651,6 +651,46 @@ policies:
                        std::runtime_error);
 }
 
+// A temporary schedule is run from its flat_slots; with none, a hop onto it
+// has nothing to run and no venue to fall back on.
+TEST_CASE("a temporary schedule with no flat_slots is rejected") {
+  ScopedTestFiles files{"june_strict_temporary"};
+  const auto file = files.write("schedules.yaml", R"(
+day_type_cycle: [weekday]
+default_schedule_type: adult
+schedule_types:
+  adult:
+    weekday:
+      - {name: day, start: "00:00", end: "24:00", allowed_activities: [residence]}
+  fair_trip:
+    is_temporary: true
+)");
+  CHECK_THROWS_WITH_AS(ConfigLoader::loadSchedule(file.string()),
+                       doctest::Contains("'fair_trip'"), std::runtime_error);
+  CHECK_THROWS_WITH_AS(ConfigLoader::loadSchedule(file.string()),
+                       doctest::Contains("no flat_slots"), std::runtime_error);
+  CHECK_THROWS_WITH_AS(ConfigLoader::loadSchedule(file.string()),
+                       doctest::Contains(file.string().c_str()),
+                       std::runtime_error);
+}
+
+TEST_CASE("a temporary schedule with flat_slots loads") {
+  ScopedTestFiles files{"june_strict_temporary_ok"};
+  const auto file = files.write("schedules.yaml", R"(
+day_type_cycle: [weekday]
+default_schedule_type: adult
+schedule_types:
+  adult:
+    weekday:
+      - {name: day, start: "00:00", end: "24:00", allowed_activities: [residence]}
+  fair_trip:
+    is_temporary: true
+    flat_slots:
+      - {name: day, start: "00:00", end: "24:00", allowed_activities: [residence]}
+)");
+  CHECK_NOTHROW(ConfigLoader::loadSchedule(file.string()));
+}
+
 // ---------------------------------------------------------------------------
 // Distributions
 // ---------------------------------------------------------------------------
