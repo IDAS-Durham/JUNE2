@@ -76,12 +76,14 @@ class ActivityManager {
   void assignActivitiesFromSchedule(int time_slot_index, int day_type_idx,
                                     std::vector<PersonLocation>& locations);
 
-  // Scans backwards through an already-hopped schedule's flat_slots to find
-  // the last slot that produced a real venue (venue_id >= 0). Used to resolve
-  // a pin venue when the policy fires during a no_venue transit slot.
+  // Scans backwards through a hop's flat_slots to find the last slot that
+  // produced a real venue (venue_id >= 0). Used to resolve a pin venue when
+  // the policy fires during a no_venue transit slot. `hop` is the hop state
+  // as it stood when that slot ran, before advanceHoppedSchedule moved it on:
+  // the person's own hop is already cleared once the final slot has run.
   // Falls back to home residence if no prior overnight slot is found.
   std::pair<VenueId, SubsetIndex> findLastNonNullVenueOnHop(
-      const Person& person);
+      const Person& person, const ScheduleHop& hop);
 
  private:
   WorldState& world_;

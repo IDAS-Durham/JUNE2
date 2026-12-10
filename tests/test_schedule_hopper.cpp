@@ -748,3 +748,177 @@ TEST_CASE("back-scan pins the venue forward path assigned under per-day-type "
   // (venue 2) via empty participation falling through to the last activity.
   CHECK(locations[0].venue_id == 1);
 }
+
+// =============================================================================
+// Hop end: the final flat slot yields no venue while a PolicyManager is set
+// =============================================================================
+
+namespace {
+
+// activities: residence=0, lodge_a=1, no_venue=2, none=3, dead=4.
+// Venues: home=0, lodge_a=1. The person has lodge_a, and residence only if
+// with_residence.
+WorldState makeHopEndWorld(bool with_residence) {
+  WorldState world = TestWorldFactory::createMinimalWorld(1, 2);
+  world.activity_names = {"residence", "lodge_a", "no_venue", "none", "dead"};
+  world.venue_type_names = {"home", "guest_a"};
+  world.venues[0].type_id = 0;
+  world.venues[1].type_id = 1;
+  world.buildIndices();
+
+  Person& person = world.people[0];
+  person.activity_meta_start =
+      static_cast<uint32_t>(world.activity_meta.size());
+  person.activity_meta_count = with_residence ? 2 : 1;
+  if (with_residence) {
+    world.activity_meta.push_back(
+        {0, static_cast<uint32_t>(world.activity_venues.size()), 1});
+    world.activity_venues.push_back({0, 0});
+  }
+  world.activity_meta.push_back(
+      {1, static_cast<uint32_t>(world.activity_venues.size()), 1});
+  world.activity_venues.push_back({1, 0});
+  return world;
+}
+
+// Puts the person on a temporary hop over the given flat slots (one day type).
+Config makeHopEndConfig(WorldState& world,
+                        const std::vector<std::string>& slot_activities) {
+  ScheduleType temp_sched;
+  temp_sched.name = "temp_sched";
+  temp_sched.is_temporary = true;
+  for (size_t slot_index = 0; slot_index < slot_activities.size();
+       ++slot_index) {
+    TimeSlot slot;
+    slot.name = "slot_" + std::to_string(slot_index);
+    slot.allowed_activities = {slot_activities[slot_index]};
+    resolveSlotIndices(slot, world);
+    temp_sched.flat_slots.push_back(slot);
+  }
+  // Where the freeze moves the people it reaches.
+  ScheduleType freeze_sched;
+  freeze_sched.name = "freeze_sched";
+
+  Config config;
+  config.schedule.day_type_cycle = {"workday"};
+  config.schedule.day_type_names = {"workday"};
+  config.schedule.schedule_types.push_back(temp_sched);
+  config.schedule.schedule_types.push_back(freeze_sched);
+  config.schedule.default_schedule_type = "temp_sched";
+  config.resolve(world);
+
+  world.schedule_type_names = {"temp_sched", "freeze_sched"};
+  world.num_day_types = 1;
+  Person& person = world.people[0];
+  person.schedule_hop = ScheduleHop::begin(/*hop_idx=*/0, /*return_idx=*/-1);
+  person.schedule_computed = true;
+  person.schedule_type_id = 0;
+  return config;
+}
+
+// The hop as it stands just before its final slot runs.
+ScheduleHop finalSlotHop(int16_t slot_count) {
+  ScheduleHop hop = ScheduleHop::begin(/*hop_idx=*/0, /*return_idx=*/-1);
+  hop.temp_slot_progress = static_cast<int16_t>(slot_count - 1);
+  return hop;
+}
+
+// A sick person under a symptom freeze that fires on no_venue slots. Owns the
+// disease so it outlives the Infection.
+struct SickTravellerFreeze {
+  std::unique_ptr<Disease> disease;
+  std::unique_ptr<PolicyManager> policy_manager;
+
+  SickTravellerFreeze(WorldState& world, Person& person) {
+    TransmissionParams trans;
+    trans.mode = InfectiousnessMode::STAGE_DRIVEN;
+    trans.symptom_id_curves = {nullptr, std::make_shared<ConstantCurve>(1.0)};
+    std::vector<SymptomTag> symptom_tags = {{"healthy", -1, 0},
+                                            {"sick", 1, 1}};
+    DiseaseStageSettings stage_settings;
+    stage_settings.recovered_stages = {"healthy"};
+    TrajectoryDefinition trajectory;
+    trajectory.selection_key = "general";
+    trajectory.severity = 1.0;
+    trajectory.stages.push_back({"sick", {"constant", {{"value", 100.0}}}});
+    disease = std::make_unique<Disease>(
+        "TestDisease", symptom_tags, stage_settings,
+        std::vector<TrajectoryDefinition>{trajectory}, OutcomeRates{}, trans);
+
+    policy_manager = std::make_unique<PolicyManager>(world);
+    SymptomPolicy freeze;
+    freeze.name = "sick_traveller_freeze";
+    freeze.trigger_symptoms = {"sick"};
+    freeze.action.override_activities = {"no_venue"};
+    freeze.action.replacement_activity = "residence";
+    freeze.action.replacement_schedule = "freeze_sched";
+    freeze.action.compliance_rate = 1.0;
+    policy_manager->addSymptomPolicy(freeze);
+    policy_manager->resolveAll(*disease);
+
+    person.infection = std::make_unique<Infection>(
+        disease.get(), 0.0, &person, 42, kNoTransmissionContext, nullptr,
+        "guest_a", 0);
+    policy_test::importApplicable(*policy_manager, person, 1, PolicyMask{});
+  }
+};
+
+}  // namespace
+
+TEST_CASE("hop ending on a no-venue slot under a PolicyManager does not crash") {
+  // Regression: the final slot cleared the hop before the pin back-scan read
+  // it, so the scan indexed schedule_types[-1] and divided by zero. The freeze
+  // reaches only hopped people, so it leaves the person whose hop just ended.
+  WorldState world = makeHopEndWorld(/*with_residence=*/true);
+  Config config = makeHopEndConfig(world, {"lodge_a", "no_venue"});
+  SickTravellerFreeze freeze(world, world.people[0]);
+
+  ActivityManager manager(world, config);
+  manager.assignScheduleTypes();
+  manager.setPolicyManager(freeze.policy_manager.get());
+  manager.setCurrentTime(1.0);
+  manager.setCurrentDay(0);
+  std::vector<PersonLocation> locations(1);
+  manager.assignActivitiesFromSchedule(0, 0, locations);
+  CHECK(locations[0].venue_id == 1);
+  manager.assignActivitiesFromSchedule(1, 0, locations);
+
+  CHECK_FALSE(world.people[0].schedule_hop.isActive());
+  CHECK(locations[0].venue_id == -1);  // in transit as the hop ends
+}
+
+TEST_CASE("Pin Venue of a hop's final slot is the last venue on the hop") {
+  WorldState world = makeHopEndWorld(/*with_residence=*/true);
+  Config config = makeHopEndConfig(world, {"lodge_a", "no_venue"});
+  ActivityManager manager(world, config);
+  manager.setCurrentDay(0);
+
+  auto [venue, subset] =
+      manager.findLastNonNullVenueOnHop(world.people[0], finalSlotHop(2));
+
+  CHECK(venue == 1);  // lodge_a, from the earlier slot
+}
+
+TEST_CASE("Pin Venue of a hop with no venue on any slot is the residence") {
+  WorldState world = makeHopEndWorld(/*with_residence=*/true);
+  Config config = makeHopEndConfig(world, {"no_venue", "no_venue"});
+  ActivityManager manager(world, config);
+  manager.setCurrentDay(0);
+
+  auto [venue, subset] =
+      manager.findLastNonNullVenueOnHop(world.people[0], finalSlotHop(2));
+
+  CHECK(venue == 0);  // home
+}
+
+TEST_CASE("Pin Venue of a hop with no venue and no residence is none") {
+  WorldState world = makeHopEndWorld(/*with_residence=*/false);
+  Config config = makeHopEndConfig(world, {"no_venue", "no_venue"});
+  ActivityManager manager(world, config);
+  manager.setCurrentDay(0);
+
+  auto [venue, subset] =
+      manager.findLastNonNullVenueOnHop(world.people[0], finalSlotHop(2));
+
+  CHECK(venue == -1);
+}
