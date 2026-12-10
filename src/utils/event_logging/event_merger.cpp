@@ -8,6 +8,7 @@
 #include <map>
 #include <stdexcept>
 #include <thread>
+#include <unordered_set>
 
 #include "utils/event_logging/event_schemas.h"
 
@@ -241,6 +242,32 @@ MergeKind mergeKindOf(const std::string& path) {
   return MergeKind::kCopied;
 }
 
+// The field the merge deduplicates a lookup's rows on.
+const char* deduplicationKeyOf(const std::string& path) {
+  return path == "/lookups/venues" ? "venue_id" : "person_id";
+}
+
+// Distinct keys across every input's copy of the deduplicated lookup at
+// `path`: the rows the merge must keep. A rank file may repeat a key, as
+// each flush appends the people it saw.
+hsize_t countDistinctKeys(const std::vector<std::string>& input_files,
+                          const std::string& path) {
+  H5::CompType key_type(sizeof(int));
+  key_type.insertMember(deduplicationKeyOf(path), 0, H5::PredType::NATIVE_INT);
+  std::unordered_set<int> keys;
+  for (const auto& input : input_files) {
+    H5::H5File file(input, H5F_ACC_RDONLY);
+    if (H5Lexists(file.getId(), "/lookups", H5P_DEFAULT) <= 0 ||
+        H5Lexists(file.getId(), path.c_str(), H5P_DEFAULT) <= 0)
+      continue;
+    H5::DataSet dataset = file.openDataSet(path);
+    std::vector<int> values(dataset.getSpace().getSimpleExtentNpoints());
+    if (!values.empty()) dataset.read(values.data(), key_type);
+    keys.insert(values.begin(), values.end());
+  }
+  return keys.size();
+}
+
 }  // namespace
 
 bool mergedEventFileIsComplete(const std::vector<std::string>& input_files,
@@ -265,7 +292,7 @@ bool mergedEventFileIsComplete(const std::vector<std::string>& input_files,
           matches = merged == rows;
           break;
         case MergeKind::kDeduplicated:
-          matches = merged <= rows && (rows == 0 || merged > 0);
+          matches = merged == countDistinctKeys(input_files, path);
           break;
         case MergeKind::kCopied:
           break;

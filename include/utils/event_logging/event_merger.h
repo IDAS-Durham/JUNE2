@@ -212,8 +212,8 @@ void mergeEventFiles(const std::vector<std::string>& input_files,
 // True if every input file opens and `merged_file` holds what they hold:
 // - /events tables and the concatenated lookups: as many rows as the inputs
 //   together;
-// - the deduplicated lookups (people, venues, population summary): at least
-//   one row if the inputs have any, and no more than they have together;
+// - the deduplicated lookups (people, venues, population summary): one row
+//   per distinct key (person or venue id) across the inputs;
 // - everything else (/metadata, people properties, summary value tables):
 //   present.
 // mergeEventFiles throws on an input it cannot read; check this as well

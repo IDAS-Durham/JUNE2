@@ -541,6 +541,31 @@ TEST_CASE("a merge lacking the inputs' metadata or lookups is not complete") {
   }
 }
 
+TEST_CASE("a merge dropping a rank's people is not complete") {
+  ScopedTestFiles dir("june_merge_check");
+  // Writes a /lookups/people table holding only the person_id key.
+  const auto write_people = [&dir](const std::string& name,
+                                   const std::vector<int>& people) {
+    const std::string path = dir.path(name).string();
+    H5::H5File file(path, H5F_ACC_TRUNC);
+    file.createGroup("/lookups");
+    H5::CompType type(sizeof(int));
+    type.insertMember("person_id", 0, H5::PredType::NATIVE_INT);
+    hsize_t rows = people.size();
+    file.createDataSet("/lookups/people", type, H5::DataSpace(1, &rows))
+        .write(people.data(), type);
+    return path;
+  };
+  // Rank 0 saved person 2 in two flushes; person 2 is on both ranks.
+  const std::vector<std::string> rank_files = {
+      write_people("rank0.h5", {1, 2, 2}), write_people("rank1.h5", {2, 3})};
+
+  CHECK(mergedEventFileIsComplete(
+      rank_files, write_people("merged.h5", {1, 2, 3})));
+  CHECK_FALSE(mergedEventFileIsComplete(
+      rank_files, write_people("rank0_only.h5", {1, 2})));
+}
+
 TEST_CASE("a rank table that cannot be read fails the merge") {
   ScopedTestFiles dir("june_merge_check");
   auto rank_files = writeDeathFiles(dir, {2});
