@@ -123,7 +123,7 @@ output:
 | `output.save_person_activities_for` | Same choices for `/lookups/person_activities`. Default `none`. Was `save_person_activities`. |
 | `output.save_venue_lookup` | Write `/lookups/venues`. Default `true`. |
 | `output.save_population_summary` | Write `/lookups/population_summary`. Default `true`. |
-| `output.keep_rank_event_files` | MPI runs only. Each rank writes `simulation_events_rank<N>.h5`; rank 0 merges them into `simulation_events.h5`, checks every `/events` table has the rows of all rank files together, then deletes them. `true` keeps them. If the check fails they are kept and a warning printed. |
+| `output.keep_rank_event_files` | MPI runs only. Each rank writes `simulation_events_rank<N>.h5`; rank 0 merges them into `simulation_events.h5`, checks every `/events` table has the rows of all rank files together, then deletes them. `true` keeps them. If the check fails they are kept and the run stops with an error. |
 
 A small output for fitting, holding only deaths and hospital admissions:
 
