@@ -7,6 +7,7 @@
 #include "core/config.h"
 #include "core/types.h"
 #include "core/world_state.h"
+#include "event_type_names.h"
 #include "event_types.h"
 
 namespace june {
@@ -25,7 +26,13 @@ void saveToHDF5WithLookups(
 
 class EventLogger {
  public:
+  // Records every type in recordableEventTypeNames().
   EventLogger();
+  // Records only the named types (names from recordableEventTypeNames(); an
+  // unknown one throws std::invalid_argument). A log call for any other type
+  // is dropped. Coordinated encounters are always logged: their caller checks
+  // output.save_coordinated_encounters.
+  explicit EventLogger(const std::vector<std::string>& recorded_event_types);
 
   // Log events
   void logInfection(PersonId person_id, PersonId infector_id, VenueId venue_id,
@@ -140,8 +147,10 @@ class EventLogger {
     return coordinated_encounters_.size();
   }
 
-  // Helper: Get infected person IDs for the internal HDF5 writer.
-  std::unordered_set<PersonId> getInfectedPersonIds() const;
+  // The event people in the buffers: the person_id of every buffered event.
+  // Pair columns (infector_id, relationship and coordinated-encounter
+  // partners, follow host and follower) do not count.
+  std::unordered_set<PersonId> getEventPersonIds() const;
 
  private:
   friend void event_writer::saveToHDF5WithLookups(
@@ -163,6 +172,21 @@ class EventLogger {
   std::vector<TestEvent> tests_;
   std::vector<DrugCourseEvent> drug_courses_;
   std::vector<CampaignDayEvent> campaign_days_;
+
+  // Which event types are recorded; set once at construction.
+  bool record_infections_ = false;
+  bool record_symptom_changes_ = false;
+  bool record_deaths_ = false;
+  bool record_hospital_admissions_ = false;
+  bool record_icu_admissions_ = false;
+  bool record_hospital_discharges_ = false;
+  bool record_vaccinations_ = false;
+  bool record_relationships_ = false;
+  bool record_follows_ = false;
+  bool record_treated_paths_ = false;
+  bool record_tests_ = false;
+  bool record_drug_courses_ = false;
+  bool record_campaign_days_ = false;
 
   std::vector<size_t> scheduled_encounters_;  // per day type index
   std::vector<size_t> actual_encounters_;     // per day type index

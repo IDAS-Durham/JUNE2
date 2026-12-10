@@ -1,5 +1,6 @@
 #include <iostream>
 #include <map>
+#include <memory>
 #include <stdexcept>
 #include <unordered_set>
 
@@ -48,7 +49,9 @@ hsize_t mergeUniqueLookup(H5::H5File& out_file,
                           const std::string& dataset_path,
                           const H5::CompType& type, KeyFn key_fn,
                           OnUnique on_unique) {
-  if (input_files.empty()) return 0;
+  // A lookup no rank wrote (slim output) stays absent, not empty.
+  if (!event_merger_detail::anyInputHasDataset(input_files, dataset_path))
+    return 0;
 
   hsize_t initial_dims[1] = {0};
   hsize_t max_dims[1] = {H5S_UNLIMITED};

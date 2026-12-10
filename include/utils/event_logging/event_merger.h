@@ -75,6 +75,18 @@ hsize_t forEachDatasetChunk(const std::vector<std::string>& input_files,
   return total_count;
 }
 
+// True if any input file holds dataset `name`, even an empty one.
+inline bool anyInputHasDataset(const std::vector<std::string>& input_files,
+                               const std::string& name) {
+  bool found = false;
+  for (const auto& input_file : input_files) {
+    withInputFile(input_file,
+                  [&](H5::H5File& file) { found = pathExists(file, name); });
+    if (found) return true;
+  }
+  return false;
+}
+
 // Sum the record counts from dataset metadata without reading record data.
 inline hsize_t countDatasetRecords(
     const std::vector<std::string>& input_files, const std::string& name) {
@@ -135,23 +147,32 @@ void writeMergedDataset(OutputContainer& out_container,
   H5::DataSet out_ds =
       out_container.createDataSet(output_name, type, out_space, plist);
 
+  // An input that opened for counting but not for reading would leave rows
+  // at their fill value.
+  auto require_all_rows = [&](hsize_t rows_read) {
+    if (rows_read != total_count)
+      throw std::runtime_error("Merged " + input_name + " read " +
+                               std::to_string(rows_read) + " rows of " +
+                               std::to_string(total_count) + " expected");
+  };
+
   // Compressed datasets of fixed-size values go through the threaded writer
   if (plist.getLayout() == H5D_CHUNKED && !type.detectClass(H5T_VLEN) &&
       !(type.getClass() == H5T_STRING &&
         H5Tis_variable_str(type.getId()) > 0)) {
     DeflateChunkWriter writer(out_ds, type.getSize());
-    forEachDatasetChunk<T>(
+    require_all_rows(forEachDatasetChunk<T>(
         input_files, input_name, type,
         [&](const std::vector<T>& buffer, hsize_t count, hsize_t) {
           writer.append(buffer.data(), count);
         },
-        values_per_record);
+        values_per_record));
     writer.finish();
     return;
   }
 
   hsize_t current_out_offset = 0;
-  forEachDatasetChunk<T>(
+  require_all_rows(forEachDatasetChunk<T>(
       input_files, input_name, type,
       [&](const std::vector<T>& buffer, hsize_t count, hsize_t) {
         hsize_t count_h[1] = {count};
@@ -161,7 +182,7 @@ void writeMergedDataset(OutputContainer& out_container,
         out_ds.write(buffer.data(), type, mem_space, out_space);
         current_out_offset += count;
       },
-      values_per_record);
+      values_per_record));
 }
 
 // Template helper: merge records from multiple files in bounded chunks.
@@ -189,5 +210,17 @@ void mergePopulationNetworks(H5::H5File& out_file,
 
 void mergeEventFiles(const std::vector<std::string>& input_files,
                      const std::string& output_file);
+
+// True if every input file opens and `merged_file` holds what they hold:
+// - /events tables and the concatenated lookups: as many rows as the inputs
+//   together;
+// - the deduplicated lookups (people, venues, population summary): one row
+//   per distinct key (person or venue id) across the inputs;
+// - everything else (/metadata, people properties, summary value tables):
+//   present.
+// mergeEventFiles throws on an input it cannot read; check this as well
+// before deleting the inputs.
+bool mergedEventFileIsComplete(const std::vector<std::string>& input_files,
+                               const std::string& merged_file);
 
 }  // namespace june

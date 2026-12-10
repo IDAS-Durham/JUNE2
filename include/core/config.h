@@ -9,6 +9,7 @@
 
 #include "types.h"
 #include "utils/deterministic_rng.h"
+#include "utils/event_logging/event_type_names.h"
 
 namespace june {
 
@@ -786,8 +787,18 @@ struct SimulationConfig {
 
   // Output settings
   int stats_interval_days = 1;  // Output statistics every N days
-  std::string save_full_person_details = "infected_only";
-  std::string save_person_activities = "none";
+  // Event types to log and write; see recordableEventTypeNames(). Defaults to
+  // all of them.
+  std::vector<std::string> recorded_event_types = recordableEventTypeNames();
+  // Whom to save /lookups/people and /lookups/person_activities rows for:
+  // "none", "all" or "event_people": the subject (person_id) of at least one
+  // recorded event; pair columns such as infector_id do not count.
+  std::string save_full_person_details_for = "event_people";
+  std::string save_person_activities_for = "none";
+  bool save_venue_lookup = true;
+  // MPI runs: keep the per-rank event files after they are merged. By default
+  // they are deleted once the merged file is checked to hold all their rows.
+  bool keep_rank_event_files = false;
   int compression_level = 6;
   int flush_interval_days = 0;  // 0 = only at the end
   int max_event_buffer_size = 100000;

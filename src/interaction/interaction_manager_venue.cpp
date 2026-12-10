@@ -335,7 +335,7 @@ void InteractionManager::applyVenueInfection(
     // Visitor infection - queue for home rank. The home rank logs the
     // InfectionEvent after applying the pending infection, so /lookups/people
     // (built from world.people on the home rank, filtered by
-    // getInfectedPersonIds()) includes the infectee.
+    // getEventPersonIds()) includes the infectee.
     PendingInfection pending;
     pending.person_id = susceptible_id;
     pending.infector_id = infector_id;

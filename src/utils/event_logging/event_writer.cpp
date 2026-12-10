@@ -58,6 +58,24 @@ void writeHospitalDischargeEvents(
       });
 }
 
+// The /events tables this run records, in config order, coordinated encounters
+// last. Written once, and written even when empty: a listed type with no table
+// had zero events, an unlisted one is unknown.
+void writeRecordedEventTypes(H5::Group& registries_group,
+                             const std::vector<std::string>& recorded) {
+  const char* name = "recorded_event_types";
+  if (H5Lexists(registries_group.getId(), name, H5P_DEFAULT) > 0) return;
+  if (!recorded.empty()) {
+    event_writer_detail::writeStringDataset(registries_group, name, recorded,
+                                            false);
+    return;
+  }
+  hsize_t no_rows[1] = {0};
+  registries_group.createDataSet(name,
+                                 H5::StrType(H5::PredType::C_S1, H5T_VARIABLE),
+                                 H5::DataSpace(1, no_rows));
+}
+
 }  // namespace
 
 void saveToHDF5WithLookups(
@@ -124,7 +142,7 @@ void saveToHDF5WithLookups(
     // Always write lookups and metadata at the end, even if file exists
     event_writer_detail::openOrCreateGroup(file, "/lookups");
 
-    if (config.simulation.save_full_person_details != "none") {
+    if (config.simulation.save_full_person_details_for != "none") {
       writePersonLookupTable(file, world, config, person_ids_filter, exists);
     }
     if (config.simulation.save_population_summary && !exists) {
@@ -132,10 +150,10 @@ void saveToHDF5WithLookups(
       writePopulationSummary(file, world, config);
       writePopulationNetworks(file, world, config);
     }
-    if (!exists) {
+    if (config.simulation.save_venue_lookup && !exists) {
       writeVenueLookupTable(file, world, config);
     }
-    if (config.simulation.save_person_activities != "none") {
+    if (config.simulation.save_person_activities_for != "none") {
       writePersonActivitiesTable(file, world, config, person_ids_filter,
                                  exists);
     }
@@ -145,6 +163,13 @@ void saveToHDF5WithLookups(
     H5::Group registries_group =
         event_writer_detail::openOrCreateGroup(metadata_group, "registries");
 
+    // Coordinated encounters have their own switch, but a reader of the file
+    // needs them listed with the rest.
+    std::vector<std::string> tables_in_file =
+        config.simulation.recorded_event_types;
+    if (config.simulation.save_coordinated_encounters)
+      tables_in_file.push_back(kCoordinatedEncountersTableName);
+    writeRecordedEventTypes(registries_group, tables_in_file);
     event_writer_detail::writeStringDataset(registries_group, "encounter_types",
                                             world.encounter_type_names, false);
     event_writer_detail::writeStringDataset(registries_group, "activities",

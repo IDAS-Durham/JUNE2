@@ -5,8 +5,10 @@
 #include <algorithm>
 #include <filesystem>
 #include <iostream>
+#include <map>
 #include <stdexcept>
 #include <thread>
+#include <unordered_set>
 
 #include "utils/event_logging/event_schemas.h"
 
@@ -158,7 +160,8 @@ void mergeEventFiles(const std::vector<std::string>& input_files,
     event_merger_detail::mergeProfileAssignments(out_file, input_files);
     event_merger_detail::mergePopulationNetworks(out_file, input_files);
 
-    // Copy metadata (registries) from first input file
+    // Copy metadata (registries) from the first input file. Without them the
+    // merged ids cannot be decoded, so a failed copy fails the merge.
     if (!input_files.empty()) {
       event_merger_detail::withInputFile(
           input_files[0], [&](H5::H5File& first_file) {
@@ -183,6 +186,131 @@ void mergeEventFiles(const std::vector<std::string>& input_files,
     std::filesystem::remove(output_file);
     throw;
   }
+}
+
+namespace {
+
+// Rows of every dataset under /events, /lookups and /metadata in `filename`,
+// by full path. Throws if the file does not exist or is not HDF5.
+std::map<std::string, hsize_t> datasetRowCounts(const std::string& filename) {
+  if (!std::filesystem::exists(filename) || H5Fis_hdf5(filename.c_str()) <= 0)
+    throw std::runtime_error("not an HDF5 file: " + filename);
+  H5::H5File file(filename, H5F_ACC_RDONLY);
+  std::map<std::string, hsize_t> row_counts;
+  std::vector<std::string> groups_to_visit;
+  for (const char* top : {"/events", "/lookups", "/metadata"})
+    if (H5Lexists(file.getId(), top, H5P_DEFAULT) > 0)
+      groups_to_visit.push_back(top);
+  while (!groups_to_visit.empty()) {
+    const std::string group_path = groups_to_visit.back();
+    groups_to_visit.pop_back();
+    H5::Group group = file.openGroup(group_path);
+    for (hsize_t index = 0; index < group.getNumObjs(); ++index) {
+      const std::string path = group_path + "/" + group.getObjnameByIdx(index);
+      if (group.getObjTypeByIdx(index) == H5G_GROUP) {
+        groups_to_visit.push_back(path);
+      } else if (group.getObjTypeByIdx(index) == H5G_DATASET) {
+        H5::DataSpace space = file.openDataSet(path).getSpace();
+        hsize_t rows = 1;  // a scalar dataset holds one value
+        if (space.getSimpleExtentNdims() > 0) {
+          std::vector<hsize_t> dims(space.getSimpleExtentNdims());
+          space.getSimpleExtentDims(dims.data());
+          rows = dims[0];
+        }
+        row_counts[path] = rows;
+      }
+    }
+  }
+  return row_counts;
+}
+
+bool startsWith(const std::string& text, const std::string& prefix) {
+  return text.compare(0, prefix.size(), prefix) == 0;
+}
+
+// How the merge builds a dataset, and so what the check expects of it.
+enum class MergeKind { kConcatenated, kDeduplicated, kCopied };
+
+MergeKind mergeKindOf(const std::string& path) {
+  if (path == "/lookups/people" || path == "/lookups/venues" ||
+      path == "/lookups/population_summary")
+    return MergeKind::kDeduplicated;
+  if (startsWith(path, "/events/") || path == "/lookups/person_activities" ||
+      startsWith(path, "/lookups/profile_assignments/") ||
+      startsWith(path, "/lookups/population_networks/"))
+    return MergeKind::kConcatenated;
+  return MergeKind::kCopied;
+}
+
+// The field the merge deduplicates a lookup's rows on.
+const char* deduplicationKeyOf(const std::string& path) {
+  return path == "/lookups/venues" ? "venue_id" : "person_id";
+}
+
+// Distinct keys across every input's copy of the deduplicated lookup at
+// `path`: the rows the merge must keep. A rank file may repeat a key, as
+// each flush appends the people it saw.
+hsize_t countDistinctKeys(const std::vector<std::string>& input_files,
+                          const std::string& path) {
+  H5::CompType key_type(sizeof(int));
+  key_type.insertMember(deduplicationKeyOf(path), 0, H5::PredType::NATIVE_INT);
+  std::unordered_set<int> keys;
+  for (const auto& input : input_files) {
+    H5::H5File file(input, H5F_ACC_RDONLY);
+    if (H5Lexists(file.getId(), "/lookups", H5P_DEFAULT) <= 0 ||
+        H5Lexists(file.getId(), path.c_str(), H5P_DEFAULT) <= 0)
+      continue;
+    H5::DataSet dataset = file.openDataSet(path);
+    std::vector<int> values(dataset.getSpace().getSimpleExtentNpoints());
+    if (!values.empty()) dataset.read(values.data(), key_type);
+    keys.insert(values.begin(), values.end());
+  }
+  return keys.size();
+}
+
+}  // namespace
+
+bool mergedEventFileIsComplete(const std::vector<std::string>& input_files,
+                               const std::string& merged_file) {
+  try {
+    std::map<std::string, hsize_t> input_rows;
+    for (const auto& input : input_files)
+      for (const auto& [path, rows] : datasetRowCounts(input))
+        input_rows[path] += rows;
+
+    const auto merged_rows = datasetRowCounts(merged_file);
+    for (const auto& [path, rows] : input_rows) {
+      const auto found = merged_rows.find(path);
+      if (found == merged_rows.end()) {
+        std::cerr << "Merged file lacks " << path << "." << std::endl;
+        return false;
+      }
+      const hsize_t merged = found->second;
+      bool matches = true;
+      switch (mergeKindOf(path)) {
+        case MergeKind::kConcatenated:
+          matches = merged == rows;
+          break;
+        case MergeKind::kDeduplicated:
+          matches = merged == countDistinctKeys(input_files, path);
+          break;
+        case MergeKind::kCopied:
+          break;
+      }
+      if (!matches) {
+        std::cerr << "Merged " << path << " has " << merged
+                  << " rows; the inputs have " << rows << "." << std::endl;
+        return false;
+      }
+    }
+    return true;
+  } catch (const std::exception& e) {
+    std::cerr << "Could not check merged event file: " << e.what() << std::endl;
+  } catch (const H5::Exception& e) {
+    std::cerr << "Could not check merged event file: " << e.getDetailMsg()
+              << std::endl;
+  }
+  return false;
 }
 
 }  // namespace june

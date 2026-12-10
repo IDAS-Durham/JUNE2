@@ -49,9 +49,9 @@ verbose: true
 
 output:
     stats_interval_days: 1
-    # "none", "all" or "infected_only" for the two lookup tables below.
-    save_full_person_details: infected_only
-    save_person_activities: infected_only
+    # "none", "all" or "event_people" for the two lookup tables below.
+    save_full_person_details_for: event_people
+    save_person_activities_for: event_people
     compression_level: 6
     flush_interval_days: 7
     max_event_buffer_size: 100000
