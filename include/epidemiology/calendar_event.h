@@ -79,9 +79,9 @@ class CalendarEventManager {
 
   // What one event did on the last triggerEventsForDay call, on this rank only.
   // All counts are integers so a sum across ranks does not depend on the rank
-  // count. `in_catchment` is everyone the rule's geo units hold, `passed_filters`
-  // those who also pass the attendee filters; each of those lands in exactly
-  // one of already_hopping, refused or hopping.
+  // count. `in_catchment` is everyone the rule's geo units hold,
+  // `passed_filters` those who also pass the attendee filters; each of those
+  // lands in exactly one of already_hopping, refused or hopping.
   struct EventDayCounts {
     int32_t calendar_event_id = -1;
     int32_t catchment_rule_id = -1;
@@ -113,15 +113,18 @@ class CalendarEventManager {
           catchment_rules,
       const std::string& rules_source) const;
 
-  // Every activity an event's schedule offers through a hosting_geo_unit rule
-  // must have a venue in the event's hosting geo unit; otherwise attendees
-  // would hop to no venue. Throws naming each such event, schedule, activity,
-  // geo unit and venue type. Events hosted at a geo unit not in the world
-  // (a regional cut of a larger world) are skipped. Call after
-  // allocator.precomputeAllPools.
-  void checkHostingVenues(const std::vector<ScheduleType>& schedule_types,
-                          OnTheFlyVenueAllocator& allocator,
-                          const WorldState& world) const;
+  // Where an event's schedule offers an activity through a hosting_geo_unit
+  // rule but the hosting geo unit has no venue for it, every attendee on this
+  // rank must have another venue in that slot: their own, or that of another
+  // activity the slot lists. Throws otherwise, naming each such event,
+  // schedule, slot, activity, geo unit and venue type. Events hosted at a geo
+  // unit not in the world (a regional cut of a larger world) are skipped. Call
+  // after allocator.precomputeAllPools.
+  void checkHostingVenues(
+      const std::vector<ScheduleType>& schedule_types,
+      const std::unordered_map<int32_t, std::vector<GeoUnitId>>&
+          catchment_rules,
+      OnTheFlyVenueAllocator& allocator, const WorldState& world) const;
 
   // Distinct hosting geo units across all events (dups harmless). Used by the
   // halo prototype to precompute hosting-strategy OTF pools.

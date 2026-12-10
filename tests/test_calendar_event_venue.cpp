@@ -355,7 +355,9 @@ activity_rules:
 namespace {
 
 // Geo unit 0 holds one guest house; geo unit 1 holds none. Schedule 1 lodges
-// at a fair through a hosting rule; schedule 2 only goes home.
+// at a fair through a hosting rule; schedule 2 only goes home; schedule 3
+// lodges or goes home. Two people live in geo unit 0, with no venues of their
+// own until giveVenue.
 struct HostingCheckFixture {
   WorldState world;
   std::vector<ScheduleType> schedule_types;
@@ -379,6 +381,11 @@ HostingCheckFixture buildHostingCheckFixture() {
   guest_house.geo_unit_id = 0;
   world.venues.push_back(guest_house);
   world.activity_names = {"residence", "fair_lodging", "none", "dead"};
+  for (PersonId id : {0, 1}) {
+    Person& person = world.people.emplace_back();
+    person.id = id;
+    person.geo_unit_id = 0;
+  }
   world.buildIndices();
 
   auto oneSlotSchedule = [](const std::string& name,
@@ -396,7 +403,8 @@ HostingCheckFixture buildHostingCheckFixture() {
   regular.name = "regular";
   std::vector<ScheduleType> schedule_types = {
       regular, oneSlotSchedule("fair_lodging_trip", {"fair_lodging"}),
-      oneSlotSchedule("home_trip", {"residence"})};
+      oneSlotSchedule("home_trip", {"residence"}),
+      oneSlotSchedule("lodging_or_home_trip", {"fair_lodging", "residence"})};
 
   static constexpr std::string_view kHostingYaml = R"(
 rules:
@@ -421,13 +429,27 @@ CalendarEvent eventAt(GeoUnitId hosting_geo_unit_id,
   return event;
 }
 
+// Gives a person the guest house as their own venue for `activity`.
+void giveVenue(WorldState& world, size_t person_idx,
+               const std::string& activity) {
+  Person::ActivityMeta meta;
+  meta.activity_index = static_cast<int16_t>(world.getActivityIndex(activity));
+  meta.venue_start = static_cast<uint32_t>(world.activity_venues.size());
+  meta.venue_count = 1;
+  world.people[person_idx].activity_meta_start =
+      static_cast<uint32_t>(world.activity_meta.size());
+  world.people[person_idx].activity_meta_count = 1;
+  world.activity_meta.push_back(meta);
+  world.activity_venues.push_back({10, 0});
+}
+
 // Runs the check as the simulator does: after the pools are precomputed.
 void checkHosting(HostingCheckFixture& fixture, const CalendarEvent& event) {
   CalendarEventManager manager({{}, {}, {}, {event}});
   fixture.allocator.precomputeAllPools(fixture.world,
                                        manager.hostingGeoUnits());
-  manager.checkHostingVenues(fixture.schedule_types, fixture.allocator,
-                             fixture.world);
+  manager.checkHostingVenues(fixture.schedule_types, {{0, {0}}},
+                             fixture.allocator, fixture.world);
 }
 
 }  // namespace
@@ -436,7 +458,7 @@ TEST_CASE("an event held where its hosting activity has no venue is rejected") {
   const CalendarEvent event = eventAt(1, 1);
   for (const char* expected :
        {"calendar event 7", "day 3", "'fair_lodging_trip'", "'fair_lodging'",
-        "geo unit 1", "'guest_house'"}) {
+        "geo unit 1", "'guest_house'", "slot 'slot'"}) {
     CAPTURE(expected);
     auto fresh = buildHostingCheckFixture();
     CHECK_THROWS_WITH_AS(checkHosting(fresh, event),
@@ -452,6 +474,41 @@ TEST_CASE("an event held where its hosting activity has a venue passes") {
 TEST_CASE("an event whose schedule has no hosting activity passes anywhere") {
   auto fixture = buildHostingCheckFixture();
   CHECK_NOTHROW(checkHosting(fixture, eventAt(1, 2)));
+}
+
+TEST_CASE("an empty hosting pool passes when attendees have their own venues") {
+  auto fixture = buildHostingCheckFixture();
+  giveVenue(fixture.world, 0, "fair_lodging");
+  giveVenue(fixture.world, 1, "fair_lodging");
+  CHECK_NOTHROW(checkHosting(fixture, eventAt(1, 1)));
+}
+
+TEST_CASE("an empty hosting pool passes when the slot's other activity serves") {
+  auto fixture = buildHostingCheckFixture();
+  giveVenue(fixture.world, 0, "residence");
+  giveVenue(fixture.world, 1, "residence");
+  CHECK_NOTHROW(checkHosting(fixture, eventAt(1, 3)));
+}
+
+TEST_CASE("an empty hosting pool is rejected if one attendee has no fallback") {
+  auto fixture = buildHostingCheckFixture();
+  giveVenue(fixture.world, 0, "residence");
+  CHECK_THROWS_AS(checkHosting(fixture, eventAt(1, 3)), std::runtime_error);
+}
+
+// Home does not count unless the slot lists it.
+TEST_CASE("an empty hosting pool is rejected if only an unlisted home is left") {
+  auto fixture = buildHostingCheckFixture();
+  giveVenue(fixture.world, 0, "residence");
+  giveVenue(fixture.world, 1, "residence");
+  CHECK_THROWS_AS(checkHosting(fixture, eventAt(1, 1)), std::runtime_error);
+}
+
+TEST_CASE("an empty hosting pool passes when the event reaches no one") {
+  auto fixture = buildHostingCheckFixture();
+  CalendarEvent event = eventAt(1, 1);
+  event.catchment_rule_id = 5;
+  CHECK_NOTHROW(checkHosting(fixture, event));
 }
 
 // Events hosted outside the loaded world (a regional cut of a larger world)
