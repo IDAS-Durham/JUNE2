@@ -1051,7 +1051,7 @@ TEST_CASE(
   CHECK(current_has_units);
   const auto states = before.pm.triggerStates();
   REQUIRE(states.size() == 1);
-  CHECK(states[0].voluntary);
+  CHECK(states[0].form == PolicyManager::TriggerForm::Response);
 
   Responding after(makeSchoolWorld(shape), text);
   after.pm.observedMetrics().restoreSnapshot(metrics);

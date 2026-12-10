@@ -524,12 +524,12 @@ std::vector<PolicyManager::TriggerState> readStoredTriggers(
       readVec<int64_t>(f, "/policy_triggers/state", H5::PredType::NATIVE_INT64);
   const auto scopes = readVec<int64_t>(f, "/policy_triggers/scopes",
                                        H5::PredType::NATIVE_INT64);
-  const auto voluntary = readVec<int64_t>(f, "/policy_triggers/voluntary",
-                                          H5::PredType::NATIVE_INT64);
+  const auto forms =
+      readVec<int64_t>(f, "/policy_triggers/forms", H5::PredType::NATIVE_INT64);
   const auto rows = readVec<int64_t>(f, "/policy_triggers/unit_rows",
                                      H5::PredType::NATIVE_INT64);
   if (state.size() != 3 * keys.size() || scopes.size() != keys.size() ||
-      voluntary.size() != keys.size() || rows.size() % 5 != 0) {
+      forms.size() != keys.size() || rows.size() % 5 != 0) {
     throw std::runtime_error(
         "restoreFromCheckpoint: policy_triggers arrays differ in length in " +
         (cp / "state.h5").string());
@@ -539,7 +539,7 @@ std::vector<PolicyManager::TriggerState> readStoredTriggers(
     out[i].key = keys[i];
     out[i].cell = {state[3 * i] != 0, state[3 * i + 1], state[3 * i + 2]};
     out[i].scope = static_cast<MetricScope>(scopes[i]);
-    out[i].voluntary = voluntary[i] != 0;
+    out[i].form = static_cast<PolicyManager::TriggerForm>(forms[i]);
   }
   for (size_t r = 0; r < rows.size(); r += 5) {
     if (rows[r] < 0 || static_cast<size_t>(rows[r]) >= keys.size()) {

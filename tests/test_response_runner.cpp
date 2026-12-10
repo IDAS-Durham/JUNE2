@@ -539,6 +539,28 @@ TEST_CASE("Response - a request is checked when it is served") {
   CHECK(s.world.people[0].drug_courses->courses.size() == 1);
 }
 
+TEST_CASE("Response - every course started is logged once, a blocked one never") {
+  Setup s(2);
+  // Two regimens of one drug, both asked for the same people the same day
+  s.build({regimen("first", 0, 0, 0, 5), regimen("second", 0, 1, 0, 5)}, {},
+          {response("a", {s.id("mild")}, {gate(1.0)}, 1, 0, 0, 0),
+           response("b", {s.id("mild")}, {gate(1.0)}, 2, 0, 0, 1)});
+  s.world.people[1].infection = s.infect(s.world.people[1], "plain", 3.0);
+  triggerAll(s, {0, 1}, 5);
+  s.runner->runDailyPass(5);
+  const auto& rows = s.logger.getDrugCourseEvents();
+  REQUIRE(rows.size() == 2);  // "b" is blocked by the course "a" started
+  CHECK(s.stats(0).courses_started + s.stats(1).courses_started == 2);
+  CHECK(s.stats(1).blocked_by_course == 2);
+  for (const auto& row : rows) {
+    CHECK(row.start_time == 6.0);  // the day after the response gave it
+    CHECK(row.drug_id == 0);
+    CHECK(row.regimen_id == 0);
+    CHECK(row.response_id == 0);
+    CHECK(row.infected == (row.person_id == 1 ? 1 : 0));
+  }
+}
+
 TEST_CASE("Response - a dead person's request is dropped and counted") {
   Setup s(1);
   s.build({regimen("course", 0, 0, 0, 5)}, {},

@@ -22,7 +22,7 @@ void logOneOfEach(EventLogger& logger) {
   logger.logVaccination(1, "pfizer", 0, 0.5);
   logger.logRelationship(1, 2, 0.5, 1.5, "partner");
   logger.logFollow(1, 2, 0.5, 0, 0);
-  logger.logTreatedPath(1, 0, 0, 0.5, 0, 0, 0);
+  logger.logTreatedPath(1, 0, 0, 0.5, 0, 0, 0, 0);
   logger.logTest(1, 0, 0, 0.5, 1.0, true, true, true);
   logger.logCampaignDay(0, 0, 0, 10, 5, 1, 5, 5);
   logger.logCoordinatedEncounter(1, 2, 0.5, 0, 0, 7);
@@ -75,7 +75,7 @@ TEST_CASE("Event people are the person_id subjects of recorded events") {
   logger.logInfection(infected, infector, 0, 0.5, 0, TransmissionRecord{});
   logger.logVaccination(vaccinated, "pfizer", 0, 0.5);
   logger.logTest(tested, 0, 0, 0.5, 1.0, false, false, true);
-  logger.logTreatedPath(treated, 0, 0, 0.5, 0, 0, 0);
+  logger.logTreatedPath(treated, 0, 0, 0.5, 0, 0, 0, 0);
   logger.logDeath(died, 0, 0.5);
   logger.logHospitalAdmission(admitted, 0, 0.5, "severe");
   logger.logICUAdmission(icu_patient, 0, 0.5);

@@ -4,6 +4,7 @@
 #include <cstring>
 #include <iostream>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "core/config.h"
 #include "core/world_state.h"
@@ -29,14 +30,11 @@ void RuntimeGroupAllocator::allocateForSlot(
     double current_simulation_time, double delta_hours,
     const std::vector<PersonLocation>& locations) {
   // Clear group assignments from the previous slot.
-  group_by_vid_pid_.clear();
   num_groups_by_venue_.clear();
-  windows_by_vid_pid_.clear();
-  f_presence_by_vid_pid_.clear();
-  subset_by_vid_pid_.clear();
   venue_type_by_vid_.clear();
   riders_by_venue_.clear();
-  legs_by_person_.clear();
+  leg_pids_.clear();
+  leg_vids_.clear();
 
   if (venue_type_mask_ == 0) return;  // feature off; zero overhead
 
@@ -211,42 +209,30 @@ void RuntimeGroupAllocator::allocateForSlot(
 #endif
 
   // -------------------------------------------------------------------------
-  // Phase 3: decode the global 5-int-per-leg stream, group by venue,
-  // canonical-sort, deal into groups. Also populates windows_by_vid_pid_ and
-  // f_presence_by_vid_pid_ from the broadcast float bytes (every rank sees
-  // identical windows + f_p for the same rider, required for MPI determinism
-  // on cross-LGU venues).
+  // Phase 3: decode the global 7-int-per-leg stream into one rider list per
+  // venue, then canonical-sort and deal into groups. Windows and f_p come from
+  // the broadcast float bytes, so every rank sees identical values for the
+  // same rider (required for MPI determinism on cross-LGU venues).
   // -------------------------------------------------------------------------
-  std::unordered_map<VenueId, std::vector<PersonId>> riders_by_venue;
-  windows_by_vid_pid_.reserve(global_packed.size() / 7);
-  f_presence_by_vid_pid_.reserve(global_packed.size() / 7);
-  subset_by_vid_pid_.reserve(global_packed.size() / 7);
   for (size_t i = 0; i + 6 < global_packed.size(); i += 7) {
     VenueId v = static_cast<VenueId>(global_packed[i]);
-    PersonId p = static_cast<PersonId>(global_packed[i + 1]);
-    SubsetIndex sub = static_cast<SubsetIndex>(global_packed[i + 2]);
+    Rider rider{static_cast<PersonId>(global_packed[i + 1]),
+                static_cast<SubsetIndex>(global_packed[i + 2]),
+                0,
+                {},
+                0.0f};
     venue_type_by_vid_[v] = static_cast<uint8_t>(global_packed[i + 3]);
-    float eb, ea, fp;
-    std::memcpy(&eb, &global_packed[i + 4], sizeof(float));
-    std::memcpy(&ea, &global_packed[i + 5], sizeof(float));
-    std::memcpy(&fp, &global_packed[i + 6], sizeof(float));
-    riders_by_venue[v].push_back(p);
-    const uint64_t key =
-        (static_cast<uint64_t>(v) << 32) | static_cast<uint64_t>(p);
-    windows_by_vid_pid_[key] = EffectiveWindow{eb, ea};
-    f_presence_by_vid_pid_[key] = fp;
-    subset_by_vid_pid_[key] = sub;
+    std::memcpy(&rider.window.eff_board, &global_packed[i + 4], sizeof(float));
+    std::memcpy(&rider.window.eff_alight, &global_packed[i + 5], sizeof(float));
+    std::memcpy(&rider.f_presence, &global_packed[i + 6], sizeof(float));
+    riders_by_venue_[v].push_back(rider);
   }
 
-  // (venue_id, person_id) → group. The same person on multiple venues gets a
-  // separate group per venue (multi-leg). For local riders we then look this
-  // up by their leg's (vid, pid) to populate group_by_av_idx_.
-  // group_by_vid_pid_ is a member so the FOI loop (which only has
-  // InteractionMember = {pid, ...}) can look up groups without the flat av_idx.
-  group_by_vid_pid_.reserve(global_packed.size() / 7);
-  num_groups_by_venue_.reserve(riders_by_venue.size());
+  num_groups_by_venue_.reserve(riders_by_venue_.size());
+  size_t total_global_pairs = global_packed.size() / 7;
+  std::vector<std::pair<uint64_t, Rider>> dealt;
 
-  for (auto& [vid, riders] : riders_by_venue) {
+  for (auto& [vid, riders] : riders_by_venue_) {
     const uint8_t vt = venue_type_by_vid_.at(vid);
     const int tgs = config_.simulation.partial_presence.getTargetGroupSize(vt);
     if (tgs <= 0)
@@ -259,40 +245,46 @@ void RuntimeGroupAllocator::allocateForSlot(
     // Canonical shuffle: sort by hash(seed, slot_minutes, vid, pid). Same
     // hash on every rank → same order → same group assignments. PersonId as
     // a deterministic tiebreaker on the (vanishingly rare) hash collision.
-    auto hash_key = [&](PersonId pid) {
-      return mix_seed(
-          mix_seed(base_seed, slot_minutes, static_cast<uint64_t>(vid)),
-          static_cast<uint64_t>(pid));
-    };
-    std::sort(riders.begin(), riders.end(), [&](PersonId a, PersonId b) {
-      uint64_t ha = hash_key(a), hb = hash_key(b);
-      if (ha != hb) return ha < hb;
-      return a < b;
-    });
+    const uint64_t line_seed =
+        mix_seed(base_seed, slot_minutes, static_cast<uint64_t>(vid));
+    dealt.clear();
+    for (const Rider& r : riders)
+      dealt.emplace_back(mix_seed(line_seed, static_cast<uint64_t>(r.pid)), r);
+    std::stable_sort(dealt.begin(), dealt.end(),
+                     [](const auto& a, const auto& b) {
+                       if (a.first != b.first) return a.first < b.first;
+                       return a.second.pid < b.second.pid;
+                     });
 
     const int num_groups =
-        std::max(1, static_cast<int>((riders.size() + tgs - 1) / tgs));
+        std::max(1, static_cast<int>((dealt.size() + tgs - 1) / tgs));
     num_groups_by_venue_[vid] = static_cast<uint16_t>(num_groups);
 
-    for (size_t pos = 0; pos < riders.size(); ++pos) {
-      const PersonId pid = riders[pos];
-      const uint16_t group = static_cast<uint16_t>(pos % num_groups);
-      const uint64_t key =
-          (static_cast<uint64_t>(vid) << 32) | static_cast<uint64_t>(pid);
-      group_by_vid_pid_[key] = group;
+    // A person listed twice on one line keeps their last entry.
+    riders.clear();
+    for (size_t pos = 0; pos < dealt.size(); ++pos) {
+      if (pos + 1 < dealt.size() &&
+          dealt[pos + 1].second.pid == dealt[pos].second.pid)
+        continue;
+      Rider r = dealt[pos].second;
+      r.group = static_cast<uint16_t>(pos % num_groups);
+      riders.push_back(r);
     }
+    // Every rank then walks each line's riders in the same order and
+    // accumulates its FOI in the same sequence, which is what keeps the
+    // floating-point sums identical.
+    std::sort(riders.begin(), riders.end(),
+              [](const Rider& a, const Rider& b) { return a.pid < b.pid; });
   }
 
   // -------------------------------------------------------------------------
-  // Phase 4: turn the (venue, person) maps into the membership lists the FOI
-  // walks.
+  // Phase 4: the person -> lines index.
   // -------------------------------------------------------------------------
-  reindexRiders();
+  reindexLegs();
 
   // One-time visibility on first non-empty slot.
   static bool printed_first = false;
-  if (!printed_first && !riders_by_venue.empty()) {
-    size_t total_global_pairs = 0;
+  if (!printed_first && !riders_by_venue_.empty()) {
     size_t max_groups = 0;
     size_t multi_leg_local = 0;
     {
@@ -301,18 +293,11 @@ void RuntimeGroupAllocator::allocateForSlot(
       for (auto& kv : per_pid)
         if (kv.second > 1) multi_leg_local++;
     }
-    for (const auto& kv : riders_by_venue) {
-      total_global_pairs += kv.second.size();
-      const int tgs = config_.simulation.partial_presence.getTargetGroupSize(
-          venue_type_by_vid_.at(kv.first));
-      if (tgs > 0) {
-        size_t nb = std::max<size_t>(1, (kv.second.size() + tgs - 1) / tgs);
-        max_groups = std::max(max_groups, nb);
-      }
-    }
+    for (const auto& kv : num_groups_by_venue_)
+      max_groups = std::max<size_t>(max_groups, kv.second);
     std::cout << "[RuntimeGroupAllocator] first active slot: time_slot_index="
               << time_slot_index << " day_type=" << day_type_idx
-              << " partial-presence venues=" << riders_by_venue.size()
+              << " partial-presence venues=" << riders_by_venue_.size()
               << " global_legs=" << total_global_pairs
               << " local_legs=" << local_legs.size()
               << " local_multi_leg_riders=" << multi_leg_local
@@ -336,30 +321,23 @@ bool RuntimeGroupAllocator::isPartialPresenceVenue(VenueId venue_id) const {
   return vt < 64 && ((venue_type_mask_ >> vt) & 1ULL) != 0;
 }
 
-void RuntimeGroupAllocator::reindexRiders() {
-  riders_by_venue_.clear();
-  legs_by_person_.clear();
-  riders_by_venue_.reserve(num_groups_by_venue_.size());
+void RuntimeGroupAllocator::reindexLegs() {
+  std::vector<uint64_t> keys;
+  size_t total = 0;
+  for (const auto& [vid, riders] : riders_by_venue_) total += riders.size();
+  keys.reserve(total);
+  for (const auto& [vid, riders] : riders_by_venue_)
+    for (const Rider& r : riders)
+      keys.push_back((static_cast<uint64_t>(r.pid) << 32) |
+                     static_cast<uint64_t>(vid));
+  std::sort(keys.begin(), keys.end());
 
-  for (const auto& [key, group] : group_by_vid_pid_) {
-    const VenueId vid = static_cast<VenueId>(key >> 32);
-    const PersonId pid = static_cast<PersonId>(key & 0xFFFFFFFFull);
-    auto sub_it = subset_by_vid_pid_.find(key);
-    if (sub_it == subset_by_vid_pid_.end())
-      throw std::runtime_error(
-          "RuntimeGroupAllocator: rider " + std::to_string(pid) + " on venue " +
-          std::to_string(vid) + " has a group but no subset");
-    riders_by_venue_[vid].push_back(Rider{pid, sub_it->second, group});
-    legs_by_person_[pid].push_back(vid);
+  leg_pids_.resize(keys.size());
+  leg_vids_.resize(keys.size());
+  for (size_t i = 0; i < keys.size(); ++i) {
+    leg_pids_[i] = static_cast<PersonId>(keys[i] >> 32);
+    leg_vids_[i] = static_cast<VenueId>(keys[i] & 0xFFFFFFFFull);
   }
-
-  // Hash-map iteration order varies between ranks, so impose one. Every rank
-  // then walks each line's riders in the same order and accumulates its FOI in
-  // the same sequence, which is what keeps the floating-point sums identical.
-  for (auto& [vid, riders] : riders_by_venue_)
-    std::sort(riders.begin(), riders.end(),
-              [](const Rider& a, const Rider& b) { return a.pid < b.pid; });
-  for (auto& [pid, legs] : legs_by_person_) std::sort(legs.begin(), legs.end());
 }
 
 void RuntimeGroupAllocator::attachFollowers(
@@ -393,9 +371,21 @@ void RuntimeGroupAllocator::attachFollowers(
   std::sort(all.begin(), all.end());
   all.erase(std::unique(all.begin(), all.end()), all.end());
 
+  // The new journey of everyone who follows, in follower order. The tables are
+  // only rewritten once all of them are known.
+  std::unordered_map<PersonId, std::vector<std::pair<VenueId, Rider>>> moved;
+  auto journeyOf = [&](PersonId pid) {
+    auto it = moved.find(pid);
+    if (it != moved.end()) return it->second;
+    std::vector<std::pair<VenueId, Rider>> journey;
+    for (VenueId leg : legsOf(pid))
+      journey.emplace_back(leg, *findRider(leg, pid));
+    return journey;
+  };
+
   for (const auto& [follower, host] : all) {
-    const std::vector<VenueId> host_legs = legsOf(host);
-    if (host_legs.empty())
+    auto journey = journeyOf(host);
+    if (journey.empty())
       throw std::runtime_error(
           "RuntimeGroupAllocator::attachFollowers: host " +
           std::to_string(host) +
@@ -403,30 +393,33 @@ void RuntimeGroupAllocator::attachFollowers(
           std::to_string(follower) +
           " cannot travel with it. Follow placed the follower on a line the "
           "allocator never saw.");
-
-    // Give up the follower's own journey before taking the host's.
-    for (VenueId own : legsOf(follower)) {
-      const uint64_t key =
-          (static_cast<uint64_t>(own) << 32) | static_cast<uint64_t>(follower);
-      group_by_vid_pid_.erase(key);
-      windows_by_vid_pid_.erase(key);
-      f_presence_by_vid_pid_.erase(key);
-      subset_by_vid_pid_.erase(key);
-    }
-
-    for (VenueId leg : host_legs) {
-      const uint64_t hkey =
-          (static_cast<uint64_t>(leg) << 32) | static_cast<uint64_t>(host);
-      const uint64_t fkey =
-          (static_cast<uint64_t>(leg) << 32) | static_cast<uint64_t>(follower);
-      group_by_vid_pid_[fkey] = group_by_vid_pid_.at(hkey);
-      windows_by_vid_pid_[fkey] = windows_by_vid_pid_.at(hkey);
-      f_presence_by_vid_pid_[fkey] = f_presence_by_vid_pid_.at(hkey);
-      subset_by_vid_pid_[fkey] = subset_by_vid_pid_.at(hkey);
-    }
+    for (auto& [leg, rider] : journey) rider.pid = follower;
+    // Replaces the follower's own journey with the host's.
+    moved[follower] = std::move(journey);
   }
 
-  reindexRiders();
+  std::unordered_set<VenueId> changed;
+  for (const auto& [pid, journey] : moved) {
+    for (VenueId own : legsOf(pid)) changed.insert(own);
+    for (const auto& [leg, rider] : journey) changed.insert(leg);
+  }
+  for (VenueId vid : changed)
+    std::erase_if(riders_by_venue_[vid],
+                  [&](const Rider& r) { return moved.count(r.pid) != 0; });
+  for (const auto& [pid, journey] : moved)
+    for (const auto& [leg, rider] : journey)
+      riders_by_venue_[leg].push_back(rider);
+  for (VenueId vid : changed) {
+    auto& riders = riders_by_venue_[vid];
+    if (riders.empty()) {
+      riders_by_venue_.erase(vid);
+      continue;
+    }
+    std::sort(riders.begin(), riders.end(),
+              [](const Rider& a, const Rider& b) { return a.pid < b.pid; });
+  }
+
+  reindexLegs();
 }
 
 }  // namespace june

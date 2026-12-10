@@ -95,6 +95,8 @@ class ObservedMetrics {
   // unknown name.
   bool isCumulative(const std::string& name) const;
   MetricScope scope(const std::string& name) const;
+  // Does the metric count the entries of the day just ended and nothing else?
+  bool countsDailyEntries(const std::string& name) const;
   const std::string& activityOf(const std::string& name) const;
   // The activity's index in the world, as resolve() found it. -1 for a world
   // scope metric, and before resolve().

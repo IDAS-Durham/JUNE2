@@ -5,6 +5,12 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+# An empty build type compiles with no -O flag, several times slower. Pass
+# -DCMAKE_BUILD_TYPE=Debug to build unoptimised on purpose.
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
 # ABI Compatibility Note:
 # If you get "undefined reference" errors for HDF5 / yaml-cpp functions, check
 # whether those libraries use the old C++11 ABI (pre-GCC 5.1). Modern builds
@@ -18,6 +24,9 @@ endif()
 
 find_package(HDF5 REQUIRED COMPONENTS C CXX)
 find_package(yaml-cpp CONFIG REQUIRED)
+# The event merge compresses chunks itself, on several threads
+find_package(ZLIB REQUIRED)
+find_package(Threads REQUIRED)
 
 # Optional: Find MPI for parallel execution
 option(USE_MPI "Enable MPI parallel execution" ON)
@@ -236,6 +245,7 @@ target_link_libraries(june_core PUBLIC dl)
 
 target_link_libraries(june_core PUBLIC yaml-cpp::yaml-cpp)
 target_link_libraries(june_core PUBLIC hdf5::hdf5_cpp hdf5::hdf5)
+target_link_libraries(june_core PUBLIC ZLIB::ZLIB Threads::Threads)
 
 if(MPI_FOUND)
   target_link_libraries(june_core PUBLIC MPI::MPI_CXX)
@@ -258,6 +268,31 @@ endif()
 
 add_executable(merge_events src/merge_events.cpp)
 target_link_libraries(merge_events PRIVATE june_core)
+
+# tcmalloc: the simulation allocates and frees heavily, and glibc malloc costs
+# about 30% of each simulated day on large worlds. Results do not change. macOS
+# does not let a linked tcmalloc replace malloc, so Linux only. AUTO, ON and OFF
+# work as for ENABLE_PROFILING.
+set(USE_TCMALLOC AUTO CACHE STRING "Link tcmalloc: AUTO, ON or OFF")
+set_property(CACHE USE_TCMALLOC PROPERTY STRINGS AUTO ON OFF)
+if(USE_TCMALLOC AND NOT APPLE)
+  find_library(TCMALLOC_LIBRARY NAMES tcmalloc_minimal tcmalloc
+    HINTS ${GPERFTOOLS_DIR}/lib ${GPERFTOOLS_DIR}/lib64
+          $ENV{GPERFTOOLS_DIR}/lib $ENV{GPERFTOOLS_DIR}/lib64)
+  if(TCMALLOC_LIBRARY)
+    message(STATUS "tcmalloc found: ${TCMALLOC_LIBRARY}")
+    # Nothing references it by name, so keep the linker from dropping it
+    foreach(target disease_sim merge_events)
+      target_link_libraries(${target} PRIVATE
+        -Wl,--push-state,--no-as-needed ${TCMALLOC_LIBRARY} -Wl,--pop-state)
+    endforeach()
+  elseif(USE_TCMALLOC STREQUAL "AUTO")
+    message(WARNING "tcmalloc was not found; the simulation will run slower. "
+                    "Install gperftools or set GPERFTOOLS_DIR.")
+  else()
+    message(FATAL_ERROR "USE_TCMALLOC=${USE_TCMALLOC} but tcmalloc was not found")
+  endif()
+endif()
 
 if(GPERFTOOLS_FOUND)
   message(STATUS "Profiling enabled: gperftools CPU profiler linked via disease_sim")
@@ -341,11 +376,13 @@ if(BUILD_TESTING)
       test_observed_metrics
       test_policy_trigger
       test_policy_response
+      test_policy_own_venue
       test_simulator
 
       test_deterministic_rng
       test_event_record_layout
       test_event_logger
+      test_event_merge
       test_population_summary_codes
       test_encounter_group_id_rank_independent
 

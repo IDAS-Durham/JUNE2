@@ -282,6 +282,11 @@ bool ResponseRunner::giveCourse(Person& person, int response_index, int day) {
   }
   ++stats.courses_started;
   if (person.infection) ++stats.started_on_infected;
+  if (EventLogger* log = epidemiology_.eventLogger())
+    log->logDrugCourse(person.id, static_cast<uint16_t>(response.drug_index),
+                       static_cast<uint16_t>(response.regimen_index), start,
+                       static_cast<uint16_t>(response_index),
+                       person.infection != nullptr);
 
   if (spec.treated_paths.at(response.regimen_index).empty()) return true;
   // The paths act when the course reaches its onset, at the end of the day
