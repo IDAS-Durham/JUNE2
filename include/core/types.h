@@ -234,8 +234,8 @@ struct ScheduleHop {
   }
 
   // Hop-start day from an explicit flat-slot index k. n = flat_slots.size().
-  // advanceHoppedSchedule passes temp_slot_progress (before increment);
-  // findLastNonNullVenueOnHop passes temp_slot_progress - 1 (after increment).
+  // Both advanceHoppedSchedule and findLastNonNullVenueOnHop pass
+  // temp_slot_progress as it stood before the slot's increment.
   static int hopStartDay(int current_sim_day, int16_t n, int16_t k) {
     return current_sim_day - k / n;
   }

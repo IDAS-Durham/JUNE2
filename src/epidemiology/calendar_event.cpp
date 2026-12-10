@@ -1,13 +1,40 @@
 #include "epidemiology/calendar_event.h"
 
+#include <algorithm>
 #include <random>
 #include <stdexcept>
+#include <string_view>
+#include <unordered_set>
 
+#include "activity/on_the_fly_venue_allocator.h"
 #include "core/world_state.h"
 #include "utils/deterministic_rng.h"
 #include "utils/filtering.h"
 
 namespace june {
+
+namespace {
+
+// Whether a person on `slot` can be given a venue: one of their own, or one
+// from an on-the-fly pool. A property-dispatched activity counts, as its venue
+// comes from the schedule it leads to.
+bool slotOffersVenue(const Person& person, const TimeSlot& slot,
+                     GeoUnitId hosting_geo_unit_id,
+                     OnTheFlyVenueAllocator& allocator,
+                     const WorldState& world) {
+  VenueResolveContext context;
+  context.resident_geo_unit_id = person.geo_unit_id;
+  context.hosting_geo_unit_id = hosting_geo_unit_id;
+  for (const auto& activity : slot.allowed_activities) {
+    if (slot.property_hop_dispatch.count(activity) ||
+        !world.getActivityVenues(person, activity).empty() ||
+        !allocator.resolve(activity, context, world).empty())
+      return true;
+  }
+  return false;
+}
+
+}  // namespace
 
 CalendarEventManager::CalendarEventManager(
     std::vector<std::vector<CalendarEvent>> events_by_day)
@@ -123,6 +150,71 @@ void CalendarEventManager::checkCatchmentRules(
                : rules_source));
     }
   }
+}
+
+void CalendarEventManager::checkHostingVenues(
+    const std::vector<ScheduleType>& schedule_types,
+    const std::unordered_map<int32_t, std::vector<GeoUnitId>>& catchment_rules,
+    OnTheFlyVenueAllocator& allocator, const WorldState& world) const {
+  constexpr size_t kMaxListed = 10;
+  std::vector<std::string> failures;
+  for (const auto& day_events : events_by_day_) {
+    for (const auto& event : day_events) {
+      if (!world.getGeoUnit(event.hosting_geo_unit_id)) continue;
+      if (event.schedule_type_idx < 0 ||
+          static_cast<size_t>(event.schedule_type_idx) >= schedule_types.size())
+        continue;
+      const ScheduleType& schedule = schedule_types[event.schedule_type_idx];
+      VenueResolveContext context;
+      context.hosting_geo_unit_id = event.hosting_geo_unit_id;
+      // An activity offered in several slots is reported once per event.
+      std::unordered_set<std::string_view> reported;
+      // Gathered only once a slot turns out to have an empty pool.
+      std::optional<std::vector<PersonId>> attendees;
+      auto leavesAttendeeWithoutVenue = [&](const TimeSlot& slot) {
+        if (!attendees) {
+          uint64_t in_catchment = 0;
+          attendees = attendeesForCatchmentEvent(event, world, catchment_rules,
+                                                 in_catchment);
+        }
+        return std::any_of(
+            attendees->begin(), attendees->end(), [&](PersonId person_id) {
+              const Person* person = world.getPerson(person_id);
+              return person &&
+                     !slotOffersVenue(*person, slot, event.hosting_geo_unit_id,
+                                      allocator, world);
+            });
+      };
+      for (const auto& slot : schedule.flat_slots) {
+        for (const auto& activity : slot.allowed_activities) {
+          if (!allocator.usesHostingGeoUnit(activity)) continue;
+          if (!allocator.resolve(activity, context, world).empty()) continue;
+          if (reported.count(activity)) continue;
+          if (!leavesAttendeeWithoutVenue(slot)) continue;
+          reported.insert(activity);
+          failures.push_back(
+              "calendar event " + std::to_string(event.calendar_event_id) +
+              " (day " + std::to_string(event.start_day) + ", schedule '" +
+              schedule.name + "'): activity '" + activity +
+              "' has no venue of type '" + allocator.venueType(activity) +
+              "' in hosting geo unit " +
+              std::to_string(event.hosting_geo_unit_id) + ", and slot '" +
+              slot.name + "' offers some attendees no other venue");
+        }
+      }
+    }
+  }
+  if (failures.empty()) return;
+  std::string message = std::to_string(failures.size()) +
+                        " calendar event activit" +
+                        (failures.size() == 1 ? "y has" : "ies have") +
+                        " no venue where the event is held:";
+  for (size_t i = 0; i < failures.size() && i < kMaxListed; ++i)
+    message += "\n  " + failures[i];
+  if (failures.size() > kMaxListed)
+    message +=
+        "\n  ... and " + std::to_string(failures.size() - kMaxListed) + " more";
+  throw std::runtime_error(message);
 }
 
 std::string formatCalendarEventLine(

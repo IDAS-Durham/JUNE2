@@ -113,6 +113,20 @@ bool OnTheFlyVenueAllocator::isFixed(std::string_view activity_name) const {
          rule_it->second.venue_stability == VenueStability::fixed;
 }
 
+bool OnTheFlyVenueAllocator::usesHostingGeoUnit(
+    std::string_view activity_name) const {
+  auto rule_it = rules_.find(activity_name);
+  return rule_it != rules_.end() &&
+         rule_it->second.strategy == Strategy::hosting_geo_unit;
+}
+
+const std::string& OnTheFlyVenueAllocator::venueType(
+    std::string_view activity_name) const {
+  static const std::string no_venue_type;
+  auto rule_it = rules_.find(activity_name);
+  return rule_it == rules_.end() ? no_venue_type : rule_it->second.venue_type;
+}
+
 const std::vector<VenueId>& OnTheFlyVenueAllocator::resolve(
     std::string_view activity_name, const VenueResolveContext& context,
     const WorldState& world) {
