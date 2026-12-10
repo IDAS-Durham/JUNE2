@@ -11,6 +11,7 @@
 
 namespace june {
 
+class OnTheFlyVenueAllocator;
 class WorldState;
 
 // A calendar-triggered event. On `start_day`, attendees drawn from the
@@ -111,6 +112,16 @@ class CalendarEventManager {
       const std::unordered_map<int32_t, std::vector<GeoUnitId>>&
           catchment_rules,
       const std::string& rules_source) const;
+
+  // Every activity an event's schedule offers through a hosting_geo_unit rule
+  // must have a venue in the event's hosting geo unit; otherwise attendees
+  // would hop to no venue. Throws naming each such event, schedule, activity,
+  // geo unit and venue type. Events hosted at a geo unit not in the world
+  // (a regional cut of a larger world) are skipped. Call after
+  // allocator.precomputeAllPools.
+  void checkHostingVenues(const std::vector<ScheduleType>& schedule_types,
+                          OnTheFlyVenueAllocator& allocator,
+                          const WorldState& world) const;
 
   // Distinct hosting geo units across all events (dups harmless). Used by the
   // halo prototype to precompute hosting-strategy OTF pools.

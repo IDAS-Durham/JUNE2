@@ -2,7 +2,10 @@
 
 #include <random>
 #include <stdexcept>
+#include <string_view>
+#include <unordered_set>
 
+#include "activity/on_the_fly_venue_allocator.h"
 #include "core/world_state.h"
 #include "utils/deterministic_rng.h"
 #include "utils/filtering.h"
@@ -123,6 +126,51 @@ void CalendarEventManager::checkCatchmentRules(
                : rules_source));
     }
   }
+}
+
+void CalendarEventManager::checkHostingVenues(
+    const std::vector<ScheduleType>& schedule_types,
+    OnTheFlyVenueAllocator& allocator, const WorldState& world) const {
+  constexpr size_t kMaxListed = 10;
+  std::vector<std::string> failures;
+  for (const auto& day_events : events_by_day_) {
+    for (const auto& event : day_events) {
+      if (!world.getGeoUnit(event.hosting_geo_unit_id)) continue;
+      if (event.schedule_type_idx < 0 ||
+          static_cast<size_t>(event.schedule_type_idx) >= schedule_types.size())
+        continue;
+      const ScheduleType& schedule = schedule_types[event.schedule_type_idx];
+      VenueResolveContext context;
+      context.hosting_geo_unit_id = event.hosting_geo_unit_id;
+      // An activity offered in several slots is reported once per event.
+      std::unordered_set<std::string_view> reported;
+      for (const auto& slot : schedule.flat_slots) {
+        for (const auto& activity : slot.allowed_activities) {
+          if (!allocator.usesHostingGeoUnit(activity)) continue;
+          if (!allocator.resolve(activity, context, world).empty()) continue;
+          if (!reported.insert(activity).second) continue;
+          failures.push_back(
+              "calendar event " + std::to_string(event.calendar_event_id) +
+              " (day " + std::to_string(event.start_day) + ", schedule '" +
+              schedule.name + "'): activity '" + activity +
+              "' has no venue of type '" + allocator.venueType(activity) +
+              "' in hosting geo unit " +
+              std::to_string(event.hosting_geo_unit_id));
+        }
+      }
+    }
+  }
+  if (failures.empty()) return;
+  std::string message = std::to_string(failures.size()) +
+                        " calendar event activit" +
+                        (failures.size() == 1 ? "y has" : "ies have") +
+                        " no venue where the event is held:";
+  for (size_t i = 0; i < failures.size() && i < kMaxListed; ++i)
+    message += "\n  " + failures[i];
+  if (failures.size() > kMaxListed)
+    message +=
+        "\n  ... and " + std::to_string(failures.size() - kMaxListed) + " more";
+  throw std::runtime_error(message);
 }
 
 std::string formatCalendarEventLine(

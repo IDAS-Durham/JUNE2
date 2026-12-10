@@ -628,6 +628,8 @@ Simulator::Simulator(WorldState& world, Config& config,
     // Warm every pool the allocator can serve while the maps still exist.
     on_the_fly_allocator_->precomputeAllPools(
         world_, calendar_event_manager_.hostingGeoUnits());
+    calendar_event_manager_.checkHostingVenues(
+        config_.schedule.schedule_types, *on_the_fly_allocator_, world_);
   }
   // global_venue_geo_unit_map / global_venues_by_type_name exist only to build
   // OTF pools (now precomputed), so free them. The all-venue type_map used for

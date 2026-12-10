@@ -347,3 +347,116 @@ activity_rules:
   CHECK(v_forward >= 0);
   CHECK(v_back == v_forward);
 }
+
+// =============================================================================
+// Start-up check: an event's hosting activities find a venue where it is held
+// =============================================================================
+
+namespace {
+
+// Geo unit 0 holds one guest house; geo unit 1 holds none. Schedule 1 lodges
+// at a fair through a hosting rule; schedule 2 only goes home.
+struct HostingCheckFixture {
+  WorldState world;
+  std::vector<ScheduleType> schedule_types;
+  OnTheFlyVenueAllocator allocator;
+};
+
+HostingCheckFixture buildHostingCheckFixture() {
+  WorldState world;
+  world.geo_level_names = {"sgu"};
+  for (GeoUnitId id : {0, 1}) {
+    GeographicalUnit unit;
+    unit.id = id;
+    unit.parent_id = -1;
+    unit.level_id = 0;
+    world.geo_units.push_back(unit);
+  }
+  world.venue_type_names = {"guest_house"};
+  Venue guest_house;
+  guest_house.id = 10;
+  guest_house.type_id = 0;
+  guest_house.geo_unit_id = 0;
+  world.venues.push_back(guest_house);
+  world.activity_names = {"residence", "fair_lodging", "none", "dead"};
+  world.buildIndices();
+
+  auto oneSlotSchedule = [](const std::string& name,
+                            std::vector<std::string> activities) {
+    ScheduleType schedule;
+    schedule.name = name;
+    schedule.is_temporary = true;
+    TimeSlot slot;
+    slot.name = "slot";
+    slot.allowed_activities = std::move(activities);
+    schedule.flat_slots.push_back(slot);
+    return schedule;
+  };
+  ScheduleType regular;
+  regular.name = "regular";
+  std::vector<ScheduleType> schedule_types = {
+      regular, oneSlotSchedule("fair_lodging_trip", {"fair_lodging"}),
+      oneSlotSchedule("home_trip", {"residence"})};
+
+  static constexpr std::string_view kHostingYaml = R"(
+rules:
+  lodging_rule:
+    strategy: hosting_geo_unit
+    venue_type: guest_house
+activity_rules:
+  fair_lodging: lodging_rule
+)";
+  return {std::move(world), std::move(schedule_types),
+          allocatorFromYaml(kHostingYaml, "calendar_hosting_check_")};
+}
+
+CalendarEvent eventAt(GeoUnitId hosting_geo_unit_id,
+                      int16_t schedule_type_idx) {
+  CalendarEvent event;
+  event.calendar_event_id = 7;
+  event.start_day = 3;
+  event.schedule_type_idx = schedule_type_idx;
+  event.catchment_rule_id = 0;
+  event.hosting_geo_unit_id = hosting_geo_unit_id;
+  return event;
+}
+
+// Runs the check as the simulator does: after the pools are precomputed.
+void checkHosting(HostingCheckFixture& fixture, const CalendarEvent& event) {
+  CalendarEventManager manager({{}, {}, {}, {event}});
+  fixture.allocator.precomputeAllPools(fixture.world,
+                                       manager.hostingGeoUnits());
+  manager.checkHostingVenues(fixture.schedule_types, fixture.allocator,
+                             fixture.world);
+}
+
+}  // namespace
+
+TEST_CASE("an event held where its hosting activity has no venue is rejected") {
+  const CalendarEvent event = eventAt(1, 1);
+  for (const char* expected :
+       {"calendar event 7", "day 3", "'fair_lodging_trip'", "'fair_lodging'",
+        "geo unit 1", "'guest_house'"}) {
+    CAPTURE(expected);
+    auto fresh = buildHostingCheckFixture();
+    CHECK_THROWS_WITH_AS(checkHosting(fresh, event),
+                         doctest::Contains(expected), std::runtime_error);
+  }
+}
+
+TEST_CASE("an event held where its hosting activity has a venue passes") {
+  auto fixture = buildHostingCheckFixture();
+  CHECK_NOTHROW(checkHosting(fixture, eventAt(0, 1)));
+}
+
+TEST_CASE("an event whose schedule has no hosting activity passes anywhere") {
+  auto fixture = buildHostingCheckFixture();
+  CHECK_NOTHROW(checkHosting(fixture, eventAt(1, 2)));
+}
+
+// Events hosted outside the loaded world (a regional cut of a larger world)
+// reach no one here, so they are left alone.
+TEST_CASE("an event held at a geo unit not in the world is skipped") {
+  auto fixture = buildHostingCheckFixture();
+  CHECK_NOTHROW(checkHosting(fixture, eventAt(4077, 1)));
+}

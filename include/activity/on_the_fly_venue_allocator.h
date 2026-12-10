@@ -27,6 +27,13 @@ class OnTheFlyVenueAllocator {
   // across multiple days of a hop.
   bool isFixed(std::string_view activity_name) const;
 
+  // True when the rule for this activity draws venues from the hosting geo
+  // unit of the person's calendar event.
+  bool usesHostingGeoUnit(std::string_view activity_name) const;
+
+  // Venue type the rule for this activity draws from; empty if no rule.
+  const std::string& venueType(std::string_view activity_name) const;
+
   // Returns memoised venue pool for the given activity and context.
   // Empty if no rule is defined or no venues match.
   const std::vector<VenueId>& resolve(std::string_view activity_name,
