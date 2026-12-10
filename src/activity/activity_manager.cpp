@@ -742,6 +742,11 @@ void ActivityManager::assignHoppedSlot(Person& person, size_t person_array_idx,
 std::pair<VenueId, SubsetIndex> ActivityManager::findLastNonNullVenueOnHop(
     const Person& person, const ScheduleHop& hop) {
   ensureIndicesCached();
+  // A cleared hop has no schedule to scan. Optimised builds do not crash on
+  // that by themselves, so say so.
+  if (!hop.isActive())
+    throw std::runtime_error("Pin Venue scan: person " +
+                             std::to_string(person.id) + " has no active hop.");
   // temp_slot_progress is monotonically increasing (not reset on day-boundary
   // wrap).  k iterates backward through the sequence of executed slots; s = k
   // % n gives the actual flat_slots index and the deterministic key, so each
