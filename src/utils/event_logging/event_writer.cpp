@@ -58,9 +58,9 @@ void writeHospitalDischargeEvents(
       });
 }
 
-// The /events tables this run records, in config order. Written once, and
-// written even when empty: a listed type with no table had zero events, an
-// unlisted one is unknown.
+// The /events tables this run records, in config order, coordinated encounters
+// last. Written once, and written even when empty: a listed type with no table
+// had zero events, an unlisted one is unknown.
 void writeRecordedEventTypes(H5::Group& registries_group,
                              const std::vector<std::string>& recorded) {
   const char* name = "recorded_event_types";
@@ -163,8 +163,13 @@ void saveToHDF5WithLookups(
     H5::Group registries_group =
         event_writer_detail::openOrCreateGroup(metadata_group, "registries");
 
-    writeRecordedEventTypes(registries_group,
-                            config.simulation.recorded_event_types);
+    // Coordinated encounters have their own switch, but a reader of the file
+    // needs them listed with the rest.
+    std::vector<std::string> tables_in_file =
+        config.simulation.recorded_event_types;
+    if (config.simulation.save_coordinated_encounters)
+      tables_in_file.push_back(kCoordinatedEncountersTableName);
+    writeRecordedEventTypes(registries_group, tables_in_file);
     event_writer_detail::writeStringDataset(registries_group, "encounter_types",
                                             world.encounter_type_names, false);
     event_writer_detail::writeStringDataset(registries_group, "activities",

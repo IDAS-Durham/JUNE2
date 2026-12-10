@@ -585,3 +585,16 @@ TEST_CASE("a rank table that cannot be read fails the merge") {
 
   CHECK_THROWS(mergeEventFiles(rank_files, dir.path("merged.h5").string()));
 }
+
+TEST_CASE("registry names coordinated encounters when they are saved") {
+  ScopedTestFiles dir("june_slim_output");
+  const std::string file = dir.path("events.h5").string();
+  Config config = slimConfig({"deaths"});
+  config.simulation.save_coordinated_encounters = true;
+
+  EventLogger logger(config.simulation.recorded_event_types);
+  logger.saveToHDF5WithLookups(file, WorldState{}, config, {});
+
+  CHECK(readRegistry(file, "/metadata/registries/recorded_event_types") ==
+        std::vector<std::string>{"deaths", "coordinated_encounters"});
+}
