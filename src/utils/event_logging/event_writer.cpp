@@ -71,9 +71,9 @@ void writeRecordedEventTypes(H5::Group& registries_group,
     return;
   }
   hsize_t no_rows[1] = {0};
-  registries_group.createDataSet(
-      name, H5::StrType(H5::PredType::C_S1, H5T_VARIABLE),
-      H5::DataSpace(1, no_rows));
+  registries_group.createDataSet(name,
+                                 H5::StrType(H5::PredType::C_S1, H5T_VARIABLE),
+                                 H5::DataSpace(1, no_rows));
 }
 
 }  // namespace

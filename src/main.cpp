@@ -377,8 +377,8 @@ int main(int argc, char* argv[]) {
           if (mergedEventFileIsComplete(rank_files, final_output)) {
             for (const auto& rank_file : rank_files)
               std::filesystem::remove(rank_file);
-            std::cout << "Deleted " << rank_files.size()
-                      << " rank event files." << std::endl;
+            std::cout << "Deleted " << rank_files.size() << " rank event files."
+                      << std::endl;
           } else {
             std::cerr << "Warning: merged event file not verified; keeping "
                          "rank event files."

@@ -233,9 +233,10 @@ void parseSimulationOutput(const YAML::Node& output, SimulationConfig& config,
       output,
       {"stats_interval_days", "recorded_event_types",
        "save_full_person_details_for", "save_person_activities_for",
-       "save_venue_lookup", "keep_rank_event_files", "compression_level", "flush_interval_days",
-       "max_event_buffer_size", "save_population_summary",
-       "save_coordinated_encounters", "summary_properties"},
+       "save_venue_lookup", "keep_rank_event_files", "compression_level",
+       "flush_interval_days", "max_event_buffer_size",
+       "save_population_summary", "save_coordinated_encounters",
+       "summary_properties"},
       filename + ": ", " in 'output'");
   config.stats_interval_days = output["stats_interval_days"].as<int>();
 

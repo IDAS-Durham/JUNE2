@@ -305,8 +305,7 @@ bool mergedEventFileIsComplete(const std::vector<std::string>& input_files,
     }
     return true;
   } catch (const std::exception& e) {
-    std::cerr << "Could not check merged event file: " << e.what()
-              << std::endl;
+    std::cerr << "Could not check merged event file: " << e.what() << std::endl;
   } catch (const H5::Exception& e) {
     std::cerr << "Could not check merged event file: " << e.getDetailMsg()
               << std::endl;
