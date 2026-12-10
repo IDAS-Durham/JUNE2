@@ -11,10 +11,11 @@ namespace june {
 // the largest table.
 inline const std::vector<std::string>& recordableEventTypeNames() {
   static const std::vector<std::string> names = {
-      "infections",     "symptom_changes",     "deaths",
-      "hospital_admissions", "icu_admissions", "hospital_discharges",
-      "vaccinations",   "relationships",       "follows",
-      "treated_paths",  "tests",               "campaign_days"};
+      "infections",          "symptom_changes", "deaths",
+      "hospital_admissions", "icu_admissions",  "hospital_discharges",
+      "vaccinations",        "relationships",   "follows",
+      "treated_paths",       "tests",           "drug_courses",
+      "campaign_days"};
   return names;
 }
 

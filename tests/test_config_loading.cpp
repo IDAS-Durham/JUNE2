@@ -716,7 +716,7 @@ TEST_CASE("SimulationConfig - recorded_event_types and save_venue_lookup") {
         "'infections', 'symptom_changes', 'deaths', 'hospital_admissions', "
         "'icu_admissions', 'hospital_discharges', 'vaccinations', "
         "'relationships', 'follows', 'treated_paths', 'tests', "
-        "'campaign_days'.",
+        "'drug_courses', 'campaign_days'.",
         std::runtime_error);
   }
 

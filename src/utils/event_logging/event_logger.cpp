@@ -21,6 +21,7 @@ EventLogger::EventLogger(const std::vector<std::string>& recorded_event_types) {
       {"follows", &record_follows_},
       {"treated_paths", &record_treated_paths_},
       {"tests", &record_tests_},
+      {"drug_courses", &record_drug_courses_},
       {"campaign_days", &record_campaign_days_}};
   for (const std::string& name : recorded_event_types) {
     auto found = flag_by_name.find(name);
@@ -156,6 +157,7 @@ void EventLogger::logTest(PersonId person_id, uint16_t test_id,
 void EventLogger::logDrugCourse(PersonId person_id, uint16_t drug_id,
                                 uint16_t regimen_id, double start_time,
                                 uint16_t response_id, bool infected) {
+  if (!record_drug_courses_) return;
   drug_courses_.push_back({.person_id = person_id,
                            .drug_id = drug_id,
                            .regimen_id = regimen_id,
@@ -270,6 +272,7 @@ std::unordered_set<PersonId> EventLogger::getEventPersonIds() const {
   addSubjects(vaccinations_);
   addSubjects(treated_paths_);
   addSubjects(tests_);
+  addSubjects(drug_courses_);
   return event_person_ids;
 }
 

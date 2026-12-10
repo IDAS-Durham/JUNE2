@@ -185,6 +185,7 @@ class EventLogger {
   bool record_follows_ = false;
   bool record_treated_paths_ = false;
   bool record_tests_ = false;
+  bool record_drug_courses_ = false;
   bool record_campaign_days_ = false;
 
   std::vector<size_t> scheduled_encounters_;  // per day type index
