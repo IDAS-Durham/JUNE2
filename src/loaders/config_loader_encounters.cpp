@@ -44,9 +44,21 @@ FrequencyGroup parseFrequencyGroup(const std::string& name,
   rejectUnknownKeys(
       gnode, {"csv", "rate_column", "rate_unit"},
       "coordinated_encounters: ", " in frequency_group '" + name + "'");
-  if (!gnode["csv"])
-    throw std::runtime_error("frequency_group '" + fg.name +
-                             "' missing required field: csv");
+  if (!gnode["csv"]) {
+    // Budget-only group: no rate of its own, so rate settings mean nothing.
+    for (const char* key : {"rate_column", "rate_unit"}) {
+      if (gnode[key])
+        throw std::runtime_error("frequency_group '" + fg.name +
+                                 "' has no csv (budget-only) but sets '" + key +
+                                 "', which only applies to a csv");
+    }
+    fg.budget_only = true;
+    if (mpi_runtime::state().rank == 0) {
+      std::cout << "[CoordEnc] Loaded frequency_group '" << fg.name
+                << "' (budget-only: shared daily budget, no rate)" << std::endl;
+    }
+    return fg;
+  }
   fg.csv_path = gnode["csv"].as<std::string>();
   fg.rate_column = gnode["rate_column"] ? gnode["rate_column"].as<std::string>()
                                         : "events_per_month";
@@ -166,7 +178,7 @@ void parseEncounterRequiredFields(const YAML::Node& enc_node,
       {"name", "enabled", "network", "trigger_slots", "allowed_venues",
        "proposal_probability", "invite_distribution", "acceptance_probability",
        "is_virtual", "virtual_contact_matrix", "min_attendees", "priority",
-       "frequency_group", "daily_max_distribution"},
+       "frequency_group", "daily_max_distribution", "rate_source"},
       "coordinated_encounters: ", " in encounter '" + enc_def.name + "'");
 
   if (enc_node["enabled"]) {
@@ -197,38 +209,66 @@ void parseEncounterRequiredFields(const YAML::Node& enc_node,
   }
 }
 
-// Resolve the per-encounter rate source: either an inline scalar
-// `proposal_probability` (signalled by has_proposal_prob) or a named
-// `frequency_group` referencing the surrounding config's frequency_groups
-// map. Exactly one must be declared. Throws on unknown group, on both
-// declared, or on neither.
+// Resolve the per-encounter rate source. Exactly one of: an inline scalar
+// `proposal_probability` (signalled by has_proposal_prob), a rate-bearing
+// (csv) `frequency_group`, or `rate_source: participation`. A budget-only
+// group is not a rate source: it only adds the shared daily budget.
 void parseEncounterRateSource(
     const YAML::Node& enc_node, CoordinatedEncounterDef& enc_def,
     const std::unordered_map<std::string, FrequencyGroup>& frequency_groups,
     bool has_proposal_prob) {
+  const std::string where = "Coordinated encounter '" + enc_def.name + "' ";
+  bool group_has_rate = false;
   if (enc_node["frequency_group"]) {
     std::string fg_name = enc_node["frequency_group"].as<std::string>();
-    if (!frequency_groups.count(fg_name)) {
-      throw std::runtime_error("Coordinated encounter '" + enc_def.name +
-                               "' references unknown frequency_group '" +
+    auto fg_it = frequency_groups.find(fg_name);
+    if (fg_it == frequency_groups.end()) {
+      throw std::runtime_error(where + "references unknown frequency_group '" +
                                fg_name +
                                "' (not declared in frequency_groups block)");
     }
     enc_def.frequency_group = fg_name;
+    group_has_rate = !fg_it->second.budget_only;
   }
 
-  if (enc_def.frequency_group.has_value() && has_proposal_prob) {
-    throw std::runtime_error(
-        "Coordinated encounter '" + enc_def.name +
-        "' declares both 'proposal_probability' and "
-        "'frequency_group'; these are mutually exclusive. Remove "
-        "proposal_probability when using a frequency_group.");
+  if (enc_node["rate_source"]) {
+    const std::string rate_source = enc_node["rate_source"].as<std::string>();
+    if (rate_source != "participation")
+      throw std::runtime_error(where + "has rate_source '" + rate_source +
+                               "'; the only accepted value is "
+                               "'participation'");
+    enc_def.rate_from_participation = true;
+    if (enc_def.trigger_slots.size() != 1)
+      throw std::runtime_error(
+          where +
+          "uses rate_source: participation, so it needs exactly one "
+          "trigger_slots entry (the activity whose participation rate is "
+          "read); got " +
+          std::to_string(enc_def.trigger_slots.size()));
   }
-  if (!enc_def.frequency_group.has_value() && !has_proposal_prob) {
+
+  const int rate_sources = int(has_proposal_prob) + int(group_has_rate) +
+                           int(enc_def.rate_from_participation);
+  if (rate_sources > 1) {
+    if (enc_def.rate_from_participation && group_has_rate)
+      throw std::runtime_error(
+          where +
+          "uses rate_source: participation but joins frequency_group '" +
+          *enc_def.frequency_group +
+          "', which has a csv rate. Such an encounter may only join a "
+          "budget-only group (no csv).");
     throw std::runtime_error(
-        "Coordinated encounter '" + enc_def.name +
-        "' missing rate source: specify either 'proposal_probability' "
-        "or 'frequency_group'.");
+        where +
+        "declares more than one rate source; specify exactly one of "
+        "'proposal_probability', a csv 'frequency_group' or "
+        "'rate_source: participation'.");
+  }
+  if (rate_sources == 0) {
+    throw std::runtime_error(
+        where +
+        "missing rate source: specify one of 'proposal_probability', a "
+        "csv 'frequency_group' or 'rate_source: participation' (a "
+        "budget-only frequency_group is not a rate source).");
   }
 }
 
