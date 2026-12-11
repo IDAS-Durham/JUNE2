@@ -230,7 +230,13 @@ struct TimeSlot {
   // Activities available ONLY through coordinated encounters, not regular
   // activity assignment. E.g., "sex" can only happen via the coordinated
   // encounter pipeline during this slot, never through normal scheduling.
+  // Lets the person both propose and accept.
   std::vector<std::string> coordinated_only_activities;
+
+  // Like coordinated_only_activities, but for accepting only: the person can
+  // be invited away from this slot (on shift, say) but proposes nothing in
+  // it.
+  std::vector<std::string> coordinated_invitee_only_activities;
 
   // Pre-resolved: bitmask of allowed activity indices (bit i =
   // activity_names[i] is allowed)
@@ -240,9 +246,11 @@ struct TimeSlot {
 
   // Pre-resolved: bitmask of coordinated-only activity indices.
   // Encounter trigger checks use (allowed_activity_mask |
-  // coordinated_only_activity_mask). Regular ActivityManager uses only
+  // coordinated_only_activity_mask); the invitee's check also ORs in
+  // coordinated_invitee_only_activity_mask. Regular ActivityManager uses only
   // allowed_activity_mask.
   ActivityMask coordinated_only_activity_mask = 0;
+  ActivityMask coordinated_invitee_only_activity_mask = 0;
 
   // Optional: Specifies which index from person's activity list to use for a
   // specific activity type This allows control over activity selection (e.g.,
