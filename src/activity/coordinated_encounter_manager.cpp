@@ -132,9 +132,10 @@ bool CoordinatedEncounterManager::tryEmitForOneSlot(
     const std::string* fg_name_ptr, SplitMix64& gen,
     std::unordered_map<size_t, std::vector<int>>& remaining_slots,
     std::vector<EncounterProposal>& out_proposals) {
-  // Rate gate: frequency_group bypass (budget-hit verified once per day) or
-  // the legacy scalar proposal_probability roll.
-  if (!fg_name_ptr) {
+  // Rate gate: only a proposal_probability encounter rolls per slot. A
+  // rate-bearing group's hit and the participation roll were resolved once
+  // per day before the slot loop.
+  if (usesScalarProposalProbability(enc_def)) {
     if (uniform01(gen) > enc_def.proposal_probability) return false;
   }
 
@@ -173,10 +174,17 @@ bool CoordinatedEncounterManager::isFrequencyGroupBudgetAvailable(
     if (fg_it != config_.coordinated_encounters.frequency_groups.end()) {
       daily_p = lookupFrequencyDailyP(person, world_, fg_it->second);
     }
-    uint64_t group_key = hash_name(fg_name);
-    SplitMix64 fg_gen(mix_seed(config_.simulation.random_seed, person.id,
-                               current_day, group_key));
-    bool hit = (daily_p > 0.0) && (uniform01(fg_gen) < daily_p);
+    // Budget-only: nothing to roll; only the committed check below applies.
+    const bool budget_only =
+        fg_it != config_.coordinated_encounters.frequency_groups.end() &&
+        fg_it->second.budget_only;
+    bool hit = budget_only;
+    if (!budget_only) {
+      uint64_t group_key = hash_name(fg_name);
+      SplitMix64 fg_gen(mix_seed(config_.simulation.random_seed, person.id,
+                                 current_day, group_key));
+      hit = (daily_p > 0.0) && (uniform01(fg_gen) < daily_p);
+    }
     per_person[fg_name] = hit;
 
     // Daily-summary accounting (per frequency group). Counted once
@@ -190,6 +198,41 @@ bool CoordinatedEncounterManager::isFrequencyGroupBudgetAvailable(
   auto& committed = freq_group_committed_[person.id];
   if (committed[fg_name]) return false;
   return true;
+}
+
+bool CoordinatedEncounterManager::isBudgetOnlyGroup(
+    const std::string& fg_name) const {
+  const auto& groups = config_.coordinated_encounters.frequency_groups;
+  auto fg_it = groups.find(fg_name);
+  return fg_it != groups.end() && fg_it->second.budget_only;
+}
+
+bool CoordinatedEncounterManager::usesScalarProposalProbability(
+    const CoordinatedEncounterDef& enc_def) const {
+  if (enc_def.rate_from_participation) return false;
+  if (!enc_def.frequency_group.has_value()) return true;
+  return isBudgetOnlyGroup(*enc_def.frequency_group);
+}
+
+bool CoordinatedEncounterManager::rollParticipationRate(
+    const Person& person, const CoordinatedEncounterDef& enc_def,
+    int current_day, int day_type_idx) const {
+  // Valid slots were found, so the schedule and its day type exist.
+  const auto& rates =
+      person.cached_schedule_type_->participation_by_day_type_id;
+  double rate = 0.0;
+  if (day_type_idx >= 0 && day_type_idx < static_cast<int>(rates.size())) {
+    const auto& by_activity = rates[day_type_idx];
+    const int act_idx = enc_def.cached_trigger_activity_idx;
+    if (act_idx >= 0 && act_idx < static_cast<int>(by_activity.size()))
+      rate = by_activity[act_idx];
+  }
+  // Own name-keyed stream: independent of def order and of the
+  // per-encounter stream the slot loop draws from.
+  SplitMix64 participation_gen(mix_seed(config_.simulation.random_seed,
+                                        person.id, current_day,
+                                        enc_def.cached_participation_rng_key));
+  return rate > 0.0 && uniform01(participation_gen) < rate;
 }
 
 void CoordinatedEncounterManager::populateInitialRemainingSlotsIfAbsent(
@@ -217,10 +260,17 @@ void CoordinatedEncounterManager::logEncounterConfig(
   // resolved acceptance value, so silent defaults (acceptance_probability
   // omitted -> 1.0) are visible in the log rather than invisible.
   std::cout << "[CoordEnc] '" << enc_def.name << "' rate=";
-  if (enc_def.frequency_group.has_value()) {
+  if (enc_def.rate_from_participation) {
+    std::cout << "participation('" << enc_def.trigger_slots.front() << "')";
+  } else if (!usesScalarProposalProbability(enc_def)) {
     std::cout << "frequency_group('" << *enc_def.frequency_group << "')";
   } else {
     std::cout << "proposal_probability=" << enc_def.proposal_probability;
+  }
+  if (enc_def.frequency_group.has_value() &&
+      isBudgetOnlyGroup(*enc_def.frequency_group)) {
+    std::cout << "  budget=frequency_group('" << *enc_def.frequency_group
+              << "')";
   }
   std::cout << "  accept=" << enc_def.acceptance_probability
             << "  priority=" << enc_def.priority << "  network='"
@@ -493,6 +543,11 @@ void CoordinatedEncounterManager::proposeForOnePersonOneEncounter(
   std::vector<int> valid_slots = getValidSlotsForType(
       person, enc_def, remaining_slots[person_idx], day_type_idx);
   if (valid_slots.empty()) return;
+
+  if (enc_def.rate_from_participation &&
+      !rollParticipationRate(person, enc_def, current_day, day_type_idx)) {
+    return;
+  }
 
   int type_budget =
       sampleTypeBudget(enc_def, static_cast<int>(valid_slots.size()), gen);

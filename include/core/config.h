@@ -922,13 +922,20 @@ struct CoordinatedEncounterDef {
   InviteDistribution invite_distribution;
   double acceptance_probability = 1.0;
 
-  // Optional: name of the frequency group that supplies this encounter's
-  // per-person daily proposal rate from an external CSV. When set, the
-  // scalar proposal_probability is ignored, the host's daily roll uses
-  // the rate looked up from the frequency group's table. Encounters sharing
-  // a group share ONE roll per person per day (so their total realized rate
-  // sums to the CSV value, regardless of partner-mix).
+  // Optional: name of a frequency group. A csv group supplies this
+  // encounter's per-person daily proposal rate (in place of
+  // proposal_probability); encounters sharing it share ONE roll per person
+  // per day, so their total realised rate sums to the CSV value. A
+  // budget-only group (no csv) only caps its members at one encounter per
+  // person per day; the rate comes from elsewhere.
   std::optional<std::string> frequency_group;
+
+  // `rate_source: participation`: the host's proposal rate is its current
+  // schedule's participation rate for the (single) trigger activity on
+  // today's day type, rolled once per host per day. Excludes
+  // proposal_probability and a rate-bearing frequency_group; a budget-only
+  // group is allowed.
+  bool rate_from_participation = false;
 
   // Minimum attendees required at injection time (after policy filtering).
   // If fewer than this many participants survive policy checks, the encounter
@@ -948,6 +955,10 @@ struct CoordinatedEncounterDef {
       kDefaultEncounterTypeId;  // Resolved encounter type ID
   int cached_virtual_venue_type_id =
       kUnknownVenueTypeId;  // Resolved virtual venue type ID
+  // Resolved when rate_from_participation: the trigger activity's index and
+  // the name-keyed stream of the daily participation roll.
+  int cached_trigger_activity_idx = -1;
+  uint64_t cached_participation_rng_key = 0;
 };
 
 // Raw row from a frequency-group CSV, resolved for fast per-person lookup.
@@ -964,6 +975,9 @@ struct FrequencyGroup {
   std::string rate_column;
   std::string rate_unit;  // "per_day" | "per_week" | "per_month" | "per_year"
   std::vector<FrequencyRow> rows;
+  // No csv: the group rolls nothing and only enforces the shared
+  // once-a-day budget. Its members take their rate from participation.
+  bool budget_only = false;
 };
 
 // A follower is placed wherever a host ends up, every slot they are bound. The
