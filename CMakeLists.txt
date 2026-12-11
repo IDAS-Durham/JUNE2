@@ -182,6 +182,7 @@ set(JUNE_CORE_SOURCES
     src/loaders/catchment_rule_loader.cpp
     src/simulation/simulator.cpp
     src/simulation/encounters/eligibility.cpp
+    src/simulation/encounters/visit_hop.cpp
     src/simulation/checkpoint_manifest/checkpoint_manifest.cpp
     src/simulation/checkpoint_datasets/chunked_dataset.cpp
     src/simulation/checkpoint_masks/policy_mask_io.cpp
@@ -412,7 +413,8 @@ if(BUILD_TESTING)
       test_treated_path
       test_drug_course
       test_response_runner
-      test_contact_window)
+      test_contact_window
+      test_visit_hop)
   add_executable(june_tests tests/june_tests_main.cpp)
   set(JUNE_STANDARD_TEST_SOURCES)
   foreach(test_name IN LISTS JUNE_STANDARD_TESTS)

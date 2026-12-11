@@ -538,6 +538,41 @@ Key fields:
 | `proposal_probability` / `acceptance_probability` | Multipliers on the offer/accept stages. |
 | `allowed_venues` | Real venue names. Empty + `is_virtual: true` ⇒ encounter happens at a synthetic venue. |
 | `virtual_contact_matrix` | When `is_virtual: true`, which key in `contact_matrices.yaml` supplies the contact rates and β. |
+| `hop_schedule` | Optional temporary schedule that each invitee hops onto on going to the encounter. See below. |
+
+**Visits that last (`hop_schedule`).** An encounter lasts one slot. To keep
+an invitee at the host's venue afterwards (an overnight stay, say), name a
+temporary schedule as its `hop_schedule`. The encounter counts as that
+schedule's first `flat_slots` entry; the invitee then runs the rest, and
+`remain_at_previous_venue` slots keep them at the host's venue. The host
+never hops: the encounter is at their own venue.
+
+```yaml
+# schedules.yaml
+overnight_visit:
+  priority: -40
+  is_temporary: true
+  flat_slots:
+    - {name: visit,   start: "09:00", end: "18:00", allowed_activities: [visit_friend]}
+    - {name: evening, start: "18:00", end: "21:00", allowed_activities: [remain_at_previous_venue]}
+    - {name: night,   start: "21:00", end: "08:00", allowed_activities: [remain_at_previous_venue]}
+    - {name: morning, start: "08:00", end: "09:00", allowed_activities: [residence]}
+  participation:
+    visit_friend: {weekday: 1.0, weekend: 1.0}
+    remain_at_previous_venue: {weekday: 1.0, weekend: 1.0}
+    residence: {weekday: 1.0, weekend: 1.0}
+
+# coordinated_encounters.yaml, in the encounter
+    trigger_slots: ["visit_friend"]
+    hop_schedule: "overnight_visit"
+```
+
+- Someone on such a visit is not eligible for any encounter until it ends.
+- Someone already on a hop (a traveller, say) keeps it: they get the one-slot
+  visit and no trip.
+- Attendees are recorded doing the encounter's first trigger activity.
+- A `hop_schedule` that is not a schedule type, not temporary or has no
+  `flat_slots` stops the run at load.
 
 Encounter names must be unique. An invitee judges each proposal against
 the encounter that made it (its acceptance probability and trigger slots),

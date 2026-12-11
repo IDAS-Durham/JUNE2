@@ -812,6 +812,32 @@ TEST_CASE("ConfigLoader - Optional Files Handling") {
     }
     CHECK(threw);
   }
+
+  SUBCASE("hop_schedule is read, and absent means no hop") {
+    ScopedTestFiles files("june_config_hop_schedule_test");
+    const auto file =
+        files.write("hop.yaml",
+                    "coordinated_encounters:\n  encounters:\n"
+                    "    - name: visit\n"
+                    "      network: friendships\n"
+                    "      trigger_slots: [leisure]\n"
+                    "      allowed_venues: [pub]\n"
+                    "      proposal_probability: 0.5\n"
+                    "      invite_distribution: {type: fixed, count: 1}\n"
+                    "      hop_schedule: overnight_trip\n"
+                    "    - name: chat\n"
+                    "      network: friendships\n"
+                    "      trigger_slots: [leisure]\n"
+                    "      allowed_venues: [pub]\n"
+                    "      proposal_probability: 0.5\n"
+                    "      invite_distribution: {type: fixed, count: 1}\n");
+    const auto config = ConfigLoader::loadCoordinatedEncounters(file.string());
+    REQUIRE(config.encounters.size() == 2);
+    for (const auto& def : config.encounters) {
+      if (def.name == "visit") CHECK(def.hop_schedule == "overnight_trip");
+      if (def.name == "chat") CHECK(def.hop_schedule.empty());
+    }
+  }
 }
 
 namespace {
