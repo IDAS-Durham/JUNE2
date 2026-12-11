@@ -442,6 +442,13 @@ schedule_types:
 - `participation` is the per-day probability the person engages in
   that activity at all. `0.3` weekday leisure ⇒ 30% chance to leave
   the house for leisure on a weekday.
+- `remain_at_previous_venue` is a built-in activity with no venues of its
+  own: the person stays at the venue (and subset) they were at the timestep
+  before. It falls back to their residence when they were at no venue (dead,
+  `none`, `no_venue`) or at a coordinated encounter's virtual venue. It is
+  always resolved at runtime, even if `performance.yaml` lists it as
+  deterministic. Use it in a trip's `flat_slots` to sleep where the trip
+  went.
 - A schedule type with no `selection` matches everyone at its priority.
   A type that should be reachable only from `schedules.csv` needs a
   selection that can never match, for example
@@ -1819,6 +1826,9 @@ start); the resumed run fills `[completed_day + 1, total_days)`. To run
   start undecided. A person held in place by a removed policy is released
   at resume. Rank 0 prints what was dropped, added or moved; nothing is
   printed when the list is unchanged.
+- A checkpoint does not store where people are. A run resumed onto a slot
+  of `remain_at_previous_venue` sends those people to their residence for
+  that slot, so it differs from an uninterrupted run from there on.
 - Draws are keyed by policy name, so a policy that only moved position
   draws as it would have in an uninterrupted run. A new or renamed policy
   draws afresh.
