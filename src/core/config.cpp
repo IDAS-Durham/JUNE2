@@ -4,6 +4,7 @@
 #include <cassert>
 #include <cmath>
 #include <iostream>
+#include <iterator>
 #include <random>
 #include <stdexcept>
 #include <unordered_set>
@@ -1426,8 +1427,9 @@ void SelectionCriterion::resolveVenueOrThrow(const WorldState& world,
   }
 }
 
-void CoordinatedEncounterConfig::resolve(
-    WorldState& world, ContactMatrixConfig& contact_matrices) {
+void CoordinatedEncounterConfig::resolve(WorldState& world,
+                                         ContactMatrixConfig& contact_matrices,
+                                         const ScheduleConfig& schedule) {
   // Follow is resolved first because it works even with encounters disabled.
   // Each rule in the list resolves independently against the world.
   for (FollowConfig& follow : follows) {
@@ -1614,10 +1616,34 @@ void CoordinatedEncounterConfig::resolve(
     }
     enc.trigger_mask =
         computeActivityMaskFromNames(enc.trigger_slots, world.activity_names);
-    if (enc.rate_from_participation) {
+    if (!enc.trigger_slots.empty())
       enc.cached_trigger_activity_idx =
-          world.getActivityIndex(enc.trigger_slots.front());
+          static_cast<int16_t>(world.getActivityIndex(enc.trigger_slots[0]));
+    if (enc.rate_from_participation)
       enc.cached_participation_rng_key = hash_name("participation:" + enc.name);
+
+    // A hop_schedule that cannot be hopped onto would leave invitees at
+    // home after the visit, silently, so it stops the load.
+    enc.cached_hop_schedule_idx = -1;
+    enc.cached_hop_return_schedule_idx = -1;
+    if (!enc.hop_schedule.empty()) {
+      const auto& types = schedule.schedule_types;
+      auto found = std::find_if(types.begin(), types.end(),
+                                [&](const ScheduleType& type) {
+                                  return type.name == enc.hop_schedule;
+                                });
+      if (found == types.end())
+        throw std::runtime_error(where + "hop_schedule '" + enc.hop_schedule +
+                                 "' is not a schedule type");
+      if (!found->is_temporary)
+        throw std::runtime_error(where + "hop_schedule '" + enc.hop_schedule +
+                                 "' is not a temporary schedule");
+      if (found->flat_slots.empty())
+        throw std::runtime_error(where + "hop_schedule '" + enc.hop_schedule +
+                                 "' has no flat_slots");
+      enc.cached_hop_schedule_idx =
+          static_cast<int16_t>(std::distance(types.begin(), found));
+      enc.cached_hop_return_schedule_idx = found->return_schedule_idx;
     }
 
     // allowed_venue_mask: bit i set if venue_type_names[i] is in allowed_venues
@@ -1975,7 +2001,7 @@ void Config::resolve(WorldState& world) {
   activity_preferences.resolve(world);
   vaccination.resolve(world);
   contact_matrices.resolve(world);
-  coordinated_encounters.resolve(world, contact_matrices);
+  coordinated_encounters.resolve(world, contact_matrices, schedule);
   checkParticipationRowsForRateSources(schedule, coordinated_encounters);
   performance.resolve(world);
 }

@@ -109,6 +109,7 @@ EncounterLookups buildEncounterLookups(
     out.trigger_activities[static_cast<uint8_t>(type_id)] = std::move(indices);
     out.min_attendees[static_cast<uint8_t>(type_id)] = def.min_attendees;
   }
+  out.visit_hops = buildVisitHops(encounters);
   return out;
 }
 
@@ -145,6 +146,7 @@ std::vector<EncounterEligibility> computeLocalEligibility(
 
       const Person& person = world.people[array_idx];
       if (person.is_dead) continue;
+      if (lookups.visit_hops.onVisit(person)) continue;
 
       bool policy_blocked = false;
       if (policy_manager && trig_it != lookups.trigger_activities.end()) {

@@ -178,7 +178,8 @@ void parseEncounterRequiredFields(const YAML::Node& enc_node,
       {"name", "enabled", "network", "trigger_slots", "allowed_venues",
        "proposal_probability", "invite_distribution", "acceptance_probability",
        "is_virtual", "virtual_contact_matrix", "min_attendees", "priority",
-       "frequency_group", "daily_max_distribution", "rate_source"},
+       "frequency_group", "daily_max_distribution", "rate_source",
+       "hop_schedule"},
       "coordinated_encounters: ", " in encounter '" + enc_def.name + "'");
 
   if (enc_node["enabled"]) {
@@ -189,6 +190,8 @@ void parseEncounterRequiredFields(const YAML::Node& enc_node,
     throw std::runtime_error("Coordinated encounter '" + enc_def.name +
                              "' missing required field: network");
   enc_def.network = enc_node["network"].as<std::string>();
+  if (enc_node["hop_schedule"])
+    enc_def.hop_schedule = enc_node["hop_schedule"].as<std::string>();
 
   if (!enc_node["trigger_slots"])
     throw std::runtime_error("Coordinated encounter '" + enc_def.name +

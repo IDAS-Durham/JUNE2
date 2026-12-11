@@ -947,6 +947,10 @@ struct CoordinatedEncounterDef {
   bool is_virtual = false;
   std::string virtual_contact_matrix = "";
 
+  // Optional temporary schedule an invitee hops onto on going to the
+  // encounter (e.g. an overnight stay). Empty = no hop. The host never hops.
+  std::string hop_schedule = "";
+
   // Pre-resolved caches (populated by CoordinatedEncounterConfig::resolve)
   ActivityMask trigger_mask = 0;        // Bitmask of trigger activity indices
   ActivityMask allowed_venue_mask = 0;  // Bitmask of allowed venue type indices
@@ -955,9 +959,11 @@ struct CoordinatedEncounterDef {
       kDefaultEncounterTypeId;  // Resolved encounter type ID
   int cached_virtual_venue_type_id =
       kUnknownVenueTypeId;  // Resolved virtual venue type ID
-  // Resolved when rate_from_participation: the trigger activity's index and
-  // the name-keyed stream of the daily participation roll.
-  int cached_trigger_activity_idx = -1;
+  int16_t cached_hop_schedule_idx = -1;         // hop_schedule; -1 = no hop
+  int16_t cached_hop_return_schedule_idx = -1;  // its return_schedule
+  int16_t cached_trigger_activity_idx = -1;     // trigger_slots[0]
+  // Resolved when rate_from_participation: the name-keyed stream of the
+  // daily participation roll.
   uint64_t cached_participation_rng_key = 0;
 };
 
@@ -1084,7 +1090,9 @@ struct CoordinatedEncounterConfig {
   // `follow:` block (sugar for a one-element list) or a `follows:` sequence.
   std::vector<FollowConfig> follows;
 
-  void resolve(WorldState& world, ContactMatrixConfig& contact_matrices);
+  // `schedule` resolves hop_schedule; a config with none may leave it out.
+  void resolve(WorldState& world, ContactMatrixConfig& contact_matrices,
+               const ScheduleConfig& schedule = ScheduleConfig{});
 };
 
 // =============================================================================
