@@ -3880,6 +3880,18 @@ TEST_CASE("10h. a day type offering the trigger needs a participation row") {
     CHECK_NOTHROW(tw.config.resolve(tw.world));
   }
 
+  SUBCASE("a missing row is ignored when the feature is off") {
+    tw.config.schedule.schedule_types = {sched};
+    tw.config.coordinated_encounters.enabled = false;
+    CHECK_NOTHROW(tw.config.resolve(tw.world));
+  }
+
+  SUBCASE("a missing row is ignored for a disabled encounter") {
+    tw.config.schedule.schedule_types = {sched};
+    tw.config.coordinated_encounters.encounters[0].enabled = false;
+    CHECK_NOTHROW(tw.config.resolve(tw.world));
+  }
+
   SUBCASE("a coordinated-only offer counts too") {
     for (auto& slot : sched.slots_by_day_type["rest_day"]) {
       slot.allowed_activities = {"residence"};

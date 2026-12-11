@@ -1927,10 +1927,12 @@ void VaccinationTier::resolve(const WorldState& world,
 // participation rate for the trigger activity. A day type whose slots offer
 // the trigger (allowed or coordinated-only) but which has no participation
 // row for it would silently read 0, so fail loud. An explicit 0.0 is fine.
-// Temporary schedules have no day types and are skipped.
+// Temporary schedules have no day types and are skipped, as are encounters
+// that are switched off (feature-wide or individually).
 static void checkParticipationRowsForRateSources(
     const ScheduleConfig& schedule,
     const CoordinatedEncounterConfig& coordinated_encounters) {
+  if (!coordinated_encounters.enabled) return;
   auto slotOffers = [](const TimeSlot& slot, const std::string& activity) {
     auto has = [&](const std::vector<std::string>& names) {
       return std::find(names.begin(), names.end(), activity) != names.end();
@@ -1939,7 +1941,7 @@ static void checkParticipationRowsForRateSources(
            has(slot.coordinated_only_activities);
   };
   for (const auto& enc : coordinated_encounters.encounters) {
-    if (!enc.rate_from_participation) continue;
+    if (!enc.enabled || !enc.rate_from_participation) continue;
     const std::string& trigger = enc.trigger_slots.front();
     for (const auto& sched_type : schedule.schedule_types) {
       if (sched_type.is_temporary) continue;
