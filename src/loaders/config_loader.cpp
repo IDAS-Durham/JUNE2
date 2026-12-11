@@ -43,11 +43,12 @@ std::vector<TimeSlot> parseSlotList(const YAML::Node& slot_list_node,
                                     const std::string& filename) {
   std::vector<TimeSlot> slots;
   for (const auto& slot : slot_list_node) {
-    rejectUnknownKeys(slot,
-                      {"name", "start", "end", "allowed_activities",
-                       "coordinated_only_activities", "specified_activity",
-                       "hop_on_activity"},
-                      filename + ": ", " in a slot of '" + where + "'");
+    rejectUnknownKeys(
+        slot,
+        {"name", "start", "end", "allowed_activities",
+         "coordinated_only_activities", "coordinated_invitee_only_activities",
+         "specified_activity", "hop_on_activity"},
+        filename + ": ", " in a slot of '" + where + "'");
     TimeSlot ts;
     ts.name = slot["name"].as<std::string>();
     ts.start = slot["start"].as<std::string>();
@@ -58,6 +59,10 @@ std::vector<TimeSlot> parseSlotList(const YAML::Node& slot_list_node,
     if (slot["coordinated_only_activities"])
       ts.coordinated_only_activities =
           slot["coordinated_only_activities"].as<std::vector<std::string>>();
+    if (slot["coordinated_invitee_only_activities"])
+      ts.coordinated_invitee_only_activities =
+          slot["coordinated_invitee_only_activities"]
+              .as<std::vector<std::string>>();
 
     if (slot["specified_activity"]) {
       rejectUnknownKeys(

@@ -1107,3 +1107,33 @@ TEST_CASE("disease names must be symptom tags and transmission modes") {
         doctest::Contains("is missing 'stages'"), std::runtime_error);
   }
 }
+
+// Invitee-only activities are read on per-day-type slots and on flat_slots.
+TEST_CASE("coordinated_invitee_only_activities is read on every slot list") {
+  ScopedTestFiles files{"june_strict_invitee_only"};
+  const auto file = files.write("schedules.yaml", R"(
+day_type_cycle: [weekday]
+default_schedule_type: adult
+schedule_types:
+  adult:
+    weekday:
+      - {name: day, start: "00:00", end: "24:00", allowed_activities: [work],
+         coordinated_invitee_only_activities: [visit]}
+  trip:
+    is_temporary: true
+    flat_slots:
+      - {name: away, start: "00:00", end: "24:00", allowed_activities: [visit],
+         coordinated_invitee_only_activities: [chat]}
+)");
+  const ScheduleConfig schedule = ConfigLoader::loadSchedule(file.string());
+  for (const auto& type : schedule.schedule_types) {
+    if (type.name == "adult") {
+      const auto& slot = type.slots_by_day_type.at("weekday").at(0);
+      CHECK(slot.coordinated_invitee_only_activities ==
+            std::vector<std::string>{"visit"});
+    } else {
+      CHECK(type.flat_slots.at(0).coordinated_invitee_only_activities ==
+            std::vector<std::string>{"chat"});
+    }
+  }
+}

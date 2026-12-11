@@ -439,6 +439,9 @@ schedule_types:
   do) and optionally `coordinated_only_activities` (slots that exist
   only for coordinated encounters — e.g. `sex` doesn't roll on its
   own; it's only realised when a partner pair commits).
+  `coordinated_invitee_only_activities` is the same for accepting only:
+  the person can be invited away from the slot (on shift, say) but proposes
+  no encounter in it.
 - `participation` is the per-day probability the person engages in
   that activity at all. `0.3` weekday leisure ⇒ 30% chance to leave
   the house for leisure on a weekday.

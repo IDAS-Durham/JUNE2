@@ -464,9 +464,12 @@ bool CoordinatedEncounterManager::isScheduleCompatible(
 
   // Use pre-cached masks (no string comparisons)
   // OR in coordinated_only_activity_mask so encounters can trigger on
-  // activities that are only available via coordinated encounters.
-  ActivityMask slot_mask = schedule_slots[slot].allowed_activity_mask |
-                           schedule_slots[slot].coordinated_only_activity_mask;
+  // activities that are only available via coordinated encounters, and the
+  // invitee-only mask, which counts here and not when proposing.
+  const TimeSlot& invitee_slot = schedule_slots[slot];
+  ActivityMask slot_mask = invitee_slot.allowed_activity_mask |
+                           invitee_slot.coordinated_only_activity_mask |
+                           invitee_slot.coordinated_invitee_only_activity_mask;
   ActivityMask trigger_mask = def.trigger_mask;
   return (slot_mask & trigger_mask) != 0;
 }

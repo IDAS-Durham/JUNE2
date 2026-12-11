@@ -3970,3 +3970,84 @@ TEST_CASE("10h. a day type offering the trigger needs a participation row") {
     CHECK_NOTHROW(tw.config.resolve(tw.world));
   }
 }
+
+// =============================================================================
+// SECTION 11: invitee-only activities
+//
+// A slot can let someone accept an encounter without letting them propose
+// one.
+// =============================================================================
+
+namespace {
+// Everyone's one slot offers work, with leisure (the trigger) invitee-only,
+// or with invitee_only false, coordinated-only (which lets them propose).
+void giveShiftSchedule(EncounterTestWorld& tw, bool invitee_only = true) {
+  ScheduleType sched;
+  sched.name = "on_shift";
+  TimeSlot ts;
+  ts.name = "shift";
+  ts.start = "00:00";
+  ts.end = "23:59";
+  ts.allowed_activities = {"work"};
+  if (invitee_only)
+    ts.coordinated_invitee_only_activities = {"leisure"};
+  else
+    ts.coordinated_only_activities = {"leisure"};
+  sched.slots_by_day_type["workday"].push_back(ts);
+  sched.slots_by_day_type["rest_day"].push_back(ts);
+  tw.config.schedule.schedule_types.push_back(sched);
+  tw.config.schedule.default_schedule_type = "on_shift";
+  // Day type order for these tests: workday=0, rest_day=1
+  tw.config.schedule.day_type_names = {"workday", "rest_day"};
+  tw.config.schedule.day_type_cycle = {"workday", "rest_day"};
+  tw.config.resolve(tw.world);
+  for (auto& p : tw.world.people)
+    p.cached_schedule_type_ = &tw.config.schedule.schedule_types.back();
+}
+}  // namespace
+
+TEST_CASE("Invitee-only activity - lets the invitee accept") {
+  auto tw = buildEncounterWorld(
+      2, 1, "pub", "friendships", "social_encounters", false, "", {"leisure"},
+      InviteDistribution{DistributionType::FIXED, 1.0, 0.5, 1}, 1.0, 1.0);
+  giveShiftSchedule(tw);
+  CoordinatedEncounterManager cem(tw.world, tw.config, 0);
+
+  EncounterProposal prop;
+  prop.encounter_id = 1;
+  prop.host_id = 0;
+  prop.host_rank = 0;
+  prop.invitee_id = 1;
+  prop.venue_id = 100;
+  prop.venue_owner_rank = 0;
+  prop.venue_type_id = tw.world.getVenueTypeIndex("pub");
+  prop.slot = 0;
+  prop.encounter_type_id = 0;
+
+  std::vector<EncounterReply> replies;
+  cem.processProposals({prop}, {prop}, replies, 0);
+  REQUIRE(replies.size() == 1);
+  CHECK(replies[0].status == ReplyStatus::ACCEPTED);
+}
+
+TEST_CASE("Invitee-only activity - does not let anyone propose") {
+  auto tw = buildEncounterWorld(
+      4, 1, "pub", "friendships", "social_encounters", false, "", {"leisure"},
+      InviteDistribution{DistributionType::FIXED, 1.0, 0.5, 1}, 1.0, 1.0);
+  giveShiftSchedule(tw);
+  CoordinatedEncounterManager cem(tw.world, tw.config, 0);
+  std::vector<EncounterProposal> proposals;
+  cem.generateProposals(0, proposals, 0);
+  CHECK(proposals.empty());
+
+  SUBCASE("whereas coordinated-only does") {
+    auto open = buildEncounterWorld(
+        4, 1, "pub", "friendships", "social_encounters", false, "", {"leisure"},
+        InviteDistribution{DistributionType::FIXED, 1.0, 0.5, 1}, 1.0, 1.0);
+    giveShiftSchedule(open, false);
+    CoordinatedEncounterManager open_cem(open.world, open.config, 0);
+    std::vector<EncounterProposal> open_proposals;
+    open_cem.generateProposals(0, open_proposals, 0);
+    CHECK_FALSE(open_proposals.empty());
+  }
+}
