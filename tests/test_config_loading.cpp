@@ -145,9 +145,9 @@ TEST_CASE("ConfigLoader - Vaccine dose onset") {
     const auto misordered = [&](const std::string& effective,
                                 const std::string& waning,
                                 const std::string& finished) {
-      return std::vector<std::string>{
-          "days_to_effective: " + effective, "days_to_waning: " + waning,
-          "days_to_finished: " + finished};
+      return std::vector<std::string>{"days_to_effective: " + effective,
+                                      "days_to_waning: " + waning,
+                                      "days_to_finished: " + finished};
     };
     // effective after waning
     auto fields = misordered("120", "100", "200");
@@ -783,6 +783,60 @@ TEST_CASE("ConfigLoader - Optional Files Handling") {
 
     CHECK_THROWS_AS(ConfigLoader::loadCoordinatedEncounters(bad_file.string()),
                     std::runtime_error);
+  }
+
+  SUBCASE("duplicate coordinated encounter names throw instead of aliasing") {
+    // The name keys encounter_type_id, which an invitee uses to find the def
+    // a proposal came from. Two defs sharing a name would share an id.
+    const std::string encounter_body =
+        "      network: friendships\n"
+        "      trigger_slots: [leisure]\n"
+        "      allowed_venues: [pub]\n"
+        "      proposal_probability: 0.5\n"
+        "      invite_distribution:\n"
+        "        type: fixed\n"
+        "        count: 1\n";
+    ScopedTestFiles files("june_config_duplicate_ce_test");
+    const auto duplicate_file = files.write(
+        "duplicate.yaml", "coordinated_encounters:\n  encounters:\n"
+                          "    - name: chat\n" +
+                              encounter_body + "    - name: chat\n" +
+                              encounter_body);
+
+    bool threw = false;
+    try {
+      ConfigLoader::loadCoordinatedEncounters(duplicate_file.string());
+    } catch (const std::runtime_error& error) {
+      threw = true;
+      CHECK(std::string(error.what()).find("'chat'") != std::string::npos);
+    }
+    CHECK(threw);
+  }
+
+  SUBCASE("hop_schedule is read, and absent means no hop") {
+    ScopedTestFiles files("june_config_hop_schedule_test");
+    const auto file =
+        files.write("hop.yaml",
+                    "coordinated_encounters:\n  encounters:\n"
+                    "    - name: visit\n"
+                    "      network: friendships\n"
+                    "      trigger_slots: [leisure]\n"
+                    "      allowed_venues: [pub]\n"
+                    "      proposal_probability: 0.5\n"
+                    "      invite_distribution: {type: fixed, count: 1}\n"
+                    "      hop_schedule: overnight_trip\n"
+                    "    - name: chat\n"
+                    "      network: friendships\n"
+                    "      trigger_slots: [leisure]\n"
+                    "      allowed_venues: [pub]\n"
+                    "      proposal_probability: 0.5\n"
+                    "      invite_distribution: {type: fixed, count: 1}\n");
+    const auto config = ConfigLoader::loadCoordinatedEncounters(file.string());
+    REQUIRE(config.encounters.size() == 2);
+    for (const auto& def : config.encounters) {
+      if (def.name == "visit") CHECK(def.hop_schedule == "overnight_trip");
+      if (def.name == "chat") CHECK(def.hop_schedule.empty());
+    }
   }
 }
 
@@ -1435,5 +1489,119 @@ TEST_CASE("VaccinationConfig - resolve names campaign and tier") {
         "operator: '==', value: 1}]}\n");
     config.enabled = false;
     CHECK_NOTHROW(config.resolve(world));
+  }
+}
+
+namespace {
+
+// A coordinated_encounters file with the given frequency_groups block (may be
+// empty) and one encounter whose rate fields are `rate_fields`.
+std::string encountersYaml(const std::string& groups,
+                           const std::string& rate_fields,
+                           const std::string& triggers = "[leisure]") {
+  return "coordinated_encounters:\n"
+         "  enabled: true\n" +
+         groups +
+         "  encounters:\n"
+         "    - name: social\n"
+         "      network: friendships\n"
+         "      trigger_slots: " +
+         triggers +
+         "\n"
+         "      allowed_venues: [pub]\n"
+         "      invite_distribution: {type: fixed, count: 1}\n" +
+         rate_fields;
+}
+
+constexpr const char* kBudgetOnlyGroup =
+    "  frequency_groups:\n"
+    "    shared: {}\n";
+
+}  // namespace
+
+TEST_CASE("rate_source: participation and budget-only frequency groups load") {
+  ScopedTestFiles files("june_ce_rate_source");
+  auto load = [&](const std::string& yaml) {
+    return ConfigLoader::loadCoordinatedEncounters(
+        files.write("ce.yaml", yaml).string());
+  };
+
+  SUBCASE("participation alone") {
+    auto config =
+        load(encountersYaml("", "      rate_source: participation\n"));
+    CHECK(config.encounters[0].rate_from_participation);
+  }
+
+  SUBCASE("participation in a budget-only group") {
+    auto config = load(encountersYaml(kBudgetOnlyGroup,
+                                      "      rate_source: participation\n"
+                                      "      frequency_group: shared\n"));
+    CHECK(config.frequency_groups.at("shared").budget_only);
+    CHECK(config.encounters[0].frequency_group == "shared");
+  }
+
+  SUBCASE("proposal_probability in a budget-only group") {
+    CHECK_NOTHROW(load(encountersYaml(kBudgetOnlyGroup,
+                                      "      proposal_probability: 0.1\n"
+                                      "      frequency_group: shared\n")));
+  }
+
+  SUBCASE("unknown rate_source value") {
+    CHECK_THROWS_WITH_AS(
+        load(encountersYaml("", "      rate_source: schedule\n")),
+        doctest::Contains("only accepted value is 'participation'"),
+        std::runtime_error);
+  }
+
+  SUBCASE("participation needs exactly one trigger") {
+    CHECK_THROWS_WITH_AS(
+        load(encountersYaml("", "      rate_source: participation\n",
+                            "[leisure, evening]")),
+        doctest::Contains("exactly one trigger_slots entry"),
+        std::runtime_error);
+  }
+
+  SUBCASE("participation with proposal_probability") {
+    CHECK_THROWS_WITH_AS(
+        load(encountersYaml("",
+                            "      rate_source: participation\n"
+                            "      proposal_probability: 0.1\n")),
+        doctest::Contains("more than one rate source"), std::runtime_error);
+  }
+
+  SUBCASE("participation in a csv group") {
+    const auto csv = files.write("rates.csv", "events_per_month\n3\n");
+    const std::string group =
+        "  frequency_groups:\n"
+        "    rated: {csv: \"" +
+        csv.string() + "\"}\n";
+    CHECK_THROWS_WITH_AS(
+        load(encountersYaml(group,
+                            "      rate_source: participation\n"
+                            "      frequency_group: rated\n")),
+        doctest::Contains("may only join a budget-only group"),
+        std::runtime_error);
+  }
+
+  SUBCASE("a budget-only group is not a rate source") {
+    CHECK_THROWS_WITH_AS(
+        load(encountersYaml(kBudgetOnlyGroup,
+                            "      frequency_group: shared\n")),
+        doctest::Contains("missing rate source"), std::runtime_error);
+  }
+
+  SUBCASE("rate settings on a budget-only group") {
+    for (const char* key : {"rate_column: x", "rate_unit: per_day"}) {
+      INFO(key);
+      const std::string group = std::string(
+                                    "  frequency_groups:\n"
+                                    "    shared: {") +
+                                key + "}\n";
+      CHECK_THROWS_WITH_AS(
+          load(encountersYaml(group,
+                              "      rate_source: participation\n"
+                              "      frequency_group: shared\n")),
+          doctest::Contains("budget-only"), std::runtime_error);
+    }
   }
 }

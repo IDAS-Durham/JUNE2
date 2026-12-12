@@ -230,7 +230,13 @@ struct TimeSlot {
   // Activities available ONLY through coordinated encounters, not regular
   // activity assignment. E.g., "sex" can only happen via the coordinated
   // encounter pipeline during this slot, never through normal scheduling.
+  // Lets the person both propose and accept.
   std::vector<std::string> coordinated_only_activities;
+
+  // Like coordinated_only_activities, but for accepting only: the person can
+  // be invited away from this slot (on shift, say) but proposes nothing in
+  // it.
+  std::vector<std::string> coordinated_invitee_only_activities;
 
   // Pre-resolved: bitmask of allowed activity indices (bit i =
   // activity_names[i] is allowed)
@@ -240,9 +246,11 @@ struct TimeSlot {
 
   // Pre-resolved: bitmask of coordinated-only activity indices.
   // Encounter trigger checks use (allowed_activity_mask |
-  // coordinated_only_activity_mask). Regular ActivityManager uses only
+  // coordinated_only_activity_mask); the invitee's check also ORs in
+  // coordinated_invitee_only_activity_mask. Regular ActivityManager uses only
   // allowed_activity_mask.
   ActivityMask coordinated_only_activity_mask = 0;
+  ActivityMask coordinated_invitee_only_activity_mask = 0;
 
   // Optional: Specifies which index from person's activity list to use for a
   // specific activity type This allows control over activity selection (e.g.,
@@ -922,13 +930,20 @@ struct CoordinatedEncounterDef {
   InviteDistribution invite_distribution;
   double acceptance_probability = 1.0;
 
-  // Optional: name of the frequency group that supplies this encounter's
-  // per-person daily proposal rate from an external CSV. When set, the
-  // scalar proposal_probability is ignored, the host's daily roll uses
-  // the rate looked up from the frequency group's table. Encounters sharing
-  // a group share ONE roll per person per day (so their total realized rate
-  // sums to the CSV value, regardless of partner-mix).
+  // Optional: name of a frequency group. A csv group supplies this
+  // encounter's per-person daily proposal rate (in place of
+  // proposal_probability); encounters sharing it share ONE roll per person
+  // per day, so their total realised rate sums to the CSV value. A
+  // budget-only group (no csv) only caps its members at one encounter per
+  // person per day; the rate comes from elsewhere.
   std::optional<std::string> frequency_group;
+
+  // `rate_source: participation`: the host's proposal rate is its current
+  // schedule's participation rate for the (single) trigger activity on
+  // today's day type, rolled once per host per day. Excludes
+  // proposal_probability and a rate-bearing frequency_group; a budget-only
+  // group is allowed.
+  bool rate_from_participation = false;
 
   // Minimum attendees required at injection time (after policy filtering).
   // If fewer than this many participants survive policy checks, the encounter
@@ -940,6 +955,10 @@ struct CoordinatedEncounterDef {
   bool is_virtual = false;
   std::string virtual_contact_matrix = "";
 
+  // Optional temporary schedule an invitee hops onto on going to the
+  // encounter (e.g. an overnight stay). Empty = no hop. The host never hops.
+  std::string hop_schedule = "";
+
   // Pre-resolved caches (populated by CoordinatedEncounterConfig::resolve)
   ActivityMask trigger_mask = 0;        // Bitmask of trigger activity indices
   ActivityMask allowed_venue_mask = 0;  // Bitmask of allowed venue type indices
@@ -948,6 +967,12 @@ struct CoordinatedEncounterDef {
       kDefaultEncounterTypeId;  // Resolved encounter type ID
   int cached_virtual_venue_type_id =
       kUnknownVenueTypeId;  // Resolved virtual venue type ID
+  int16_t cached_hop_schedule_idx = -1;         // hop_schedule; -1 = no hop
+  int16_t cached_hop_return_schedule_idx = -1;  // its return_schedule
+  int16_t cached_trigger_activity_idx = -1;     // trigger_slots[0]
+  // Resolved when rate_from_participation: the name-keyed stream of the
+  // daily participation roll.
+  uint64_t cached_participation_rng_key = 0;
 };
 
 // Raw row from a frequency-group CSV, resolved for fast per-person lookup.
@@ -964,6 +989,9 @@ struct FrequencyGroup {
   std::string rate_column;
   std::string rate_unit;  // "per_day" | "per_week" | "per_month" | "per_year"
   std::vector<FrequencyRow> rows;
+  // No csv: the group rolls nothing and only enforces the shared
+  // once-a-day budget. Its members take their rate from participation.
+  bool budget_only = false;
 };
 
 // A follower is placed wherever a host ends up, every slot they are bound. The
@@ -1070,7 +1098,9 @@ struct CoordinatedEncounterConfig {
   // `follow:` block (sugar for a one-element list) or a `follows:` sequence.
   std::vector<FollowConfig> follows;
 
-  void resolve(WorldState& world, ContactMatrixConfig& contact_matrices);
+  // `schedule` resolves hop_schedule; a config with none may leave it out.
+  void resolve(WorldState& world, ContactMatrixConfig& contact_matrices,
+               const ScheduleConfig& schedule = ScheduleConfig{});
 };
 
 // =============================================================================

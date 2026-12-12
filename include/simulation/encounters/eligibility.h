@@ -10,6 +10,7 @@
 #include "core/world_state.h"
 #include "epidemiology/contact_window.h"
 #include "epidemiology/policy.h"
+#include "simulation/encounters/visit_hop.h"
 
 // Pass 1 of coordinated-encounter injection: which local participants of each
 // encounter survive the alive + policy checks. Exposed here (rather than kept
@@ -30,6 +31,7 @@ namespace encounters {
 struct EncounterLookups {
   std::unordered_map<uint8_t, std::vector<int16_t>> trigger_activities;
   std::unordered_map<uint8_t, int> min_attendees;
+  VisitHops visit_hops;
 };
 
 // Pass-1 result for one daily_encounter: which local participants pass the
@@ -91,6 +93,7 @@ EncounterLookups buildEncounterLookups(
 
 // Per-encounter, compute the local participants who survive the alive +
 // policy-block checks. Encounters not scheduled for this slot are skipped.
+// Someone on a visit hop is away visiting, so is never eligible.
 // Each returned entry points back at its source encounter via .encounter_idx.
 //
 // The policy question asked is "would a policy remove this person from this

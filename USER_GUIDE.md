@@ -439,9 +439,19 @@ schedule_types:
   do) and optionally `coordinated_only_activities` (slots that exist
   only for coordinated encounters — e.g. `sex` doesn't roll on its
   own; it's only realised when a partner pair commits).
+  `coordinated_invitee_only_activities` is the same for accepting only:
+  the person can be invited away from the slot (on shift, say) but proposes
+  no encounter in it.
 - `participation` is the per-day probability the person engages in
   that activity at all. `0.3` weekday leisure ⇒ 30% chance to leave
   the house for leisure on a weekday.
+- `remain_at_previous_venue` is a built-in activity with no venues of its
+  own: the person stays at the venue (and subset) they were at the timestep
+  before. It falls back to their residence when they were at no venue (dead,
+  `none`, `no_venue`) or at a coordinated encounter's virtual venue. It is
+  always resolved at runtime, even if `performance.yaml` lists it as
+  deterministic. Use it in a trip's `flat_slots` to sleep where the trip
+  went.
 - A schedule type with no `selection` matches everyone at its priority.
   A type that should be reachable only from `schedules.csv` needs a
   selection that can never match, for example
@@ -531,11 +541,102 @@ Key fields:
 | `proposal_probability` / `acceptance_probability` | Multipliers on the offer/accept stages. |
 | `allowed_venues` | Real venue names. Empty + `is_virtual: true` ⇒ encounter happens at a synthetic venue. |
 | `virtual_contact_matrix` | When `is_virtual: true`, which key in `contact_matrices.yaml` supplies the contact rates and β. |
+| `hop_schedule` | Optional temporary schedule that each invitee hops onto on going to the encounter. See below. |
+
+**Visits that last (`hop_schedule`).** An encounter lasts one slot. To keep
+an invitee at the host's venue afterwards (an overnight stay, say), name a
+temporary schedule as its `hop_schedule`. The encounter counts as that
+schedule's first `flat_slots` entry; the invitee then runs the rest, and
+`remain_at_previous_venue` slots keep them at the host's venue. The host
+never hops: the encounter is at their own venue.
+
+```yaml
+# schedules.yaml
+overnight_visit:
+  priority: -40
+  is_temporary: true
+  flat_slots:
+    - {name: visit,   start: "09:00", end: "18:00", allowed_activities: [visit_friend]}
+    - {name: evening, start: "18:00", end: "21:00", allowed_activities: [remain_at_previous_venue]}
+    - {name: night,   start: "21:00", end: "08:00", allowed_activities: [remain_at_previous_venue]}
+    - {name: morning, start: "08:00", end: "09:00", allowed_activities: [residence]}
+  participation:
+    visit_friend: {weekday: 1.0, weekend: 1.0}
+    remain_at_previous_venue: {weekday: 1.0, weekend: 1.0}
+    residence: {weekday: 1.0, weekend: 1.0}
+
+# coordinated_encounters.yaml, in the encounter
+    trigger_slots: ["visit_friend"]
+    hop_schedule: "overnight_visit"
+```
+
+- Someone on such a visit is not eligible for any encounter until it ends.
+- Someone already on a hop (a traveller, say) keeps it: they get the one-slot
+  visit and no trip.
+- Attendees are recorded doing the encounter's first trigger activity.
+- A `hop_schedule` that is not a schedule type, not temporary or has no
+  `flat_slots` stops the run at load.
+
+Encounter names must be unique. An invitee judges each proposal against
+the encounter that made it (its acceptance probability and trigger slots),
+so several encounters may share venue types.
+
+### Proposal rate
+
+Each encounter takes its host's proposal rate from exactly one source:
+
+| Source | Unit | Rate |
+|---|---|---|
+| `proposal_probability: p` | per valid slot | Scalar chance, rolled again in each valid trigger slot. |
+| `frequency_group: <csv group>` | per day | Group CSV row matched on person properties; one roll per person, group and day. |
+| `rate_source: participation` | per day | Host's current schedule `participation[day_type][trigger]`; one roll per host, encounter and day. |
+
+`proposal_probability` is per slot, so more valid slots give more
+chances. The other two are per day: extra valid slots do not raise them.
+
+`rate_source: participation` lets the schedule set the rate, so it can
+differ by schedule type and day type (e.g. merchants vs standard
+workers). Rules:
+
+- exactly one `trigger_slots` entry, whose `participation` rate is read;
+- every schedule day type whose slots offer the trigger (allowed or
+  coordinated-only) needs a `participation` entry for it, or the run
+  fails at start-up. `0.0` is allowed;
+- if the trigger is also a regular allowed activity (e.g. `leisure`),
+  the same number drives both;
+- invitee acceptance is unchanged (`acceptance_probability`).
+
+```yaml
+coordinated_encounters:
+  frequency_groups:
+    social_med: {}                     # budget-only: no csv
+  encounters:
+    - name: social_day
+      trigger_slots: [social]
+      rate_source: participation
+      frequency_group: social_med
+      # ...
+    - name: social_overnight
+      trigger_slots: [social_overnight]
+      rate_source: participation
+      frequency_group: social_med
+      # ...
+```
+
+A frequency group without `csv` is **budget-only**: no roll of its own,
+just a shared once-a-day budget across its members (`rate_column` /
+`rate_unit` are rejected). It is not a rate source, so each member still
+needs `proposal_probability` or `rate_source: participation`.
+`rate_source: participation` encounters may only join budget-only
+groups. Members go in priority order, so a later member's effective rate
+is (1 − p_earlier)·p_later.
 
 Enabling or disabling an encounter changes the random draws of every
 encounter listed after it, because the draw key counts the enabled
 encounters in order. Expect different (but still reproducible) results
-for those encounters after such an edit.
+for those encounters after such an edit. The daily roll of
+`rate_source: participation` is keyed by encounter name, so it is not
+affected.
 
 ---
 
@@ -1763,6 +1864,9 @@ start); the resumed run fills `[completed_day + 1, total_days)`. To run
   start undecided. A person held in place by a removed policy is released
   at resume. Rank 0 prints what was dropped, added or moved; nothing is
   printed when the list is unchanged.
+- A checkpoint does not store where people are. A run resumed onto a slot
+  of `remain_at_previous_venue` sends those people to their residence for
+  that slot, so it differs from an uninterrupted run from there on.
 - Draws are keyed by policy name, so a policy that only moved position
   draws as it would have in an uninterrupted run. A new or renamed policy
   draws afresh.

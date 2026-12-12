@@ -67,7 +67,8 @@ std::vector<CoordinatedEncounter> dedupAndSortDailyEncounters(
 void applyEncounterInjection(
     const std::vector<EncounterEligibility>& slot_encounters,
     const std::vector<CoordinatedEncounter>& daily_encounters,
-    const encounters::GlobalEligibility& global, const WorldState& world,
+    const encounters::GlobalEligibility& global,
+    const encounters::VisitHops& visit_hops, WorldState& world,
     std::vector<PersonLocation>& locations, DomainManager* domain_mgr) {
   for (size_t i = 0; i < slot_encounters.size(); ++i) {
     const auto& ee = slot_encounters[i];
@@ -89,6 +90,9 @@ void applyEncounterInjection(
       if (enc.host_subset_index >= 0)
         locations[array_idx].subset_index = enc.host_subset_index;
     }
+    if (const auto* hop = visit_hops.find(enc.encounter_type_id))
+      encounters::startVisit(*hop, enc.host_id, ee.eligible_indices, world,
+                             locations);
 
 #ifdef USE_MPI
     // Register virtual venue ownership so the visitor exchange can route
@@ -235,8 +239,8 @@ void Simulator::injectCoordinatedEncountersIntoSlot(int time_slot_index) {
 
   // Pass 2: stamp venue_id / encounter_type_id onto eligible participants
   // for encounters that meet their min_required threshold.
-  applyEncounterInjection(slot_encounters, daily_encounters, global_ids, world_,
-                          locations_, domain_mgr_);
+  applyEncounterInjection(slot_encounters, daily_encounters, global_ids,
+                          lookups.visit_hops, world_, locations_, domain_mgr_);
 
   // Who the going-ahead encounters asked, for the Contact window. The follow
   // step comes next and may still move some of them.

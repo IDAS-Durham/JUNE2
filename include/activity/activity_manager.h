@@ -115,16 +115,27 @@ class ActivityManager {
   // Not re-entrant: hierarchical sampling uses thread_local scratch buffers
   // shared across calls on the same thread, so calls must be sequential per
   // thread (safe across threads, not safe recursively/interleaved).
+  // `previous_location` is the person's location from the timestep before,
+  // not yet overwritten; only remain_at_previous_venue reads it, and falls
+  // back to residence when it is null, has no venue or is virtual.
   std::pair<VenueId, SubsetIndex> selectVenue(
       const Person& person, int16_t activity_idx,
       const TimeSlot&
           slot,  // Used for specified_activity (to select specific venue index)
-      uint64_t time_key, int logical_day);
+      uint64_t time_key, int logical_day,
+      const PersonLocation* previous_location = nullptr);
   // Thin wrapper: forwards current_sim_day_ as logical_day.
-  std::pair<VenueId, SubsetIndex> selectVenue(const Person& person,
-                                              int16_t activity_idx,
-                                              const TimeSlot& slot,
-                                              uint64_t time_key);
+  std::pair<VenueId, SubsetIndex> selectVenue(
+      const Person& person, int16_t activity_idx, const TimeSlot& slot,
+      uint64_t time_key, const PersonLocation* previous_location = nullptr);
+
+  // True for remain_at_previous_venue: an activity with no venues of its own,
+  // whose venue is wherever the person was the timestep before. Never fixed
+  // at precompute, since there is no previous location then.
+  bool isRemainAtPreviousVenue(int16_t activity_idx) const {
+    return remain_at_previous_venue_act_idx_ >= 0 &&
+           activity_idx == remain_at_previous_venue_act_idx_;
+  }
 
   PerformanceStats stats_;
 
@@ -133,6 +144,7 @@ class ActivityManager {
   int16_t residence_act_idx_ = -1;
   int16_t none_act_idx_ = -1;
   int16_t no_venue_act_idx_ = -1;
+  int16_t remain_at_previous_venue_act_idx_ = -1;
 
   void ensureIndicesCached();
 
@@ -241,9 +253,10 @@ class ActivityManager {
                          std::vector<ScheduleEntry>& dt_schedules);
 
   // Fills `available` with the slot's allowed activity indices, restricted
-  // to those the person actually has venues for. no_venue_act_idx_ and
-  // property-dispatch activities are always retained (their venue check
-  // happens later). Output is cleared at the start.
+  // to those the person actually has venues for. no_venue_act_idx_,
+  // remain_at_previous_venue and property-dispatch activities are always
+  // retained (their venue check happens later). Output is cleared at the
+  // start.
   void filterAvailableActivities(const Person& person, const TimeSlot& slot,
                                  std::vector<int16_t>& available) const;
 
@@ -294,7 +307,8 @@ class ActivityManager {
                                int day_type_idx, uint64_t time_key,
                                int16_t& scheduled_activity_index,
                                VenueId& scheduled_venue_id,
-                               SubsetIndex& scheduled_subset_idx);
+                               SubsetIndex& scheduled_subset_idx,
+                               const PersonLocation* previous_location);
 
   // Hybrid branch of resolveStochasticEntry: re-rolls participation via
   // selectActivity. If the runtime activity matches the precomputed
@@ -307,7 +321,8 @@ class ActivityManager {
                           const TimeSlot& current_slot,
                           int16_t& scheduled_activity_index,
                           VenueId& scheduled_venue_id,
-                          SubsetIndex& scheduled_subset_idx);
+                          SubsetIndex& scheduled_subset_idx,
+                          const PersonLocation* previous_location);
 
   // Re-evaluates a non-deterministic precomputed schedule entry at runtime.
   // For hybrid entries, re-rolls participation and reuses the precomputed
@@ -319,7 +334,8 @@ class ActivityManager {
       Person& person, const ScheduleEntry& entry, int time_slot_index,
       int day_type_idx, uint64_t time_key, const ScheduleType*& sched_type,
       const TimeSlot*& current_slot, int16_t& scheduled_activity_index,
-      VenueId& scheduled_venue_id, SubsetIndex& scheduled_subset_idx);
+      VenueId& scheduled_venue_id, SubsetIndex& scheduled_subset_idx,
+      const PersonLocation* previous_location);
 
   // Handles the non-hopped, non-dead branch of assignActivities (single
   // slot form): resolves the person's schedule type (lazily caching),
@@ -351,10 +367,12 @@ class ActivityManager {
   // same logical slot always hashes identically.  hop_start_day is the sim day
   // the hop began; the slot's day type is derived from hop_start_day + k / n.
   // Shared by advanceHoppedSchedule (forward) and findLastNonNullVenueOnHop
-  // (backward) so the two can never diverge.
+  // (backward) so the two can never diverge. `previous_location` goes to
+  // selectVenue; the backward scan has none, so remain_at_previous_venue
+  // resolves to residence there.
   std::tuple<int16_t, VenueId, SubsetIndex> resolveHopSlot(
       const Person& person, const ScheduleType& hopped, int16_t k,
-      int hop_start_day);
+      int hop_start_day, const PersonLocation* previous_location = nullptr);
 
   // Handles a person who is currently on a hopped (temporary) schedule.
   // Assigns from flat_slots[schedule_hop.temp_slot_progress] and advances it.

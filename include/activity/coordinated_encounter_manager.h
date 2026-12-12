@@ -122,6 +122,21 @@ class CoordinatedEncounterManager {
                                        const std::string& fg_name,
                                        int current_day);
 
+  // True iff fg_name names a budget-only group (no csv, no roll).
+  bool isBudgetOnlyGroup(const std::string& fg_name) const;
+
+  // True iff the encounter's rate is the scalar proposal_probability, rolled
+  // per valid slot: no participation source and no rate-bearing group.
+  bool usesScalarProposalProbability(
+      const CoordinatedEncounterDef& enc_def) const;
+
+  // rate_source: participation. One roll per (host, day, encounter) against
+  // the host schedule's participation rate for the trigger activity on
+  // today's day type. Call only once valid slots exist.
+  bool rollParticipationRate(const Person& person,
+                             const CoordinatedEncounterDef& enc_def,
+                             int current_day, int day_type_idx) const;
+
   // Returns the slot indices valid for this encounter type from the person's
   // remaining pool
   std::vector<int> getValidSlotsForType(const Person& person,
@@ -157,11 +172,11 @@ class CoordinatedEncounterManager {
                      std::vector<PersonId>& eligible_partners, SplitMix64& gen,
                      std::vector<EncounterProposal>& out_proposals);
 
-  // Per-slot body of generateProposals. Runs the rate gate (frequency-group
-  // bypass or proposal_probability roll), venue selection, partner gather, and
-  // emitProposals. On success, marks the slot committed for the host and
-  // (when fg_name_ptr is set) records the per-(person, group) commitment.
-  // Returns true iff a proposal block was emitted.
+  // Per-slot body of generateProposals. Runs the rate gate (the
+  // proposal_probability roll, if that is the rate source), venue selection,
+  // partner gather, and emitProposals. On success, marks the slot committed for
+  // the host and (when fg_name_ptr is set) records the per-(person, group)
+  // commitment. Returns true iff a proposal block was emitted.
   bool tryEmitForOneSlot(
       const Person& person, size_t person_idx,
       const CoordinatedEncounterDef& enc_def, int slot_idx, int virtual_v_type,
@@ -181,7 +196,9 @@ class CoordinatedEncounterManager {
 
   // --- processProposals helpers ---
 
-  // Finds the encounter definition matching a proposal's venue type
+  // Finds the enabled encounter definition that made a proposal, by its
+  // encounter type id. Several definitions may share a venue type, so the
+  // venue type cannot identify one.
   const CoordinatedEncounterDef* findMatchingEncounterDef(
       const EncounterProposal& prop) const;
 
