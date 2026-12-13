@@ -555,9 +555,8 @@ TEST_CASE(
   /**
    * SCENARIO: A physical proposal carries the venue type every downstream
    * participant reads, so manufacturing one whose type is unresolvable must
-   * throw. Without the check, allowed_venue_mask only holds types below 32,
-   * so a 255 proposal is later rejected as a no-matching-def warning that is
-   * indistinguishable from a configuration that disallows this type.
+   * throw. Without the check, the 255 would travel on to the finalised
+   * encounter and the people placed by it.
    *
    * The reachable way to build one: a registry with the venue type at index
    * 255, aliasing kUnknownVenueTypeId.
@@ -2213,14 +2212,13 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "6d. Regression — Unmatched venue_type_id is explicitly rejected, "
+    "6d. Regression — Unmatched encounter_type_id is explicitly rejected, "
     "not silently accepted [Bug #5 Fix]") {
   /**
-   * BUG: processProposals would silently accept proposals whose
-   * venue_type_id did not match any encounter definition. When
-   * matched_def was NULL and the invitee had no cached schedule,
-   * the fallback path set schedule_allows = true and the proposal
-   * was accepted with probability 1.0.
+   * BUG: processProposals would silently accept proposals that matched no
+   * encounter definition. When matched_def was NULL and the invitee had no
+   * cached schedule, the fallback path set schedule_allows = true and the
+   * proposal was accepted with probability 1.0.
    *
    * FIX: processProposals now rejects proposals with no matching
    * encounter definition via REJECTED_NO_MATCHING_DEF.
@@ -2232,7 +2230,7 @@ TEST_CASE(
 
   CoordinatedEncounterManager cem(tw.world, tw.config, 0);
 
-  // Construct a proposal with a bogus venue_type_id (99) that
+  // Construct a proposal with a bogus encounter_type_id (99) that
   // won't match any encounter definition
   EncounterProposal prop;
   prop.encounter_id = 8888;
@@ -2241,15 +2239,51 @@ TEST_CASE(
   prop.invitee_id = 1;
   prop.venue_id = -5000;
   prop.venue_owner_rank = 0;
-  prop.venue_type_id = 99;  // No encounter def has this venue_type_id
+  prop.venue_type_id = 99;
   prop.slot = 0;
-  prop.encounter_type_id = 0;
+  prop.encounter_type_id = 99;  // No encounter def has this type
 
   std::vector<EncounterReply> replies;
   cem.processProposals({prop}, {prop}, replies, 0);
 
   REQUIRE(replies.size() == 1);
   CHECK(replies[0].status == ReplyStatus::REJECTED_NO_MATCHING_DEF);
+}
+
+TEST_CASE("6e. A reply is judged by the encounter that sent the proposal") {
+  // Two encounters meet at the same venue type on different activities. The
+  // first one's trigger and acceptance must not apply to the second's invite.
+  auto tw = buildEncounterWorld(
+      2, 1, "pub", "friendships", "leisure_meet", false, "", {"leisure"},
+      InviteDistribution{DistributionType::FIXED, 1.0, 0.5, 1},
+      /*proposal_prob=*/1.0, /*acceptance_prob=*/0.0);
+  tw.world.encounter_type_names.push_back("work_meet");
+  auto& encounters = tw.config.coordinated_encounters.encounters;
+  CoordinatedEncounterDef work_meet = encounters[0];
+  work_meet.name = "work_meet";
+  work_meet.trigger_slots = {"work"};
+  work_meet.acceptance_probability = 1.0;
+  encounters.push_back(work_meet);
+  tw.config.resolve(tw.world);
+  addScheduleToAll(tw, "open", {{"day", {"work", "residence"}}});
+
+  EncounterProposal prop;
+  prop.encounter_id = 8889;
+  prop.host_id = 0;
+  prop.host_rank = 0;
+  prop.invitee_id = 1;
+  prop.venue_id = 100;
+  prop.venue_owner_rank = 0;
+  prop.venue_type_id = 2;  // the pub, shared by both encounters
+  prop.slot = 0;
+  prop.encounter_type_id = encounters[1].cached_encounter_type_id;
+
+  CoordinatedEncounterManager cem(tw.world, tw.config, 0);
+  std::vector<EncounterReply> replies;
+  cem.processProposals({prop}, {prop}, replies, 0);
+
+  REQUIRE(replies.size() == 1);
+  CHECK(replies[0].status == ReplyStatus::ACCEPTED);
 }
 
 // =============================================================================

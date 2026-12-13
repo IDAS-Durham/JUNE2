@@ -1620,17 +1620,13 @@ void CoordinatedEncounterConfig::resolve(
       enc.cached_participation_rng_key = hash_name("participation:" + enc.name);
     }
 
-    // allowed_venue_mask: bit i set if venue_type_names[i] is in allowed_venues
-    enc.allowed_venue_mask = 0;
     for (const auto& vname : enc.allowed_venues) {
-      int idx = world.getVenueTypeIndex(vname);
-      if (idx < 0) {
+      if (world.getVenueTypeIndex(vname) < 0) {
         throw std::runtime_error(
             where + "allowed_venues names '" + vname +
             "', which is not a venue type in this world. Venue types: " +
             listNames(world.venue_type_names));
       }
-      enc.allowed_venue_mask |= (ActivityMask(1) << idx);
     }
 
     // Network resolution: looked up from the static network registry.
@@ -1923,50 +1919,6 @@ void VaccinationTier::resolve(const WorldState& world,
   }
 }
 
-// An encounter with rate_source: participation reads its host's
-// participation rate for the trigger activity. A day type whose slots offer
-// the trigger (allowed or coordinated-only) but which has no participation
-// row for it would silently read 0, so fail loud. An explicit 0.0 is fine.
-// Temporary schedules have no day types and are skipped, as are encounters
-// that are switched off (feature-wide or individually).
-static void checkParticipationRowsForRateSources(
-    const ScheduleConfig& schedule,
-    const CoordinatedEncounterConfig& coordinated_encounters) {
-  if (!coordinated_encounters.enabled) return;
-  auto slotOffers = [](const TimeSlot& slot, const std::string& activity) {
-    auto has = [&](const std::vector<std::string>& names) {
-      return std::find(names.begin(), names.end(), activity) != names.end();
-    };
-    return has(slot.allowed_activities) ||
-           has(slot.coordinated_only_activities);
-  };
-  for (const auto& enc : coordinated_encounters.encounters) {
-    if (!enc.enabled || !enc.rate_from_participation) continue;
-    const std::string& trigger = enc.trigger_slots.front();
-    for (const auto& sched_type : schedule.schedule_types) {
-      if (sched_type.is_temporary) continue;
-      for (const auto& [day_type, slots] : sched_type.slots_by_day_type) {
-        const bool offered = std::any_of(
-            slots.begin(), slots.end(),
-            [&](const TimeSlot& slot) { return slotOffers(slot, trigger); });
-        if (!offered) continue;
-        auto row = sched_type.participation_by_day_type.find(day_type);
-        if (row == sched_type.participation_by_day_type.end() ||
-            row->second.count(trigger) == 0) {
-          throw std::runtime_error(
-              "coordinated encounter '" + enc.name +
-              "' uses rate_source: participation, but schedule '" +
-              sched_type.name + "' offers '" + trigger + "' on day type '" +
-              day_type + "' with no participation rate for it. Add '" +
-              trigger +
-              "' to that day type's participation (0.0 is "
-              "allowed).");
-        }
-      }
-    }
-  }
-}
-
 void Config::resolve(WorldState& world) {
   checkConfigConsistency(*this, world);
   simulation.resolve(world);
@@ -1976,7 +1928,6 @@ void Config::resolve(WorldState& world) {
   vaccination.resolve(world);
   contact_matrices.resolve(world);
   coordinated_encounters.resolve(world, contact_matrices);
-  checkParticipationRowsForRateSources(schedule, coordinated_encounters);
   performance.resolve(world);
 }
 

@@ -196,7 +196,7 @@ class CoordinatedEncounterManager {
 
   // --- processProposals helpers ---
 
-  // Finds the encounter definition matching a proposal's venue type
+  // Finds the encounter definition matching a proposal's encounter type
   const CoordinatedEncounterDef* findMatchingEncounterDef(
       const EncounterProposal& prop) const;
 

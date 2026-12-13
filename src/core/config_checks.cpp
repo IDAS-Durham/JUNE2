@@ -1,5 +1,6 @@
 #include "utils/config_checks.h"
 
+#include <algorithm>
 #include <stdexcept>
 #include <string>
 
@@ -7,6 +8,51 @@
 #include "core/world_state.h"
 
 namespace june {
+
+namespace {
+
+// An encounter with rate_source: participation reads its host's
+// participation rate for the trigger activity. A day type whose slots offer
+// the trigger (allowed or coordinated-only) but which has no participation
+// row for it would silently read 0, so fail loud. An explicit 0.0 is fine.
+// Temporary schedules have no day types and are skipped, as are encounters
+// that are switched off (feature-wide or individually).
+void checkParticipationRowsForRateSources(
+    const ScheduleConfig& schedule,
+    const CoordinatedEncounterConfig& coordinated_encounters) {
+  if (!coordinated_encounters.enabled) return;
+  for (const auto& enc : coordinated_encounters.encounters) {
+    if (!enc.enabled || !enc.rate_from_participation) continue;
+    const std::string& trigger = enc.trigger_slots.front();
+    auto lists = [&](const std::vector<std::string>& names) {
+      return std::find(names.begin(), names.end(), trigger) != names.end();
+    };
+    auto offers = [&](const TimeSlot& slot) {
+      return lists(slot.allowed_activities) ||
+             lists(slot.coordinated_only_activities);
+    };
+    for (const auto& sched_type : schedule.schedule_types) {
+      if (sched_type.is_temporary) continue;
+      for (const auto& [day_type, slots] : sched_type.slots_by_day_type) {
+        if (std::none_of(slots.begin(), slots.end(), offers)) continue;
+        auto row = sched_type.participation_by_day_type.find(day_type);
+        if (row == sched_type.participation_by_day_type.end() ||
+            row->second.count(trigger) == 0) {
+          throw std::runtime_error(
+              "coordinated encounter '" + enc.name +
+              "' uses rate_source: participation, but schedule '" +
+              sched_type.name + "' offers '" + trigger + "' on day type '" +
+              day_type + "' with no participation rate for it. Add '" +
+              trigger +
+              "' to that day type's participation (0.0 is "
+              "allowed).");
+        }
+      }
+    }
+  }
+}
+
+}  // namespace
 
 void checkConfigConsistency(const Config& config, const WorldState& world) {
   // Activity bitmasks (e.g. allowed_activity_mask) are ActivityMask
@@ -20,9 +66,8 @@ void checkConfigConsistency(const Config& config, const WorldState& world) {
         std::to_string(kActivityMaskWidth) +
         ". Reduce the number of activity types or widen the mask type.");
   }
-  // Venue-type masks also top out at 128 bits (ActivityMask, reused for
-  // allowed_venue_mask). Features with a narrower mask (e.g. the 64-bit
-  // enabled_venue_type_mask for partial presence) are checked separately
+  // Venue types share the 128 limit. Features with a narrower mask (e.g. the
+  // 64-bit enabled_venue_type_mask for partial presence) are checked separately
   // where that mask is resolved.
   constexpr size_t kVenueTypeMaskWidth = 128;
   if (world.venue_type_names.size() > kVenueTypeMaskWidth) {
@@ -108,6 +153,9 @@ void checkConfigConsistency(const Config& config, const WorldState& world) {
       }
     }
   }
+
+  checkParticipationRowsForRateSources(config.schedule,
+                                       config.coordinated_encounters);
 }
 
 }  // namespace june

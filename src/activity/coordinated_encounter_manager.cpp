@@ -175,11 +175,8 @@ bool CoordinatedEncounterManager::isFrequencyGroupBudgetAvailable(
       daily_p = lookupFrequencyDailyP(person, world_, fg_it->second);
     }
     // Budget-only: nothing to roll; only the committed check below applies.
-    const bool budget_only =
-        fg_it != config_.coordinated_encounters.frequency_groups.end() &&
-        fg_it->second.budget_only;
-    bool hit = budget_only;
-    if (!budget_only) {
+    bool hit = isBudgetOnlyGroup(fg_name);
+    if (!hit) {
       uint64_t group_key = hash_name(fg_name);
       SplitMix64 fg_gen(mix_seed(config_.simulation.random_seed, person.id,
                                  current_day, group_key));
@@ -374,11 +371,11 @@ void CoordinatedEncounterManager::emitProposals(
     SplitMix64& gen, std::vector<EncounterProposal>& out_proposals) {
   // The proposal is the single manufacture point for the venue type every
   // downstream participant reads: the reply copies it, and so does the
-  // finalised encounter. An unresolvable type here would survive as far as
-  // def matching and be dropped as a no-matching-def warning, so refuse it
-  // where the defect is. A venue type sitting at registry index 255 aliases
-  // kUnknownVenueTypeId, so this is reachable, not defensive. Checked once
-  // per encounter — the venue does not vary across the invitees.
+  // finalised encounter. An unresolvable type here would travel on to the
+  // people placed by that encounter, so refuse it where the defect is. A venue
+  // type sitting at registry index 255 aliases kUnknownVenueTypeId, so this is
+  // reachable, not defensive. Checked once per encounter — the venue does not
+  // vary across the invitees.
   if (!occupiesNoVenue(venue.id) && venue.type_id == kUnknownVenueTypeId)
     throw std::runtime_error("coordinated encounters: physical venue " +
                              std::to_string(venue.id) + " for encounter '" +
@@ -434,20 +431,11 @@ void CoordinatedEncounterManager::emitProposals(
 const CoordinatedEncounterDef*
 CoordinatedEncounterManager::findMatchingEncounterDef(
     const EncounterProposal& prop) const {
+  // By encounter type, not venue type: several encounters may share a venue.
   for (const auto& enc_def : config_.coordinated_encounters.encounters) {
-    if (!enc_def.enabled) continue;
-
-    if (enc_def.is_virtual) {
-      if (prop.venue_type_id == enc_def.cached_virtual_venue_type_id) {
-        return &enc_def;
-      }
-    } else {
-      // Use bitmask: check if bit at prop.venue_type_id is set in
-      // allowed_venue_mask
-      if (prop.venue_type_id < 32 &&
-          ((enc_def.allowed_venue_mask >> prop.venue_type_id) & 1)) {
-        return &enc_def;
-      }
+    if (enc_def.enabled &&
+        enc_def.cached_encounter_type_id == prop.encounter_type_id) {
+      return &enc_def;
     }
   }
   return nullptr;
@@ -610,8 +598,8 @@ EncounterReply CoordinatedEncounterManager::replyForOneProposal(
   if (!matched_def) {
     reply.status = ReplyStatus::REJECTED_NO_MATCHING_DEF;
     std::cerr << "[Rank " << mpi_rank_ << "] WARNING: Encounter "
-              << prop.encounter_id << " has venue_type_id "
-              << prop.venue_type_id
+              << prop.encounter_id << " has encounter_type_id "
+              << static_cast<int>(prop.encounter_type_id)
               << " which does not match any encounter definition. Rejecting."
               << std::endl;
     return reply;

@@ -247,16 +247,17 @@ void parseEncounterRateSource(
           std::to_string(enc_def.trigger_slots.size()));
   }
 
-  const int rate_sources = int(has_proposal_prob) + int(group_has_rate) +
-                           int(enc_def.rate_from_participation);
+  if (enc_def.rate_from_participation && group_has_rate)
+    throw std::runtime_error(
+        where + "uses rate_source: participation but joins frequency_group '" +
+        *enc_def.frequency_group +
+        "', which has a csv rate. Such an encounter may only join a "
+        "budget-only group (no csv).");
+
+  const int rate_sources = static_cast<int>(has_proposal_prob) +
+                           static_cast<int>(group_has_rate) +
+                           static_cast<int>(enc_def.rate_from_participation);
   if (rate_sources > 1) {
-    if (enc_def.rate_from_participation && group_has_rate)
-      throw std::runtime_error(
-          where +
-          "uses rate_source: participation but joins frequency_group '" +
-          *enc_def.frequency_group +
-          "', which has a csv rate. Such an encounter may only join a "
-          "budget-only group (no csv).");
     throw std::runtime_error(
         where +
         "declares more than one rate source; specify exactly one of "
