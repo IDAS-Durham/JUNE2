@@ -47,6 +47,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <iostream>
 #include <map>
 #include <set>
@@ -554,9 +555,8 @@ TEST_CASE(
   /**
    * SCENARIO: A physical proposal carries the venue type every downstream
    * participant reads, so manufacturing one whose type is unresolvable must
-   * throw. Without the check, allowed_venue_mask only holds types below 32,
-   * so a 255 proposal is later rejected as a no-matching-def warning that is
-   * indistinguishable from a configuration that disallows this type.
+   * throw. Without the check, the 255 would travel on to the finalised
+   * encounter and the people placed by it.
    *
    * The reachable way to build one: a registry with the venue type at index
    * 255, aliasing kUnknownVenueTypeId.
@@ -2212,14 +2212,13 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "6d. Regression — Unmatched venue_type_id is explicitly rejected, "
+    "6d. Regression — Unmatched encounter_type_id is explicitly rejected, "
     "not silently accepted [Bug #5 Fix]") {
   /**
-   * BUG: processProposals would silently accept proposals whose
-   * venue_type_id did not match any encounter definition. When
-   * matched_def was NULL and the invitee had no cached schedule,
-   * the fallback path set schedule_allows = true and the proposal
-   * was accepted with probability 1.0.
+   * BUG: processProposals would silently accept proposals that matched no
+   * encounter definition. When matched_def was NULL and the invitee had no
+   * cached schedule, the fallback path set schedule_allows = true and the
+   * proposal was accepted with probability 1.0.
    *
    * FIX: processProposals now rejects proposals with no matching
    * encounter definition via REJECTED_NO_MATCHING_DEF.
@@ -2231,7 +2230,7 @@ TEST_CASE(
 
   CoordinatedEncounterManager cem(tw.world, tw.config, 0);
 
-  // Construct a proposal with a bogus venue_type_id (99) that
+  // Construct a proposal with a bogus encounter_type_id (99) that
   // won't match any encounter definition
   EncounterProposal prop;
   prop.encounter_id = 8888;
@@ -2240,15 +2239,51 @@ TEST_CASE(
   prop.invitee_id = 1;
   prop.venue_id = -5000;
   prop.venue_owner_rank = 0;
-  prop.venue_type_id = 99;  // No encounter def has this venue_type_id
+  prop.venue_type_id = 99;
   prop.slot = 0;
-  prop.encounter_type_id = 0;
+  prop.encounter_type_id = 99;  // No encounter def has this type
 
   std::vector<EncounterReply> replies;
   cem.processProposals({prop}, {prop}, replies, 0);
 
   REQUIRE(replies.size() == 1);
   CHECK(replies[0].status == ReplyStatus::REJECTED_NO_MATCHING_DEF);
+}
+
+TEST_CASE("6e. A reply is judged by the encounter that sent the proposal") {
+  // Two encounters meet at the same venue type on different activities. The
+  // first one's trigger and acceptance must not apply to the second's invite.
+  auto tw = buildEncounterWorld(
+      2, 1, "pub", "friendships", "leisure_meet", false, "", {"leisure"},
+      InviteDistribution{DistributionType::FIXED, 1.0, 0.5, 1},
+      /*proposal_prob=*/1.0, /*acceptance_prob=*/0.0);
+  tw.world.encounter_type_names.push_back("work_meet");
+  auto& encounters = tw.config.coordinated_encounters.encounters;
+  CoordinatedEncounterDef work_meet = encounters[0];
+  work_meet.name = "work_meet";
+  work_meet.trigger_slots = {"work"};
+  work_meet.acceptance_probability = 1.0;
+  encounters.push_back(work_meet);
+  tw.config.resolve(tw.world);
+  addScheduleToAll(tw, "open", {{"day", {"work", "residence"}}});
+
+  EncounterProposal prop;
+  prop.encounter_id = 8889;
+  prop.host_id = 0;
+  prop.host_rank = 0;
+  prop.invitee_id = 1;
+  prop.venue_id = 100;
+  prop.venue_owner_rank = 0;
+  prop.venue_type_id = 2;  // the pub, shared by both encounters
+  prop.slot = 0;
+  prop.encounter_type_id = encounters[1].cached_encounter_type_id;
+
+  CoordinatedEncounterManager cem(tw.world, tw.config, 0);
+  std::vector<EncounterReply> replies;
+  cem.processProposals({prop}, {prop}, replies, 0);
+
+  REQUIRE(replies.size() == 1);
+  CHECK(replies[0].status == ReplyStatus::ACCEPTED);
 }
 
 // =============================================================================
@@ -3628,4 +3663,283 @@ TEST_CASE("9d. A virtual encounter carrying an unresolvable type never gates") {
                       {enc}, 0, 5.0, lookups, tw.world, locations, &pm));
   REQUIRE(slot_encounters.size() == 1);
   CHECK(slot_encounters[0].local_eligible == 2);
+}
+
+// =============================================================================
+// SECTION 10: rate_source: participation
+//
+// The host's schedule sets the proposal rate: participation[day_type][trigger],
+// rolled once per (host, day, encounter) on a stream keyed by the encounter's
+// name. Valid slots, daily_max_distribution and the slot loop are unchanged,
+// so more valid slots do not mean more chances.
+// =============================================================================
+
+namespace {
+
+// Test world activities: residence 0, work 1, leisure 2.
+// Test day types: workday 0, rest_day 1.
+
+ScheduleType makeLeisureSchedule(const std::string& name, int slots_per_day,
+                                 double workday_rate, double rest_day_rate) {
+  ScheduleType sched;
+  sched.name = name;
+  for (const char* day_type : {"workday", "rest_day"}) {
+    for (int slot_idx = 0; slot_idx < slots_per_day; ++slot_idx) {
+      TimeSlot ts;
+      ts.name = "slot_" + std::to_string(slot_idx);
+      ts.start = "00:00";
+      ts.end = "23:59";
+      ts.allowed_activities = {"leisure", "residence"};
+      sched.slots_by_day_type[day_type].push_back(ts);
+    }
+  }
+  sched.participation_by_day_type_id = {{0.0, 0.0, workday_rate},
+                                        {0.0, 0.0, rest_day_rate}};
+  return sched;
+}
+
+// Gives person i schedule schedule_of(i). Storage is reserved up front so the
+// people's schedule pointers stay valid.
+void assignSchedules(EncounterTestWorld& tw,
+                     const std::vector<ScheduleType>& schedules,
+                     const std::function<size_t(PersonId)>& schedule_of) {
+  tw.schedule_storage.clear();
+  tw.schedule_storage.reserve(schedules.size());
+  for (const auto& sched : schedules) tw.schedule_storage.push_back(sched);
+  for (auto& person : tw.world.people) {
+    person.cached_schedule_type_ = &tw.schedule_storage[schedule_of(person.id)];
+  }
+  resolveTestWorld(tw);
+}
+
+EncounterTestWorld buildParticipationWorld(int num_people) {
+  auto tw = buildEncounterWorld(
+      num_people, 1, "pub", "friendships", "social", false, "", {"leisure"},
+      InviteDistribution{DistributionType::FIXED, 1.0, 0.5, 1},
+      /*proposal_prob=*/1.0, /*acceptance_prob=*/1.0);
+  auto& def = tw.config.coordinated_encounters.encounters[0];
+  def.proposal_probability = 0.0;
+  def.rate_from_participation = true;
+  tw.config.resolve(tw.world);
+  return tw;
+}
+
+std::set<PersonId> hostsOnDay(const EncounterTestWorld& tw, int day,
+                              int day_type_idx) {
+  CoordinatedEncounterManager cem(tw.world, tw.config, 0);
+  std::vector<EncounterProposal> proposals;
+  cem.generateProposals(day, proposals, day_type_idx);
+  std::set<PersonId> hosts;
+  for (const auto& p : proposals) hosts.insert(p.host_id);
+  return hosts;
+}
+
+}  // namespace
+
+TEST_CASE("10a. participation rate 1 proposes, rate 0 does not") {
+  auto tw = buildParticipationWorld(4);
+  assignSchedules(tw,
+                  {makeLeisureSchedule("on", 1, 1.0, 1.0),
+                   makeLeisureSchedule("off", 1, 0.0, 0.0)},
+                  [](PersonId id) { return id < 2 ? 0u : 1u; });
+
+  const auto hosts = hostsOnDay(tw, 0, 0);
+  CHECK(hosts == std::set<PersonId>{0, 1});
+}
+
+TEST_CASE("10b. the rate is read from today's day type") {
+  auto tw = buildParticipationWorld(4);
+  assignSchedules(tw, {makeLeisureSchedule("weekend", 1, 0.0, 1.0)},
+                  [](PersonId) { return 0u; });
+
+  CHECK(hostsOnDay(tw, 0, /*workday*/ 0).empty());
+  CHECK(hostsOnDay(tw, 0, /*rest_day*/ 1).size() == 4);
+}
+
+TEST_CASE("10c. more valid slots do not mean more chances") {
+  // Same seed, same people, rate 0.5: whether a host proposes on a day is
+  // one roll, so 1 and 4 valid slots give the same hosts.
+  auto one_slot = buildParticipationWorld(10);
+  assignSchedules(one_slot, {makeLeisureSchedule("s", 1, 0.5, 0.5)},
+                  [](PersonId) { return 0u; });
+  auto four_slots = buildParticipationWorld(10);
+  assignSchedules(four_slots, {makeLeisureSchedule("s", 4, 0.5, 0.5)},
+                  [](PersonId) { return 0u; });
+
+  bool any_host = false, any_idle = false;
+  for (int day = 0; day < 5; ++day) {
+    const auto hosts = hostsOnDay(one_slot, day, 0);
+    CHECK(hosts == hostsOnDay(four_slots, day, 0));
+    any_host = any_host || !hosts.empty();
+    any_idle = any_idle || hosts.size() < 10;
+  }
+  CHECK(any_host);
+  CHECK(any_idle);
+}
+
+TEST_CASE(
+    "10d. merchant scenario: each schedule and day type sets its own rate") {
+  // Merchants and standard workers are told apart only by schedule, as in
+  // the medieval world. Their realised host-day rates must match their own
+  // participation rates per day type.
+  // Under 100 people: the fixture's home venue ids (= person ids) would
+  // otherwise collide with the pub's id 100.
+  constexpr int kPeople = 90;
+  constexpr int kDays = 200;
+  auto tw = buildParticipationWorld(kPeople);
+  assignSchedules(tw,
+                  {makeLeisureSchedule("standard_worker", 2, 0.01, 0.05),
+                   makeLeisureSchedule("merchant", 2, 0.107, 0.3)},
+                  [](PersonId id) { return id % 2 == 0 ? 0u : 1u; });
+
+  // [schedule][day_type] -> host-days
+  long hits[2][2] = {{0, 0}, {0, 0}};
+  for (int day = 0; day < kDays; ++day) {
+    for (int day_type = 0; day_type < 2; ++day_type) {
+      for (PersonId host : hostsOnDay(tw, day, day_type)) {
+        hits[host % 2 == 0 ? 0 : 1][day_type]++;
+      }
+    }
+  }
+  const double rates[2][2] = {{0.01, 0.05}, {0.107, 0.3}};
+  const double trials = (kPeople / 2) * kDays;
+  for (int sched = 0; sched < 2; ++sched) {
+    for (int day_type = 0; day_type < 2; ++day_type) {
+      const double p = rates[sched][day_type];
+      const double sd = std::sqrt(trials * p * (1 - p));
+      INFO("schedule " << sched << " day type " << day_type);
+      CHECK(std::abs(hits[sched][day_type] - trials * p) < 5 * sd);
+    }
+  }
+}
+
+TEST_CASE("10e. budget-only group: one shared budget, no group roll") {
+  auto tw = buildParticipationWorld(4);
+  tw.world.encounter_type_names.push_back("social_b");
+  auto& def_a = tw.config.coordinated_encounters.encounters[0];
+  def_a.frequency_group = "budget";
+  CoordinatedEncounterDef def_b = def_a;
+  def_b.name = "social_b";
+  tw.config.coordinated_encounters.encounters.push_back(def_b);
+  FrequencyGroup group;
+  group.name = "budget";
+  group.budget_only = true;
+  tw.config.coordinated_encounters.frequency_groups["budget"] = group;
+
+  SUBCASE("both hit: one proposal per host") {
+    assignSchedules(tw, {makeLeisureSchedule("s", 2, 1.0, 1.0)},
+                    [](PersonId) { return 0u; });
+    CoordinatedEncounterManager cem(tw.world, tw.config, 0);
+    std::vector<EncounterProposal> proposals;
+    cem.generateProposals(0, proposals, 0);
+    std::map<PersonId, int> per_host;
+    for (const auto& p : proposals) per_host[p.host_id]++;
+    CHECK(per_host.size() == 4);
+    for (const auto& [host, count] : per_host) CHECK(count == 1);
+  }
+
+  SUBCASE("a miss claims no budget") {
+    // The first member (leisure) has rate 0, so the second (work) still
+    // proposes on the shared budget.
+    tw.config.coordinated_encounters.encounters[1].trigger_slots = {"work"};
+    ScheduleType sched = makeLeisureSchedule("s", 1, 0.0, 0.0);
+    TimeSlot work_slot = sched.slots_by_day_type["workday"].front();
+    work_slot.allowed_activities = {"work"};
+    sched.slots_by_day_type["workday"].push_back(work_slot);
+    sched.participation_by_day_type_id = {{0.0, 1.0, 0.0}, {0.0, 1.0, 0.0}};
+    assignSchedules(tw, {sched}, [](PersonId) { return 0u; });
+    CoordinatedEncounterManager cem(tw.world, tw.config, 0);
+    std::vector<EncounterProposal> proposals;
+    cem.generateProposals(0, proposals, 0);
+    REQUIRE(proposals.size() == 4);
+    for (const auto& p : proposals) {
+      CHECK(p.encounter_type_id ==
+            tw.config.coordinated_encounters.encounters[1]
+                .cached_encounter_type_id);
+    }
+  }
+}
+
+TEST_CASE("10f. proposal_probability in a budget-only group still rolls") {
+  auto tw = buildEncounterWorld(
+      4, 1, "pub", "friendships", "social", false, "", {"leisure"},
+      InviteDistribution{DistributionType::FIXED, 1.0, 0.5, 1},
+      /*proposal_prob=*/0.0, /*acceptance_prob=*/1.0);
+  tw.config.coordinated_encounters.encounters[0].frequency_group = "budget";
+  FrequencyGroup group;
+  group.name = "budget";
+  group.budget_only = true;
+  tw.config.coordinated_encounters.frequency_groups["budget"] = group;
+  addScheduleToAll(tw, "open", {{"all_day", {"leisure", "residence"}}});
+
+  CHECK(hostsOnDay(tw, 0, 0).empty());
+}
+
+TEST_CASE("10g. the participation roll is keyed by name, not def order") {
+  auto tw = buildParticipationWorld(10);
+  tw.world.encounter_type_names.push_back("other");
+  CoordinatedEncounterDef other =
+      tw.config.coordinated_encounters.encounters[0];
+  other.name = "other";
+  other.trigger_slots = {"work"};  // never valid here: proposes nothing
+  assignSchedules(tw, {makeLeisureSchedule("s", 1, 0.5, 0.5)},
+                  [](PersonId) { return 0u; });
+  const auto alone = hostsOnDay(tw, 3, 0);
+
+  auto& encounters = tw.config.coordinated_encounters.encounters;
+  encounters.insert(encounters.begin(), other);
+  tw.config.resolve(tw.world);
+  CHECK(hostsOnDay(tw, 3, 0) == alone);
+}
+
+TEST_CASE("10h. a day type offering the trigger needs a participation row") {
+  auto tw = buildParticipationWorld(2);
+  ScheduleType sched = makeLeisureSchedule("merchant", 1, 0.1, 0.0);
+  sched.participation_by_day_type["workday"]["leisure"] = 0.1;
+  tw.config.schedule.day_type_cycle = {"workday", "rest_day"};
+  tw.config.schedule.day_type_names = {"workday", "rest_day"};
+  tw.config.schedule.default_schedule_type = "merchant";
+
+  SUBCASE("missing row for rest_day is a config error") {
+    tw.config.schedule.schedule_types = {sched};
+    CHECK_THROWS_WITH_AS(tw.config.resolve(tw.world),
+                         doctest::Contains("'merchant' offers 'leisure' on "
+                                           "day type 'rest_day'"),
+                         std::runtime_error);
+  }
+
+  SUBCASE("an explicit 0.0 is fine") {
+    sched.participation_by_day_type["rest_day"]["leisure"] = 0.0;
+    tw.config.schedule.schedule_types = {sched};
+    CHECK_NOTHROW(tw.config.resolve(tw.world));
+  }
+
+  SUBCASE("a missing row is ignored when the feature is off") {
+    tw.config.schedule.schedule_types = {sched};
+    tw.config.coordinated_encounters.enabled = false;
+    CHECK_NOTHROW(tw.config.resolve(tw.world));
+  }
+
+  SUBCASE("a missing row is ignored for a disabled encounter") {
+    tw.config.schedule.schedule_types = {sched};
+    tw.config.coordinated_encounters.encounters[0].enabled = false;
+    CHECK_NOTHROW(tw.config.resolve(tw.world));
+  }
+
+  SUBCASE("a coordinated-only offer counts too") {
+    for (auto& slot : sched.slots_by_day_type["rest_day"]) {
+      slot.allowed_activities = {"residence"};
+      slot.coordinated_only_activities = {"leisure"};
+    }
+    tw.config.schedule.schedule_types = {sched};
+    CHECK_THROWS_AS(tw.config.resolve(tw.world), std::runtime_error);
+  }
+
+  SUBCASE("encounters without the opt-in are not checked") {
+    tw.config.coordinated_encounters.encounters[0].rate_from_participation =
+        false;
+    tw.config.coordinated_encounters.encounters[0].proposal_probability = 0.5;
+    tw.config.schedule.schedule_types = {sched};
+    CHECK_NOTHROW(tw.config.resolve(tw.world));
+  }
 }

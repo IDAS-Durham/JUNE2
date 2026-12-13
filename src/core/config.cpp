@@ -1614,18 +1614,19 @@ void CoordinatedEncounterConfig::resolve(
     }
     enc.trigger_mask =
         computeActivityMaskFromNames(enc.trigger_slots, world.activity_names);
+    if (enc.rate_from_participation) {
+      enc.cached_trigger_activity_idx =
+          world.getActivityIndex(enc.trigger_slots.front());
+      enc.cached_participation_rng_key = hash_name("participation:" + enc.name);
+    }
 
-    // allowed_venue_mask: bit i set if venue_type_names[i] is in allowed_venues
-    enc.allowed_venue_mask = 0;
     for (const auto& vname : enc.allowed_venues) {
-      int idx = world.getVenueTypeIndex(vname);
-      if (idx < 0) {
+      if (world.getVenueTypeIndex(vname) < 0) {
         throw std::runtime_error(
             where + "allowed_venues names '" + vname +
             "', which is not a venue type in this world. Venue types: " +
             listNames(world.venue_type_names));
       }
-      enc.allowed_venue_mask |= (ActivityMask(1) << idx);
     }
 
     // Network resolution: looked up from the static network registry.
