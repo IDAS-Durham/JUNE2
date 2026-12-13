@@ -983,7 +983,7 @@ TEST_CASE(
   addScheduleToAll(tw, "open", {{"all_day", {"leisure", "residence"}}});
 
   const auto& defs = tw.config.coordinated_encounters.encounters;
-  REQUIRE(defs[0].allowed_venue_mask == defs[1].allowed_venue_mask);
+  REQUIRE(defs[0].allowed_venues == defs[1].allowed_venues);
   REQUIRE(defs[0].cached_encounter_type_id != defs[1].cached_encounter_type_id);
 
   CoordinatedEncounterManager cem(tw.world, tw.config, 0);
