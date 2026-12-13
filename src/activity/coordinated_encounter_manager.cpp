@@ -197,6 +197,14 @@ bool CoordinatedEncounterManager::isFrequencyGroupBudgetAvailable(
   return true;
 }
 
+int CoordinatedEncounterManager::visitSlotsLeft(const Person& person) const {
+  if (!visit_hops_.onVisit(person)) return 0;
+  const auto& trip = config_.schedule.schedule_types[static_cast<size_t>(
+      person.schedule_hop.hopped_schedule_id)];
+  return static_cast<int>(trip.flat_slots.size()) -
+         person.schedule_hop.temp_slot_progress;
+}
+
 bool CoordinatedEncounterManager::isBudgetOnlyGroup(
     const std::string& fg_name) const {
   const auto& groups = config_.coordinated_encounters.frequency_groups;
@@ -243,7 +251,7 @@ void CoordinatedEncounterManager::populateInitialRemainingSlotsIfAbsent(
         day_type_idx < static_cast<int>(sched->slots_by_day_type_idx.size()) &&
         sched->slots_by_day_type_idx[day_type_idx] != nullptr) {
       const auto& slots = *sched->slots_by_day_type_idx[day_type_idx];
-      for (size_t s = 0; s < slots.size(); ++s) {
+      for (size_t s = visitSlotsLeft(person); s < slots.size(); ++s) {
         all_valid.push_back(static_cast<int>(s));
       }
     }
@@ -608,8 +616,24 @@ EncounterReply CoordinatedEncounterManager::replyForOneProposal(
     return reply;
   }
 
-  if (isInviteeSlotBlocked(committed_slots_, invitee.id, prop.slot,
-                           *matched_def, prop, proposal_set)) {
+  // A visit takes the invitee away for its whole length, so it cannot overlap
+  // anything else they have agreed to host or attend. An invitee on some other
+  // hop only gets this slot, but that hop may be over by then, so it is blocked
+  // the same way.
+  int slots_taken = 1;
+  if (matched_def->cached_hop_schedule_idx >= 0) {
+    slots_taken = static_cast<int>(
+        config_.schedule.schedule_types[matched_def->cached_hop_schedule_idx]
+            .flat_slots.size());
+  }
+
+  bool blocked = prop.slot < visitSlotsLeft(invitee);
+  for (int slot = prop.slot; slot < prop.slot + slots_taken; ++slot) {
+    blocked =
+        blocked || isInviteeSlotBlocked(committed_slots_, invitee.id, slot,
+                                        *matched_def, prop, proposal_set);
+  }
+  if (blocked) {
     reply.status = ReplyStatus::REJECTED_ALREADY_COMMITTED;
     return reply;
   }
@@ -628,7 +652,8 @@ EncounterReply CoordinatedEncounterManager::replyForOneProposal(
     reply.status = ReplyStatus::REJECTED_DECLINED;
   } else {
     reply.status = ReplyStatus::ACCEPTED;
-    committed_slots_[invitee.id].insert(prop.slot);
+    for (int slot = prop.slot; slot < prop.slot + slots_taken; ++slot)
+      committed_slots_[invitee.id].insert(slot);
   }
   return reply;
 }
@@ -693,6 +718,8 @@ void CoordinatedEncounterManager::resetDaily() {
   freq_group_hit_.clear();
   freq_group_committed_.clear();
   freq_group_stats_.clear();
+  visit_hops_ =
+      encounters::buildVisitHops(config_.coordinated_encounters.encounters);
 }
 
 }  // namespace june

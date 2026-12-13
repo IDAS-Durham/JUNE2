@@ -52,6 +52,28 @@ void checkParticipationRowsForRateSources(
   }
 }
 
+// A hop_schedule that cannot be hopped onto would leave invitees at home after
+// the visit, silently, so it stops the load. (A temporary schedule with no
+// flat_slots is already rejected when schedules resolve.)
+void checkHopSchedules(
+    const ScheduleConfig& schedule,
+    const CoordinatedEncounterConfig& coordinated_encounters) {
+  if (!coordinated_encounters.enabled) return;
+  for (const auto& enc : coordinated_encounters.encounters) {
+    if (enc.hop_schedule.empty()) continue;
+    const std::string where = "coordinated_encounters.yaml: encounter '" +
+                              enc.name + "' hop_schedule '" + enc.hop_schedule +
+                              "'";
+    auto type = std::find_if(
+        schedule.schedule_types.begin(), schedule.schedule_types.end(),
+        [&](const ScheduleType& t) { return t.name == enc.hop_schedule; });
+    if (type == schedule.schedule_types.end())
+      throw std::runtime_error(where + " is not a schedule type");
+    if (!type->is_temporary)
+      throw std::runtime_error(where + " is not a temporary schedule");
+  }
+}
+
 }  // namespace
 
 void checkConfigConsistency(const Config& config, const WorldState& world) {
@@ -156,6 +178,7 @@ void checkConfigConsistency(const Config& config, const WorldState& world) {
 
   checkParticipationRowsForRateSources(config.schedule,
                                        config.coordinated_encounters);
+  checkHopSchedules(config.schedule, config.coordinated_encounters);
 }
 
 }  // namespace june

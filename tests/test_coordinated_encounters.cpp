@@ -4086,3 +4086,109 @@ TEST_CASE("Invitee-only activity - does not let anyone propose") {
     CHECK_FALSE(open_proposals.empty());
   }
 }
+
+// =============================================================================
+// SECTION 11: a visit (hop_schedule) takes every slot it covers
+// =============================================================================
+
+namespace {
+
+// Two friends who may meet in any of three slots. The one encounter hops its
+// invitees onto a two-slot trip.
+EncounterTestWorld buildVisitWorld() {
+  auto tw = buildEncounterWorld(
+      2, 1, "pub", "friendships", "visit", false, "", {"leisure"},
+      InviteDistribution{DistributionType::FIXED, 1.0, 0.5, 1}, 1.0, 1.0);
+  addScheduleToAll(
+      tw, "open",
+      {{"early", {"leisure"}}, {"late", {"leisure"}}, {"night", {"leisure"}}});
+  ScheduleType trip;
+  trip.name = "trip";
+  trip.is_temporary = true;
+  trip.flat_slots.resize(2);
+  tw.config.schedule.schedule_types = {trip};
+  tw.config.coordinated_encounters.encounters[0].cached_hop_schedule_idx = 0;
+  return tw;
+}
+
+}  // namespace
+
+TEST_CASE("11a. someone still visiting neither proposes nor accepts") {
+  auto tw = buildVisitWorld();
+  // One slot of the trip left: today's first slot.
+  tw.world.people[1].schedule_hop = ScheduleHop::begin(0, -1);
+  tw.world.people[1].schedule_hop.consumeSlot0();
+  CoordinatedEncounterManager cem(tw.world, tw.config, 0);
+
+  std::vector<EncounterProposal> proposals;
+  cem.generateProposals(0, proposals, 0);
+  for (const auto& p : proposals) {
+    if (p.host_id == 1) CHECK(p.slot != 0);
+  }
+
+  EncounterProposal prop;
+  prop.encounter_id = 1;
+  prop.host_id = 0;
+  prop.invitee_id = 1;
+  prop.venue_id = 100;
+  prop.venue_type_id = 2;
+  prop.slot = 0;
+  prop.encounter_type_id =
+      tw.config.coordinated_encounters.encounters[0].cached_encounter_type_id;
+  std::vector<EncounterReply> replies;
+  cem.resetDaily();
+  cem.processProposals({prop}, {prop}, replies, 0);
+  REQUIRE(replies.size() == 1);
+  CHECK(replies[0].status == ReplyStatus::REJECTED_ALREADY_COMMITTED);
+}
+
+TEST_CASE("11b. accepting a visit takes the later slots it covers") {
+  auto tw = buildVisitWorld();
+  CoordinatedEncounterManager cem(tw.world, tw.config, 0);
+
+  EncounterProposal early;
+  early.encounter_id = 1;
+  early.host_id = 0;
+  early.invitee_id = 1;
+  early.venue_id = 100;
+  early.venue_type_id = 2;
+  early.slot = 0;
+  early.encounter_type_id =
+      tw.config.coordinated_encounters.encounters[0].cached_encounter_type_id;
+  EncounterProposal late = early;
+  late.encounter_id = 2;
+  late.slot = 1;
+
+  std::vector<EncounterReply> replies;
+  cem.processProposals({early, late}, {early, late}, replies, 0);
+  REQUIRE(replies.size() == 2);
+  CHECK(replies[0].status == ReplyStatus::ACCEPTED);
+  CHECK(replies[1].status == ReplyStatus::REJECTED_ALREADY_COMMITTED);
+}
+
+TEST_CASE("11c. a visit after the current one ends is blocked in full") {
+  auto tw = buildVisitWorld();
+  // One slot of the current visit left, so it is over by the second slot.
+  tw.world.people[1].schedule_hop = ScheduleHop::begin(0, -1);
+  tw.world.people[1].schedule_hop.consumeSlot0();
+  CoordinatedEncounterManager cem(tw.world, tw.config, 0);
+
+  EncounterProposal late;
+  late.encounter_id = 1;
+  late.host_id = 0;
+  late.invitee_id = 1;
+  late.venue_id = 100;
+  late.venue_type_id = 2;
+  late.slot = 1;
+  late.encounter_type_id =
+      tw.config.coordinated_encounters.encounters[0].cached_encounter_type_id;
+  EncounterProposal night = late;
+  night.encounter_id = 2;
+  night.slot = 2;
+
+  std::vector<EncounterReply> replies;
+  cem.processProposals({late, night}, {late, night}, replies, 0);
+  REQUIRE(replies.size() == 2);
+  CHECK(replies[0].status == ReplyStatus::ACCEPTED);
+  CHECK(replies[1].status == ReplyStatus::REJECTED_ALREADY_COMMITTED);
+}

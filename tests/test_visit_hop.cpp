@@ -222,8 +222,7 @@ TEST_CASE("Visit hop - a bad hop_schedule stops the load") {
   auto& def = rig.config.coordinated_encounters.encounters[0];
   auto resolveWith = [&](const std::string& name) {
     def.hop_schedule = name;
-    rig.config.coordinated_encounters.resolve(
-        rig.world, rig.config.contact_matrices, rig.config.schedule);
+    rig.config.resolve(rig.world);
   };
   CHECK_NOTHROW(resolveWith("trip"));
   CHECK_THROWS_WITH_AS(resolveWith("nowhere"),
@@ -232,7 +231,4 @@ TEST_CASE("Visit hop - a bad hop_schedule stops the load") {
   CHECK_THROWS_WITH_AS(resolveWith("settled"),
                        doctest::Contains("not a temporary schedule"),
                        std::runtime_error);
-  rig.config.schedule.schedule_types[VisitRig::kTravel].flat_slots.clear();
-  CHECK_THROWS_WITH_AS(resolveWith("travel"),
-                       doctest::Contains("no flat_slots"), std::runtime_error);
 }

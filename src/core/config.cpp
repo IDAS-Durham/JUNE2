@@ -4,7 +4,6 @@
 #include <cassert>
 #include <cmath>
 #include <iostream>
-#include <iterator>
 #include <random>
 #include <stdexcept>
 #include <unordered_set>
@@ -1625,28 +1624,14 @@ void CoordinatedEncounterConfig::resolve(WorldState& world,
     if (enc.rate_from_participation)
       enc.cached_participation_rng_key = hash_name("participation:" + enc.name);
 
-    // A hop_schedule that cannot be hopped onto would leave invitees at
-    // home after the visit, silently, so it stops the load.
+    // checkConfigConsistency has already vetted the name.
     enc.cached_hop_schedule_idx = -1;
     enc.cached_hop_return_schedule_idx = -1;
-    if (!enc.hop_schedule.empty()) {
-      const auto& types = schedule.schedule_types;
-      auto found = std::find_if(types.begin(), types.end(),
-                                [&](const ScheduleType& type) {
-                                  return type.name == enc.hop_schedule;
-                                });
-      if (found == types.end())
-        throw std::runtime_error(where + "hop_schedule '" + enc.hop_schedule +
-                                 "' is not a schedule type");
-      if (!found->is_temporary)
-        throw std::runtime_error(where + "hop_schedule '" + enc.hop_schedule +
-                                 "' is not a temporary schedule");
-      if (found->flat_slots.empty())
-        throw std::runtime_error(where + "hop_schedule '" + enc.hop_schedule +
-                                 "' has no flat_slots");
-      enc.cached_hop_schedule_idx =
-          static_cast<int16_t>(std::distance(types.begin(), found));
-      enc.cached_hop_return_schedule_idx = found->return_schedule_idx;
+    for (size_t i = 0; i < schedule.schedule_types.size(); ++i) {
+      if (schedule.schedule_types[i].name != enc.hop_schedule) continue;
+      enc.cached_hop_schedule_idx = static_cast<int16_t>(i);
+      enc.cached_hop_return_schedule_idx =
+          schedule.schedule_types[i].return_schedule_idx;
     }
 
     for (const auto& vname : enc.allowed_venues) {

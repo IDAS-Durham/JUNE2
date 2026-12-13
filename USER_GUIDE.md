@@ -570,7 +570,9 @@ overnight_visit:
     hop_schedule: "overnight_visit"
 ```
 
-- Someone on such a visit is not eligible for any encounter until it ends.
+- A visit takes every slot it covers. An invitee turns it down if that would
+  overlap something they have agreed to host or attend, and someone on a
+  visit neither proposes nor accepts until it ends.
 - Someone already on a hop (a traveller, say) keeps it: they get the one-slot
   visit and no trip.
 - Attendees are recorded doing the encounter's first trigger activity.
@@ -580,6 +582,56 @@ overnight_visit:
 Encounter names must be unique. An invitee judges each proposal against
 the encounter that made it (its acceptance probability and trigger slots),
 so several encounters may share venue types.
+
+### Proposal rate
+
+Each encounter takes its host's proposal rate from exactly one source:
+
+| Source | Unit | Rate |
+|---|---|---|
+| `proposal_probability: p` | per valid slot | Scalar chance, rolled again in each valid trigger slot. |
+| `frequency_group: <csv group>` | per day | Group CSV row matched on person properties; one roll per person, group and day. |
+| `rate_source: participation` | per day | Host's current schedule `participation[day_type][trigger]`; one roll per host, encounter and day. |
+
+`proposal_probability` is per slot, so more valid slots give more
+chances. The other two are per day: extra valid slots do not raise them.
+
+`rate_source: participation` lets the schedule set the rate, so it can
+differ by schedule type and day type (e.g. merchants vs standard
+workers). Rules:
+
+- exactly one `trigger_slots` entry, whose `participation` rate is read;
+- every schedule day type whose slots offer the trigger (allowed or
+  coordinated-only) needs a `participation` entry for it, or the run
+  fails at start-up. `0.0` is allowed;
+- if the trigger is also a regular allowed activity (e.g. `leisure`),
+  the same number drives both;
+- invitee acceptance is unchanged (`acceptance_probability`).
+
+```yaml
+coordinated_encounters:
+  frequency_groups:
+    social_med: {}                     # budget-only: no csv
+  encounters:
+    - name: social_day
+      trigger_slots: [social]
+      rate_source: participation
+      frequency_group: social_med
+      # ...
+    - name: social_overnight
+      trigger_slots: [social_overnight]
+      rate_source: participation
+      frequency_group: social_med
+      # ...
+```
+
+A frequency group without `csv` is **budget-only**: no roll of its own,
+just a shared once-a-day budget across its members (`rate_column` /
+`rate_unit` are rejected). It is not a rate source, so each member still
+needs `proposal_probability` or `rate_source: participation`.
+`rate_source: participation` encounters may only join budget-only
+groups. Members go in priority order, so a later member's effective rate
+is (1 − p_earlier)·p_later.
 
 ### Proposal rate
 
