@@ -391,8 +391,8 @@ CoordinatedEncounterConfig ConfigLoader::loadCoordinatedEncounters(
         parseEncounter(enc_node, config.frequency_groups));
     const std::string& name = config.encounters.back().name;
     if (!seen_encounter_names.insert(name).second)
-      throw std::runtime_error("duplicate coordinated encounter name '" +
-                               name + "'");
+      throw std::runtime_error("duplicate coordinated encounter name '" + name +
+                               "'");
   }
 
   // Sort encounters by priority (lower number = higher precedence =
