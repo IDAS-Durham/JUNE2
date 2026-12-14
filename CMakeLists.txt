@@ -27,6 +27,11 @@ find_package(yaml-cpp CONFIG REQUIRED)
 # The event merge compresses chunks itself, on several threads
 find_package(ZLIB REQUIRED)
 find_package(Threads REQUIRED)
+# yaml-cpp < 0.7 exports a plain "yaml-cpp" target with no namespace
+if(TARGET yaml-cpp AND NOT TARGET yaml-cpp::yaml-cpp)
+  add_library(yaml-cpp::yaml-cpp INTERFACE IMPORTED)
+  set_target_properties(yaml-cpp::yaml-cpp PROPERTIES INTERFACE_LINK_LIBRARIES yaml-cpp)
+endif()
 
 # Optional: Find MPI for parallel execution
 option(USE_MPI "Enable MPI parallel execution" ON)
