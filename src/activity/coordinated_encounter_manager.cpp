@@ -95,11 +95,11 @@ uint64_t slotRange(int first, int count) {
 // Evaluate a person against a frequency group's rows (first-match wins).
 // Returns the row's position, or `no_row` if none matches (person not
 // eligible for this group).
-uint16_t firstMatchingRow(const Person& person, const WorldState& world,
-                          const FrequencyGroup& fg, uint16_t no_row) {
+uint32_t firstMatchingRow(const Person& person, const WorldState& world,
+                          const FrequencyGroup& fg, uint32_t no_row) {
   for (size_t r = 0; r < fg.rows.size(); ++r) {
     if (filtering::matchesCriteria(person, &world, fg.rows[r].criteria))
-      return static_cast<uint16_t>(r);
+      return static_cast<uint32_t>(r);
   }
   return no_row;
 }
@@ -135,6 +135,8 @@ int CoordinatedEncounterManager::groupIndex(const std::string& name) const {
 
 void CoordinatedEncounterManager::compilePlan() {
   const auto& ce = config_.coordinated_encounters;
+  // Switched off: no plan, so nothing here can stop the run.
+  if (!ce.enabled) return;
 
   for (const auto& [name, _] : ce.frequency_groups)
     group_names_.push_back(name);
@@ -142,11 +144,6 @@ void CoordinatedEncounterManager::compilePlan() {
   groups_.resize(group_names_.size());
   for (size_t g = 0; g < groups_.size(); ++g) {
     const FrequencyGroup& group = ce.frequency_groups.at(group_names_[g]);
-    if (group.rows.size() >= kNoRow)
-      throw std::runtime_error(
-          "coordinated encounters: frequency_group '" + group_names_[g] +
-          "' has " + std::to_string(group.rows.size()) + " rows; at most " +
-          std::to_string(kNoRow - 1) + " are supported");
     groups_[g].group = &group;
     groups_[g].budget_only = group.budget_only;
     groups_[g].rng_key = hash_name(group_names_[g]);
@@ -261,7 +258,7 @@ bool CoordinatedEncounterManager::isFrequencyGroupBudgetAvailable(
     CompiledGroup& g = groups_[group];
     double daily_p = 0.0;
     if (!g.group->rows.empty()) {
-      uint16_t& row = g.row_by_person[person_idx];
+      uint32_t& row = g.row_by_person[person_idx];
       if (row == kUnmatched)
         row = firstMatchingRow(person, world_, *g.group, kNoRow);
       if (row != kNoRow) daily_p = g.group->rows[row].daily_probability;

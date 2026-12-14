@@ -3356,6 +3356,40 @@ TEST_CASE("freq_group — naming an undeclared group is a config error") {
     CHECK_THROWS_AS(CoordinatedEncounterManager(tw.world, tw.config, 0),
                     std::runtime_error);
   }
+  SUBCASE("but not with coordinated encounters switched off") {
+    tw.config.coordinated_encounters.enabled = false;
+    CHECK_NOTHROW(CoordinatedEncounterManager(tw.world, tw.config, 0));
+  }
+}
+
+TEST_CASE("freq_group — a match past row 65535 still sets the rate") {
+  // Groups keyed on a fine geography have many rows; the remembered row
+  // number must not wrap or cap.
+  auto tw = buildEncounterWorld(
+      4, 1, "pub", "friendships", "type_a", false, "", {"leisure"},
+      InviteDistribution{DistributionType::FIXED, 1.0, 0.5, 1},
+      /*proposal_prob=*/1.0, /*acceptance_prob=*/1.0);
+  addScheduleToAll(tw, "open", {{"all_day", {"leisure", "residence"}}});
+  tw.config.coordinated_encounters.encounters[0].frequency_group = "G";
+  installFrequencyGroup(tw, "G", /*daily_p=*/1.0);
+
+  SelectionCriterion nobody;
+  nobody.property_path = "age";
+  nobody.operator_type = ">=";
+  nobody.value = 1000;
+  auto& rows = tw.config.coordinated_encounters.frequency_groups["G"].rows;
+  const FrequencyRow everyone = rows[0];
+  FrequencyRow unmatched;
+  unmatched.criteria = {nobody};
+  unmatched.daily_probability = 0.0;
+  rows.assign(70000, unmatched);
+  rows.push_back(everyone);
+  tw.config.resolve(tw.world);
+
+  CoordinatedEncounterManager cem(tw.world, tw.config, 0);
+  std::vector<EncounterProposal> proposals;
+  cem.generateProposals(0, proposals, 0);
+  CHECK_FALSE(proposals.empty());
 }
 
 TEST_CASE(

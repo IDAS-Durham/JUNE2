@@ -82,10 +82,10 @@ class CoordinatedEncounterManager {
     // what stays fixed over a run (resolve refuses days_since_recovery), so
     // the match is kept; the roll against its rate stays daily. Empty for a
     // group without rows.
-    std::vector<uint16_t> row_by_person;
+    std::vector<uint32_t> row_by_person;
   };
-  static constexpr uint16_t kNoRow = 0xFFFE;
-  static constexpr uint16_t kUnmatched = 0xFFFF;
+  static constexpr uint32_t kNoRow = 0xFFFFFFFE;
+  static constexpr uint32_t kUnmatched = 0xFFFFFFFF;
 
   // One enabled encounter def that can propose (its network resolved), in
   // priority order, with every name it uses turned into an index.
@@ -141,8 +141,9 @@ class CoordinatedEncounterManager {
   bool host_venues_ready_ = false;
   std::vector<PersonId> partners_;
 
-  // Builds groups_, def_by_type_id_ and plan_ from the config. Throws if an
-  // enabled def names a frequency group the config does not declare.
+  // Builds groups_, def_by_type_id_ and plan_ from the config; leaves them
+  // empty when coordinated encounters are switched off. Throws if an enabled
+  // def names a frequency group the config does not declare.
   void compilePlan();
   // Index of the named group in groups_, or -1.
   int groupIndex(const std::string& name) const;
