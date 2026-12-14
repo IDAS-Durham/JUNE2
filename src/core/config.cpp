@@ -1521,7 +1521,9 @@ void CoordinatedEncounterConfig::resolve(WorldState& world,
 
   // Frequency-group CSVs are read before the world exists, so their filter
   // rows are checked here. Sorted, so the first error reported is the same
-  // on every build.
+  // on every build. A person's matching row is worked out once and kept
+  // (CoordinatedEncounterManager), so a filter whose answer changes with
+  // the day is refused.
   {
     std::vector<std::string> group_names;
     for (const auto& [name, _] : frequency_groups) group_names.push_back(name);
@@ -1531,8 +1533,8 @@ void CoordinatedEncounterConfig::resolve(WorldState& world,
       for (FrequencyRow& row : frequency_groups.at(name).rows) {
         ++row_num;
         for (SelectionCriterion& c : row.criteria) {
-          c.resolveOrThrow(world, "frequency_group '" + name + "' row " +
-                                      std::to_string(row_num));
+          c.resolveFixedOrThrow(world, "frequency_group '" + name + "' row " +
+                                           std::to_string(row_num));
         }
       }
     }
@@ -1632,6 +1634,16 @@ void CoordinatedEncounterConfig::resolve(WorldState& world,
       enc.cached_hop_schedule_idx = static_cast<int16_t>(i);
       enc.cached_hop_return_schedule_idx =
           schedule.schedule_types[i].return_schedule_idx;
+    }
+
+    // A frequency_group must be declared. The loader checks this too, but a
+    // def built in code reaches here without it, and an undeclared group
+    // would silently stop the encounter proposing.
+    if (enc.frequency_group.has_value() &&
+        frequency_groups.find(*enc.frequency_group) == frequency_groups.end()) {
+      throw std::runtime_error(where + "names frequency_group '" +
+                               *enc.frequency_group +
+                               "', which is not declared in frequency_groups");
     }
 
     for (const auto& vname : enc.allowed_venues) {

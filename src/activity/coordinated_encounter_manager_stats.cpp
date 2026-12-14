@@ -166,16 +166,15 @@ void printFreqGroupSummary(const std::vector<std::string>& fg_names,
   }
 }
 
+// `freq_group_stats` is indexed like `fg_names` (sorted group names).
 std::vector<long long> serializeFreqGroupStats(
     const std::vector<std::string>& fg_names,
-    const std::unordered_map<std::string,
-                             CoordinatedEncounterManager::FreqGroupStats>&
+    const std::vector<CoordinatedEncounterManager::FreqGroupStats>&
         freq_group_stats) {
   std::vector<long long> arr(fg_names.size() * kFgFields, 0);
-  for (size_t gi = 0; gi < fg_names.size(); ++gi) {
-    auto it = freq_group_stats.find(fg_names[gi]);
-    if (it == freq_group_stats.end()) continue;
-    const auto& s = it->second;
+  for (size_t gi = 0; gi < fg_names.size() && gi < freq_group_stats.size();
+       ++gi) {
+    const auto& s = freq_group_stats[gi];
     arr[gi * kFgFields + 0] = s.persons_evaluated;
     arr[gi * kFgFields + 1] = s.budget_hits;
     arr[gi * kFgFields + 2] = s.encounters_emitted;
@@ -249,12 +248,7 @@ void CoordinatedEncounterManager::printDailyEncounterSummary(int day) const {
 
   // Per-frequency-group counters: serialize and MPI-reduce on all ranks
   // BEFORE the rank-0 early return (MPI_Allreduce is a collective op).
-  const auto& fg_map = config_.coordinated_encounters.frequency_groups;
-  std::vector<std::string> fg_names;
-  fg_names.reserve(fg_map.size());
-  for (const auto& kv : fg_map) fg_names.push_back(kv.first);
-  std::sort(fg_names.begin(), fg_names.end());
-
+  const std::vector<std::string>& fg_names = group_names_;
   std::vector<long long> fg_local =
       serializeFreqGroupStats(fg_names, freq_group_stats_);
   std::vector<long long> fg_global(fg_local);

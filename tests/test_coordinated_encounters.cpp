@@ -3331,6 +3331,43 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "freq_group — a row filter that changes with the day is a config error") {
+  // A person's matching row is worked out once and kept, so a filter on
+  // days_since_recovery would stay as it was on the first day.
+  auto tw = buildEncounterWorld(
+      2, 0, "pub", "friendships", "romantic_encounters", true,
+      "romantic_encounter", {"leisure"},
+      InviteDistribution{DistributionType::FIXED, 1.0, 0.5, 1}, 1.0, 1.0);
+  installFrequencyGroup(tw, "G", 1.0);
+
+  SelectionCriterion recovered;
+  recovered.property_path = "days_since_recovery";
+  recovered.operator_type = "<";
+  recovered.value = 30;
+  tw.config.coordinated_encounters.frequency_groups["G"].rows[0].criteria = {
+      recovered};
+
+  CHECK_THROWS_AS(tw.config.resolve(tw.world), std::runtime_error);
+}
+
+TEST_CASE("freq_group — naming an undeclared group is a config error") {
+  // Undeclared, the group would roll no budget and the encounter would never
+  // propose, with nothing reported.
+  auto tw = buildEncounterWorld(
+      4, 1, "pub", "friendships", "social", false, "", {"leisure"},
+      InviteDistribution{DistributionType::FIXED, 1.0, 0.5, 1}, 1.0, 1.0);
+  tw.config.coordinated_encounters.encounters[0].frequency_group = "missing";
+
+  SUBCASE("resolve refuses it") {
+    CHECK_THROWS_AS(tw.config.resolve(tw.world), std::runtime_error);
+  }
+  SUBCASE("so does the manager, for a def changed after resolve") {
+    CHECK_THROWS_AS(CoordinatedEncounterManager(tw.world, tw.config, 0),
+                    std::runtime_error);
+  }
+}
+
+TEST_CASE(
     "freq_group — two encounter types sharing one group cap at ONE proposal "
     "per person per day") {
   // Two encounter types, both tagged frequency_group="G", daily_p=1.0
