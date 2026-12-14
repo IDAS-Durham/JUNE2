@@ -230,7 +230,13 @@ struct TimeSlot {
   // Activities available ONLY through coordinated encounters, not regular
   // activity assignment. E.g., "sex" can only happen via the coordinated
   // encounter pipeline during this slot, never through normal scheduling.
+  // Lets the person both propose and accept.
   std::vector<std::string> coordinated_only_activities;
+
+  // Like coordinated_only_activities, but for accepting only: the person can
+  // be invited away from this slot (on shift, say) but proposes nothing in
+  // it.
+  std::vector<std::string> coordinated_invitee_only_activities;
 
   // Pre-resolved: bitmask of allowed activity indices (bit i =
   // activity_names[i] is allowed)
@@ -240,9 +246,11 @@ struct TimeSlot {
 
   // Pre-resolved: bitmask of coordinated-only activity indices.
   // Encounter trigger checks use (allowed_activity_mask |
-  // coordinated_only_activity_mask). Regular ActivityManager uses only
+  // coordinated_only_activity_mask); the invitee's check also ORs in
+  // coordinated_invitee_only_activity_mask. Regular ActivityManager uses only
   // allowed_activity_mask.
   ActivityMask coordinated_only_activity_mask = 0;
+  ActivityMask coordinated_invitee_only_activity_mask = 0;
 
   // Optional: Specifies which index from person's activity list to use for a
   // specific activity type This allows control over activity selection (e.g.,
@@ -947,6 +955,10 @@ struct CoordinatedEncounterDef {
   bool is_virtual = false;
   std::string virtual_contact_matrix = "";
 
+  // Optional temporary schedule an invitee hops onto on going to the
+  // encounter (e.g. an overnight stay). Empty = no hop. The host never hops.
+  std::string hop_schedule = "";
+
   // Pre-resolved caches (populated by CoordinatedEncounterConfig::resolve)
   ActivityMask trigger_mask = 0;  // Bitmask of trigger activity indices
   int cached_network_idx = -1;    // Resolved network type index
@@ -954,9 +966,11 @@ struct CoordinatedEncounterDef {
       kDefaultEncounterTypeId;  // Resolved encounter type ID
   int cached_virtual_venue_type_id =
       kUnknownVenueTypeId;  // Resolved virtual venue type ID
-  // Resolved when rate_from_participation: the trigger activity's index and
-  // the name-keyed stream of the daily participation roll.
-  int cached_trigger_activity_idx = -1;
+  int16_t cached_hop_schedule_idx = -1;         // hop_schedule; -1 = no hop
+  int16_t cached_hop_return_schedule_idx = -1;  // its return_schedule
+  int16_t cached_trigger_activity_idx = -1;     // trigger_slots[0]
+  // Resolved when rate_from_participation: the name-keyed stream of the
+  // daily participation roll.
   uint64_t cached_participation_rng_key = 0;
 };
 
@@ -1083,7 +1097,9 @@ struct CoordinatedEncounterConfig {
   // `follow:` block (sugar for a one-element list) or a `follows:` sequence.
   std::vector<FollowConfig> follows;
 
-  void resolve(WorldState& world, ContactMatrixConfig& contact_matrices);
+  // `schedule` resolves hop_schedule; a config with none may leave it out.
+  void resolve(WorldState& world, ContactMatrixConfig& contact_matrices,
+               const ScheduleConfig& schedule = ScheduleConfig{});
 };
 
 // =============================================================================

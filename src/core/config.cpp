@@ -1152,6 +1152,9 @@ void ScheduleConfig::resolveSlots(const WorldState& world) {
           slot.allowed_activities, world.activity_names);
       slot.coordinated_only_activity_mask = computeActivityMaskFromNames(
           slot.coordinated_only_activities, world.activity_names);
+      slot.coordinated_invitee_only_activity_mask =
+          computeActivityMaskFromNames(slot.coordinated_invitee_only_activities,
+                                       world.activity_names);
       slot.allowed_activity_indices.clear();
       for (const auto& act : slot.allowed_activities) {
         int idx = world.getActivityIndex(act);
@@ -1426,8 +1429,9 @@ void SelectionCriterion::resolveVenueOrThrow(const WorldState& world,
   }
 }
 
-void CoordinatedEncounterConfig::resolve(
-    WorldState& world, ContactMatrixConfig& contact_matrices) {
+void CoordinatedEncounterConfig::resolve(WorldState& world,
+                                         ContactMatrixConfig& contact_matrices,
+                                         const ScheduleConfig& schedule) {
   // Follow is resolved first because it works even with encounters disabled.
   // Each rule in the list resolves independently against the world.
   for (FollowConfig& follow : follows) {
@@ -1614,10 +1618,20 @@ void CoordinatedEncounterConfig::resolve(
     }
     enc.trigger_mask =
         computeActivityMaskFromNames(enc.trigger_slots, world.activity_names);
-    if (enc.rate_from_participation) {
+    if (!enc.trigger_slots.empty())
       enc.cached_trigger_activity_idx =
-          world.getActivityIndex(enc.trigger_slots.front());
+          static_cast<int16_t>(world.getActivityIndex(enc.trigger_slots[0]));
+    if (enc.rate_from_participation)
       enc.cached_participation_rng_key = hash_name("participation:" + enc.name);
+
+    // checkConfigConsistency has already vetted the name.
+    enc.cached_hop_schedule_idx = -1;
+    enc.cached_hop_return_schedule_idx = -1;
+    for (size_t i = 0; i < schedule.schedule_types.size(); ++i) {
+      if (schedule.schedule_types[i].name != enc.hop_schedule) continue;
+      enc.cached_hop_schedule_idx = static_cast<int16_t>(i);
+      enc.cached_hop_return_schedule_idx =
+          schedule.schedule_types[i].return_schedule_idx;
     }
 
     for (const auto& vname : enc.allowed_venues) {
@@ -1927,7 +1941,7 @@ void Config::resolve(WorldState& world) {
   activity_preferences.resolve(world);
   vaccination.resolve(world);
   contact_matrices.resolve(world);
-  coordinated_encounters.resolve(world, contact_matrices);
+  coordinated_encounters.resolve(world, contact_matrices, schedule);
   performance.resolve(world);
 }
 

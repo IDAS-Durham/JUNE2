@@ -784,6 +784,60 @@ TEST_CASE("ConfigLoader - Optional Files Handling") {
     CHECK_THROWS_AS(ConfigLoader::loadCoordinatedEncounters(bad_file.string()),
                     std::runtime_error);
   }
+
+  SUBCASE("duplicate coordinated encounter names throw instead of aliasing") {
+    // The name keys encounter_type_id, which an invitee uses to find the def
+    // a proposal came from. Two defs sharing a name would share an id.
+    const std::string encounter_body =
+        "      network: friendships\n"
+        "      trigger_slots: [leisure]\n"
+        "      allowed_venues: [pub]\n"
+        "      proposal_probability: 0.5\n"
+        "      invite_distribution:\n"
+        "        type: fixed\n"
+        "        count: 1\n";
+    ScopedTestFiles files("june_config_duplicate_ce_test");
+    const auto duplicate_file = files.write(
+        "duplicate.yaml", "coordinated_encounters:\n  encounters:\n"
+                          "    - name: chat\n" +
+                              encounter_body + "    - name: chat\n" +
+                              encounter_body);
+
+    bool threw = false;
+    try {
+      ConfigLoader::loadCoordinatedEncounters(duplicate_file.string());
+    } catch (const std::runtime_error& error) {
+      threw = true;
+      CHECK(std::string(error.what()).find("'chat'") != std::string::npos);
+    }
+    CHECK(threw);
+  }
+
+  SUBCASE("hop_schedule is read, and absent means no hop") {
+    ScopedTestFiles files("june_config_hop_schedule_test");
+    const auto file =
+        files.write("hop.yaml",
+                    "coordinated_encounters:\n  encounters:\n"
+                    "    - name: visit\n"
+                    "      network: friendships\n"
+                    "      trigger_slots: [leisure]\n"
+                    "      allowed_venues: [pub]\n"
+                    "      proposal_probability: 0.5\n"
+                    "      invite_distribution: {type: fixed, count: 1}\n"
+                    "      hop_schedule: overnight_trip\n"
+                    "    - name: chat\n"
+                    "      network: friendships\n"
+                    "      trigger_slots: [leisure]\n"
+                    "      allowed_venues: [pub]\n"
+                    "      proposal_probability: 0.5\n"
+                    "      invite_distribution: {type: fixed, count: 1}\n");
+    const auto config = ConfigLoader::loadCoordinatedEncounters(file.string());
+    REQUIRE(config.encounters.size() == 2);
+    for (const auto& def : config.encounters) {
+      if (def.name == "visit") CHECK(def.hop_schedule == "overnight_trip");
+      if (def.name == "chat") CHECK(def.hop_schedule.empty());
+    }
+  }
 }
 
 namespace {

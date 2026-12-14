@@ -416,3 +416,164 @@ TEST_CASE("ActivityManager - participation below one is applied once") {
     for (VenueId v : venues) CHECK(v == 1);
   }
 }
+
+namespace {
+// One person with a residence (venue 0). Venues 1 and 2 are elsewhere, with no
+// activity pointing at them: only a carried-over location can put the person
+// there. Schedule 0 is the person's own; its one slot offers
+// remain_at_previous_venue. Schedule 1 is a temporary trip of [task, remain];
+// schedule 2 a permanent schedule offering only remain.
+struct RemainRig {
+  WorldState world;
+  Config config;
+  std::unique_ptr<ActivityManager> manager;
+  static constexpr int16_t kResidence = 0;
+  static constexpr int16_t kRemain = 1;
+  static constexpr int16_t kTask = 2;
+
+  RemainRig() {
+    world = TestWorldFactory::createMinimalWorld(1, 4);
+    world.activity_names = {"residence", "remain_at_previous_venue", "task",
+                            "none", "dead"};
+    world.venue_type_names = {"home", "pub", "workshop"};
+    world.venues[0].type_id = 0;
+    world.venues[1].type_id = 1;
+    world.venues[2].type_id = 1;
+    world.venues[3].type_id = 2;
+    world.buildIndices();
+    auto& person = world.people[0];
+    person.activity_meta_start =
+        static_cast<uint32_t>(world.activity_meta.size());
+    person.activity_meta_count = 2;
+    world.activity_meta.push_back(
+        {kResidence, static_cast<uint32_t>(world.activity_venues.size()), 1});
+    world.activity_venues.push_back({0, 0});
+    world.activity_meta.push_back(
+        {kTask, static_cast<uint32_t>(world.activity_venues.size()), 1});
+    world.activity_venues.push_back({3, 0});
+
+    // Listed deterministic on purpose: it must still be resolved at runtime.
+    config.performance.deterministic_activities = {
+        "residence", "remain_at_previous_venue", "task"};
+    config.schedule.day_type_cycle = {"workday"};
+    config.schedule.day_type_names = {"workday"};
+
+    TimeSlot remain_slot;
+    remain_slot.name = "stay";
+    remain_slot.allowed_activities = {"remain_at_previous_venue"};
+    TimeSlot task_slot;
+    task_slot.name = "work";
+    task_slot.allowed_activities = {"task"};
+
+    ScheduleType own;
+    own.name = "own";
+    own.slots_by_day_type["workday"].push_back(remain_slot);
+    own.participation_by_day_type["workday"]["remain_at_previous_venue"] = 1.0;
+
+    ScheduleType trip;
+    trip.name = "trip";
+    trip.is_temporary = true;
+    trip.flat_slots = {task_slot, remain_slot};
+
+    ScheduleType settled;
+    settled.name = "settled";
+    settled.slots_by_day_type["workday"].push_back(remain_slot);
+
+    config.schedule.schedule_types = {own, trip, settled};
+    config.schedule.default_schedule_type = "own";
+    world.schedule_type_names = {"own", "trip", "settled"};
+    person.schedule_type_id = 0;
+    config.resolve(world);
+    manager = std::make_unique<ActivityManager>(world, config);
+    manager->assignScheduleTypes();
+  }
+
+  const TimeSlot& ownSlot() const {
+    return config.schedule.schedule_types[0].slots_by_day_type.at("workday")[0];
+  }
+
+  // Last timestep's location, as the simulator leaves it before a slot runs.
+  std::vector<PersonLocation> previousAt(VenueId venue, SubsetIndex subset) {
+    std::vector<PersonLocation> locations(1);
+    locations[0].person_id = world.people[0].id;
+    locations[0].person_array_index = 0;
+    locations[0].venue_id = venue;
+    locations[0].subset_index = subset;
+    return locations;
+  }
+};
+}  // namespace
+
+TEST_CASE("ActivityManager - remain_at_previous_venue") {
+  RemainRig rig;
+
+  SUBCASE("keeps the previous venue and subset") {
+    auto locations = rig.previousAt(1, 4);
+    rig.manager->assignActivities(rig.ownSlot(), 0, locations);
+    CHECK(locations[0].activity_index == RemainRig::kRemain);
+    CHECK(locations[0].venue_id == 1);
+    CHECK(locations[0].subset_index == 4);
+  }
+
+  SUBCASE("first slot stays at the initialised residence") {
+    std::vector<PersonLocation> locations;
+    rig.manager->initializeLocations(locations);
+    rig.manager->assignActivities(rig.ownSlot(), 0, locations);
+    CHECK(locations[0].venue_id == 0);
+    CHECK(locations[0].subset_index == 0);
+  }
+
+  SUBCASE("no previous venue falls back to residence") {
+    auto locations = rig.previousAt(-1, -1);
+    rig.manager->assignActivities(rig.ownSlot(), 0, locations);
+    CHECK(locations[0].activity_index == RemainRig::kRemain);
+    CHECK(locations[0].venue_id == 0);
+    CHECK(locations[0].subset_index == 0);
+  }
+
+  SUBCASE("a virtual previous venue falls back to residence") {
+    auto locations = rig.previousAt(makeVirtualVenueId(7), 0);
+    rig.manager->assignActivities(rig.ownSlot(), 0, locations);
+    CHECK(locations[0].venue_id == 0);
+    CHECK(locations[0].subset_index == 0);
+  }
+
+  SUBCASE("precomputed schedule resolves it at runtime, every day") {
+    rig.manager->precomputeSchedules();
+    const auto& entry =
+        rig.world.precomputed_schedules[0][rig.world.schedule_starts[0]];
+    CHECK_FALSE(entry.is_deterministic);
+    CHECK(entry.venue_id == -1);
+
+    auto locations = rig.previousAt(1, 2);
+    rig.manager->assignActivitiesFromSchedule(0, 0, locations);
+    CHECK(locations[0].venue_id == 1);
+    CHECK(locations[0].subset_index == 2);
+
+    locations = rig.previousAt(2, 3);
+    rig.manager->assignActivitiesFromSchedule(0, 0, locations);
+    CHECK(locations[0].venue_id == 2);
+    CHECK(locations[0].subset_index == 3);
+  }
+
+  SUBCASE("temporary hop: stays where the previous hop slot put them") {
+    rig.manager->precomputeSchedules();
+    auto& person = rig.world.people[0];
+    person.schedule_hop = ScheduleHop::begin(1, 0);
+    auto locations = rig.previousAt(-1, -1);
+    rig.manager->assignActivitiesFromSchedule(0, 0, locations);
+    CHECK(locations[0].activity_index == RemainRig::kTask);
+    CHECK(locations[0].venue_id == 3);
+    rig.manager->assignActivitiesFromSchedule(0, 0, locations);
+    CHECK(locations[0].activity_index == RemainRig::kRemain);
+    CHECK(locations[0].venue_id == 3);
+  }
+
+  SUBCASE("permanent hop: keeps the previous venue") {
+    rig.world.people[0].schedule_hop.setPermanent(2);
+    auto locations = rig.previousAt(2, 1);
+    rig.manager->assignActivities(rig.ownSlot(), 0, locations);
+    CHECK(locations[0].venue_id == 2);
+    CHECK(locations[0].subset_index == 1);
+  }
+}

@@ -10,6 +10,7 @@
 #include "coordinated_encounter_types.h"
 #include "core/config.h"
 #include "core/world_state.h"
+#include "simulation/encounters/visit_hop.h"
 #include "utils/deterministic_rng.h"
 
 namespace june {
@@ -102,6 +103,9 @@ class CoordinatedEncounterManager {
 
   std::unordered_map<std::string, FreqGroupStats> freq_group_stats_;
 
+  // Which schedules are visits. Rebuilt with the rest of the daily state.
+  encounters::VisitHops visit_hops_;
+
   // --- generateProposals helpers ---
 
   // Logs encounter definition config on Day 0, Rank 0 only
@@ -121,6 +125,10 @@ class CoordinatedEncounterManager {
   bool isFrequencyGroupBudgetAvailable(const Person& person,
                                        const std::string& fg_name,
                                        int current_day);
+
+  // How many of today's slots, from the first, the person's current visit
+  // covers. 0 when not on a visit.
+  int visitSlotsLeft(const Person& person) const;
 
   // True iff fg_name names a budget-only group (no csv, no roll).
   bool isBudgetOnlyGroup(const std::string& fg_name) const;
@@ -196,7 +204,9 @@ class CoordinatedEncounterManager {
 
   // --- processProposals helpers ---
 
-  // Finds the encounter definition matching a proposal's encounter type
+  // Finds the enabled encounter definition that made a proposal, by its
+  // encounter type id. Several definitions may share a venue type, so the
+  // venue type cannot identify one.
   const CoordinatedEncounterDef* findMatchingEncounterDef(
       const EncounterProposal& prop) const;
 
