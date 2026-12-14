@@ -27,9 +27,9 @@ WorldState worldOf(PersonId first, PersonId last) {
 }
 
 InjectedEncounter encounter(int id, uint8_t type, uint8_t slot,
-                            std::vector<PersonId> eligible) {
+                            std::vector<PersonId> eligible, PersonId host = 0) {
   std::sort(eligible.begin(), eligible.end());
-  return {id, type, slot, std::move(eligible)};
+  return {id, host, type, slot, std::move(eligible)};
 }
 
 using Ids = std::vector<PersonId>;
@@ -140,6 +140,21 @@ TEST_CASE("Attendance - the order the inputs arrive in changes nothing") {
   }
 }
 
+TEST_CASE("Attendance - of two encounters with one id, the later host keeps") {
+  // The ids are a hash, so two hosts' encounters can share one. Injection
+  // stamps in (id, host) order, so person 3 is at host 20's encounter, and the
+  // record must say so whichever order the two arrive in.
+  const InjectedEncounter low = encounter(5, 0, 0, {1, 2, 3}, 10);
+  const InjectedEncounter high = encounter(5, 0, 0, {3, 4}, 20);
+  for (const auto& injected : {std::vector<InjectedEncounter>{low, high},
+                               std::vector<InjectedEncounter>{high, low}}) {
+    const auto records = attendanceRecords(0, injected, {});
+    REQUIRE(records.size() == 2);
+    CHECK(records[0].attendees == Ids{1, 2});
+    CHECK(records[1].attendees == Ids{3, 4});
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Which encounters go ahead
 // ---------------------------------------------------------------------------
@@ -191,12 +206,12 @@ TEST_CASE("Encounters - the threshold counts the people on every rank") {
   const WorldState w = worldOf(0, 3);
   const Held h = held(w, {1, 2, 5}, {1, 2}, 3);
   encounters::GlobalEligibleIds remote;
-  remote[11] = {1, 2, 5};
+  remote[encounters::keyOf(h.enc)] = {1, 2, 5};
   const auto out = encounters::goingAhead({h.ee}, {h.enc}, w, remote);
   REQUIRE(out.size() == 1);
   CHECK(out[0].eligible == Ids{1, 2, 5});
   // And the same encounter when the other rank's person is not eligible
-  remote[11] = {1, 2};
+  remote[encounters::keyOf(h.enc)] = {1, 2};
   CHECK(encounters::goingAhead({h.ee}, {h.enc}, w, remote).empty());
 }
 
