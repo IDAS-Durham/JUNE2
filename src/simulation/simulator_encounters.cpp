@@ -24,7 +24,7 @@ void applyEncounterInjection(
     const std::vector<EncounterEligibility>& slot_encounters,
     const std::vector<CoordinatedEncounter>& slot_agenda,
     const encounters::GlobalEligibility& global,
-    const encounters::VisitHops& visit_hops, WorldState& world,
+    const CoordinatedEncounterConfig& encounter_config, WorldState& world,
     std::vector<PersonLocation>& locations, DomainManager* domain_mgr) {
   for (size_t i = 0; i < slot_encounters.size(); ++i) {
     const auto& ee = slot_encounters[i];
@@ -46,7 +46,8 @@ void applyEncounterInjection(
       if (enc.host_subset_index >= 0)
         locations[array_idx].subset_index = enc.host_subset_index;
     }
-    if (const auto* hop = visit_hops.find(enc.encounter_type_id))
+    if (const auto hop =
+            encounters::visitHopFor(encounter_config, enc.encounter_type_id))
       encounters::startVisit(*hop, enc.host_id, ee.eligible_indices, world,
                              locations);
 
@@ -178,7 +179,8 @@ void Simulator::injectCoordinatedEncountersIntoSlot(int time_slot_index) {
   // the alive + policy-block checks.
   std::vector<EncounterEligibility> slot_encounters = computeLocalEligibility(
       slot_agenda, time_slot_index, current_simulation_time_,
-      encounter_lookups_, world_, locations_, policy_manager_.get());
+      config_.coordinated_encounters, world_, locations_,
+      policy_manager_.get());
 
   // Pass 1.5: in MPI mode, sum local_eligible across ranks for encounters
   // that span ranks so every rank sees the true global count. Collective, so
@@ -194,7 +196,7 @@ void Simulator::injectCoordinatedEncountersIntoSlot(int time_slot_index) {
   // Pass 2: stamp venue_id / encounter_type_id onto eligible participants
   // for encounters that meet their min_required threshold.
   applyEncounterInjection(slot_encounters, slot_agenda, global_ids,
-                          encounter_lookups_.visit_hops, world_, locations_,
+                          config_.coordinated_encounters, world_, locations_,
                           domain_mgr_);
 
   // Who the going-ahead encounters asked, for the Contact window. The follow

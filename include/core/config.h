@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <map>
 #include <optional>
 #include <ranges>
@@ -410,6 +411,16 @@ struct ScheduleConfig {
   /// to sets of geo_unit_ids. Throws on unknown schedule names or bad probs.
   /// Called from Config::resolve(world) after the world is loaded.
   void resolveCSV(const WorldState& world);
+
+  // How many slots a schedule runs for (a trip's length); 0 if there is no
+  // such schedule.
+  int tripLength(int16_t schedule_idx) const {
+    if (schedule_idx < 0 ||
+        static_cast<size_t>(schedule_idx) >= schedule_types.size())
+      return 0;
+    return static_cast<int>(
+        schedule_types[static_cast<size_t>(schedule_idx)].flat_slots.size());
+  }
 
   void resolve(const WorldState& world) {
     for (auto& sched_type : schedule_types) {
@@ -911,6 +922,10 @@ struct InviteDistribution {
   int count = 1;      // For fixed: exact number of invites
 };
 
+// An encounter needs at least this many attendees unless its def says
+// otherwise: an encounter with yourself is not an encounter.
+inline constexpr int kDefaultMinAttendees = 2;
+
 struct CoordinatedEncounterDef {
   std::string name;
   std::string network;
@@ -948,8 +963,7 @@ struct CoordinatedEncounterDef {
   // Minimum attendees required at injection time (after policy filtering).
   // If fewer than this many participants survive policy checks, the encounter
   // is cancelled and all participants keep their original activity assignments.
-  // Default 2: an encounter with yourself is not an encounter.
-  int min_attendees = 2;
+  int min_attendees = kDefaultMinAttendees;
 
   // Virtual Settings
   bool is_virtual = false;
@@ -969,6 +983,7 @@ struct CoordinatedEncounterDef {
   int16_t cached_hop_schedule_idx = -1;         // hop_schedule; -1 = no hop
   int16_t cached_hop_return_schedule_idx = -1;  // its return_schedule
   int16_t cached_trigger_activity_idx = -1;     // trigger_slots[0]
+  std::vector<int16_t> cached_trigger_activity_indices;  // all trigger_slots
   // Resolved when rate_from_participation: the name-keyed stream of the
   // daily participation roll.
   uint64_t cached_participation_rng_key = 0;
@@ -1100,6 +1115,33 @@ struct CoordinatedEncounterConfig {
   // `schedule` resolves hop_schedule; a config with none may leave it out.
   void resolve(WorldState& world, ContactMatrixConfig& contact_matrices,
                const ScheduleConfig& schedule = ScheduleConfig{});
+
+  // The def that owns an encounter type id, enabled or not; nullptr if none.
+  // Every reader keyed on a type id asks here, so all of them get their
+  // answers from the same def.
+  const CoordinatedEncounterDef* defFor(uint8_t encounter_type_id) const {
+    const int16_t index = def_index_by_type_id[encounter_type_id];
+    return index < 0 ? nullptr : &encounters[static_cast<size_t>(index)];
+  }
+
+  // Whether a schedule is some def's hop_schedule (enabled or not).
+  bool isVisitSchedule(int16_t schedule_idx) const {
+    return schedule_idx >= 0 &&
+           static_cast<size_t>(schedule_idx) < is_visit_schedule.size() &&
+           is_visit_schedule[static_cast<size_t>(schedule_idx)];
+  }
+
+  // Filled by resolve. An index into encounters, not a pointer, so a copied
+  // config stays valid.
+  std::array<int16_t, 256> def_index_by_type_id = makeEmptyDefIndex();
+  std::vector<bool> is_visit_schedule;  // indexed by schedule type
+
+ private:
+  static std::array<int16_t, 256> makeEmptyDefIndex() {
+    std::array<int16_t, 256> index;
+    index.fill(-1);
+    return index;
+  }
 };
 
 // =============================================================================

@@ -1,6 +1,5 @@
 #pragma once
 
-#include <array>
 #include <optional>
 #include <random>
 #include <set>
@@ -11,7 +10,6 @@
 #include "core/config.h"
 #include "core/world_state.h"
 #include "encounter_daily_stats.h"
-#include "simulation/encounters/visit_hop.h"
 #include "utils/deterministic_rng.h"
 
 namespace june {
@@ -120,9 +118,6 @@ class CoordinatedEncounterManager {
   std::vector<std::string> group_names_;  // sorted; index = group index
   std::vector<CompiledGroup> groups_;
   std::vector<CompiledEncounter> plan_;
-  // The enabled def that owns each encounter type id (first in config
-  // order), or nullptr. Judges incoming proposals.
-  std::array<const CoordinatedEncounterDef*, 256> def_by_type_id_{};
 
   // --- daily state, cleared by resetDaily ---
   // Per person_idx: slots committed today, as host (set while generating)
@@ -132,8 +127,6 @@ class CoordinatedEncounterManager {
   // Today's counts for the daily summary; its group counts are indexed like
   // groups_.
   EncounterDailyStats stats_;
-  // Which schedules are visits. Rebuilt with the rest of the daily state.
-  encounters::VisitHops visit_hops_;
 
   // --- scratch, reused across people to avoid per-attempt allocation ---
   std::vector<GroupToday> group_today_;  // per group, for the current host
@@ -141,9 +134,8 @@ class CoordinatedEncounterManager {
   bool host_venues_ready_ = false;
   std::vector<PersonId> partners_;
 
-  // Builds groups_, def_by_type_id_ and plan_ from the config; leaves them
-  // empty when coordinated encounters are switched off. Throws if an enabled
-  // def names a frequency group the config does not declare.
+  // Builds groups_ and plan_ from the resolved config; leaves them empty when
+  // coordinated encounters are switched off.
   void compilePlan();
   // Index of the named group in groups_, or -1.
   int groupIndex(const std::string& name) const;
@@ -159,6 +151,10 @@ class CoordinatedEncounterManager {
   // higher-priority encounter in the group already spent the budget.
   bool isFrequencyGroupBudgetAvailable(const Person& person, size_t person_idx,
                                        int group, int current_day);
+
+  // The def owning an encounter type id, if enabled; else nullptr. Judges
+  // incoming proposals.
+  const CoordinatedEncounterDef* enabledDefFor(uint8_t encounter_type_id) const;
 
   // How many of today's slots, from the first, the person's current visit
   // covers. 0 when not on a visit.

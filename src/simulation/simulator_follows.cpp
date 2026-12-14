@@ -448,15 +448,13 @@ void enrolFollowHosts(
 
     int roll_day = 0;
     if (!standing) {
-      int hopped = host.schedule_hop.hopped_schedule_id;
-      int n =
-          (hopped >= 0 &&
-           hopped < static_cast<int>(sched.schedule_types.size()))
-              ? static_cast<int>(sched.schedule_types[hopped].flat_slots.size())
-              : 1;
-      if (n < 1) n = 1;
-      roll_day = ScheduleHop::hopStartDay(current_day, static_cast<int16_t>(n),
-                                          host.schedule_hop.temp_slot_progress);
+      // At least one slot, so an unknown or empty schedule still counts as
+      // started today.
+      const int trip_length = std::max(
+          1, sched.tripLength(host.schedule_hop.hopped_schedule_id));
+      roll_day = ScheduleHop::hopStartDay(
+          current_day, static_cast<int16_t>(trip_length),
+          host.schedule_hop.temp_slot_progress);
     }
     if (!hostRollsFollow(fc, seed, host.id, roll_day)) continue;
 

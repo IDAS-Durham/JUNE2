@@ -1,7 +1,7 @@
 #pragma once
 
 #include <cstdint>
-#include <unordered_map>
+#include <optional>
 #include <vector>
 
 #include "core/config.h"
@@ -25,28 +25,17 @@ struct VisitHop {
   int16_t trigger_activity_idx = -1;
 };
 
-// The visit hop of each encounter type that has one, and which schedules
-// are visit hops (some encounter's hop_schedule).
-struct VisitHops {
-  std::unordered_map<uint8_t, VisitHop> by_encounter_type;
-  std::vector<bool> is_visit_schedule;  // indexed by schedule type
+// The visit hop of the def owning an encounter type id, if it has one.
+std::optional<VisitHop> visitHopFor(
+    const CoordinatedEncounterConfig& encounter_config,
+    uint8_t encounter_type_id);
 
-  const VisitHop* find(uint8_t encounter_type_id) const {
-    auto it = by_encounter_type.find(encounter_type_id);
-    return it == by_encounter_type.end() ? nullptr : &it->second;
-  }
-
-  // On a visit hop: away visiting, so not free for another encounter.
-  bool onVisit(const Person& person) const {
-    const int16_t hopped = person.schedule_hop.hopped_schedule_id;
-    return hopped >= 0 &&
-           static_cast<size_t>(hopped) < is_visit_schedule.size() &&
-           is_visit_schedule[static_cast<size_t>(hopped)];
-  }
-};
-
-// From resolved encounter defs (cached_hop_schedule_idx and friends).
-VisitHops buildVisitHops(const std::vector<CoordinatedEncounterDef>& defs);
+// On a visit hop: away visiting, so not free for another encounter.
+inline bool onVisit(const CoordinatedEncounterConfig& encounter_config,
+                    const Person& person) {
+  return encounter_config.isVisitSchedule(
+      person.schedule_hop.hopped_schedule_id);
+}
 
 // For an encounter going ahead, already stamped onto `locations`: records the
 // trigger activity for every attendee, and starts the trip for each one other

@@ -20,21 +20,6 @@
 namespace june {
 namespace encounters {
 
-// Lookup tables derived once from the coordinated-encounters config:
-// encounter_type_id -> trigger activity indices and min_attendees threshold.
-//
-// Deliberately holds no virtual/physical flag. CoordinatedEncounter::
-// venue_type_id is polysemous — a world venue-type id for a physical
-// encounter, a contact-matrix registry id for a virtual one — and the two
-// registries are independently ordered, so the integers alias. Which one it
-// is, is answered by isVirtualVenue(enc.venue_id): a property of the instance,
-// not a config flag reached through a world-registry lookup that can miss.
-struct EncounterLookups {
-  std::unordered_map<uint8_t, std::vector<int16_t>> trigger_activities;
-  std::unordered_map<uint8_t, int> min_attendees;
-  VisitHops visit_hops;
-};
-
 // Pass-1 result for one encounter: which local participants pass the
 // eligibility checks (alive + not policy-blocked at this slot), how many of
 // them, and the threshold needed before this encounter gets injected.
@@ -113,10 +98,6 @@ std::vector<InjectedEncounter> goingAhead(
     const std::vector<CoordinatedEncounter>& daily_encounters,
     const WorldState& world, const GlobalEligibleIds& remote);
 
-EncounterLookups buildEncounterLookups(
-    const WorldState& world,
-    const std::vector<CoordinatedEncounterDef>& encounters);
-
 // Per-encounter, compute the local participants who survive the alive +
 // policy-block checks. Encounters not scheduled for this slot are skipped.
 // Someone on a visit hop is away visiting, so is never eligible.
@@ -129,12 +110,21 @@ EncounterLookups buildEncounterLookups(
 // a hop swap or a compliance latch on the strength of it. No venue is handed
 // to the policy, only the type, because nothing is pinned.
 //
+// Trigger activities and min_attendees come from the def owning the
+// encounter's type id (CoordinatedEncounterConfig::defFor); an encounter with
+// no owner is checked against no trigger and needs kDefaultMinAttendees.
+//
 // A virtual encounter is at no Venue at all, so its Slot Venue Type is absent
-// rather than enc.venue_type_id.
+// rather than enc.venue_type_id. The def carries no virtual/physical flag:
+// CoordinatedEncounter::venue_type_id is polysemous — a world venue-type id for
+// a physical encounter, a contact-matrix registry id for a virtual one — and
+// the two registries are independently ordered, so the integers alias. Which
+// one it is, is answered by isVirtualVenue(enc.venue_id): a property of the
+// instance, not a config flag reached through a lookup that can miss.
 std::vector<EncounterEligibility> computeLocalEligibility(
     const std::vector<CoordinatedEncounter>& daily_encounters,
     int time_slot_index, double current_simulation_time,
-    const EncounterLookups& lookups, const WorldState& world,
+    const CoordinatedEncounterConfig& encounter_config, const WorldState& world,
     const std::vector<PersonLocation>& locations,
     PolicyManager* policy_manager);
 

@@ -225,7 +225,7 @@ TEST_CASE("Encounters - a person who stayed home is not an attendee") {
   enc.participants = {1, 2, 3};
   std::vector<PersonLocation> locations(w.people.size());
   const auto slot = encounters::computeLocalEligibility(
-      {enc}, 0, 0.0, encounters::EncounterLookups{}, w, locations, nullptr);
+      {enc}, 0, 0.0, CoordinatedEncounterConfig{}, w, locations, nullptr);
   const auto out = encounters::goingAhead(slot, {enc}, w, {});
   REQUIRE(out.size() == 1);
   CHECK(out[0].eligible == Ids{1, 3});

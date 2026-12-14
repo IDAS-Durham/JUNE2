@@ -118,9 +118,6 @@ class Simulator {
   // Null unless the case response file has responses
   std::unique_ptr<ResponseRunner> response_runner_;
   std::unique_ptr<CoordinatedEncounterManager> coordinated_encounter_manager_;
-  // Built with the manager, from the config: each encounter type's trigger
-  // activities, min_attendees and visit hop.
-  encounters::EncounterLookups encounter_lookups_;
   // Today's encounters on this rank, deduped and split by slot. Built once by
   // negotiateAndLogDailyEncounters; injection only reads it.
   encounters::DailyAgenda encounter_agenda_;

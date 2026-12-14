@@ -1517,6 +1517,8 @@ void CoordinatedEncounterConfig::resolve(WorldState& world,
     // network host_eligibility case above.
   }
 
+  def_index_by_type_id = makeEmptyDefIndex();
+  is_visit_schedule.clear();
   if (!enabled) return;
 
   // Frequency-group CSVs are read before the world exists, so their filter
@@ -1620,6 +1622,10 @@ void CoordinatedEncounterConfig::resolve(WorldState& world,
     }
     enc.trigger_mask =
         computeActivityMaskFromNames(enc.trigger_slots, world.activity_names);
+    enc.cached_trigger_activity_indices.clear();
+    for (const auto& slot_name : enc.trigger_slots)
+      enc.cached_trigger_activity_indices.push_back(
+          static_cast<int16_t>(world.getActivityIndex(slot_name)));
     if (!enc.trigger_slots.empty())
       enc.cached_trigger_activity_idx =
           static_cast<int16_t>(world.getActivityIndex(enc.trigger_slots[0]));
@@ -1635,6 +1641,26 @@ void CoordinatedEncounterConfig::resolve(WorldState& world,
       enc.cached_hop_return_schedule_idx =
           schedule.schedule_types[i].return_schedule_idx;
     }
+    if (enc.cached_hop_schedule_idx >= 0) {
+      const auto hop = static_cast<size_t>(enc.cached_hop_schedule_idx);
+      if (is_visit_schedule.size() <= hop) is_visit_schedule.resize(hop + 1);
+      is_visit_schedule[hop] = true;
+    }
+
+    // One def per encounter type id, so every reader keyed on the id agrees
+    // on its def. The id comes from the name, so only a repeated name can
+    // collide; the loader refuses those, but a def built in code does not
+    // pass through it.
+    int16_t& owner = def_index_by_type_id[enc.cached_encounter_type_id];
+    if (owner >= 0) {
+      throw std::runtime_error(
+          "coordinated encounters: '" +
+          encounters[static_cast<size_t>(owner)].name + "' and '" + enc.name +
+          "' share encounter type id " +
+          std::to_string(enc.cached_encounter_type_id) +
+          "; encounter names must be unique");
+    }
+    owner = static_cast<int16_t>(&enc - encounters.data());
 
     // A frequency_group must be declared. The loader checks this too, but a
     // def built in code reaches here without it, and an undeclared group

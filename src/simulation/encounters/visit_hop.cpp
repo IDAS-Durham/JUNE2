@@ -3,21 +3,17 @@
 namespace june {
 namespace encounters {
 
-VisitHops buildVisitHops(const std::vector<CoordinatedEncounterDef>& defs) {
-  VisitHops out;
-  for (const auto& def : defs) {
-    if (def.cached_hop_schedule_idx < 0) continue;
-    VisitHop hop;
-    hop.schedule_idx = def.cached_hop_schedule_idx;
-    hop.return_schedule_idx = def.cached_hop_return_schedule_idx;
-    hop.trigger_activity_idx = def.cached_trigger_activity_idx;
-    out.by_encounter_type[def.cached_encounter_type_id] = hop;
-    const auto schedule = static_cast<size_t>(hop.schedule_idx);
-    if (out.is_visit_schedule.size() <= schedule)
-      out.is_visit_schedule.resize(schedule + 1, false);
-    out.is_visit_schedule[schedule] = true;
-  }
-  return out;
+std::optional<VisitHop> visitHopFor(
+    const CoordinatedEncounterConfig& encounter_config,
+    uint8_t encounter_type_id) {
+  const CoordinatedEncounterDef* def =
+      encounter_config.defFor(encounter_type_id);
+  if (!def || def->cached_hop_schedule_idx < 0) return std::nullopt;
+  VisitHop hop;
+  hop.schedule_idx = def->cached_hop_schedule_idx;
+  hop.return_schedule_idx = def->cached_hop_return_schedule_idx;
+  hop.trigger_activity_idx = def->cached_trigger_activity_idx;
+  return hop;
 }
 
 void startVisit(const VisitHop& hop, PersonId host_id,

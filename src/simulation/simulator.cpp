@@ -501,8 +501,6 @@ Simulator::Simulator(WorldState& world, Config& config,
   const int rank = getRank();
   coordinated_encounter_manager_ =
       std::make_unique<CoordinatedEncounterManager>(world_, config_, rank);
-  encounter_lookups_ = encounters::buildEncounterLookups(
-      world_, config_.coordinated_encounters.encounters);
 
   // Resolve infection seed selection criteria against the loaded world.
   infection_seeder_->resolveConfig(world_);
