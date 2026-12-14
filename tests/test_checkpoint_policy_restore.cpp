@@ -403,8 +403,9 @@ TEST_CASE("Checkpoint restore - edited criteria follow the current config") {
   }
 }
 
-TEST_CASE("Checkpoint restore - a checkpoint without its policy roster is "
-          "refused") {
+TEST_CASE(
+    "Checkpoint restore - a checkpoint without its policy roster is "
+    "refused") {
   ScopedTestFiles files{"june_test_policy_restore"};
   const auto checkpoint =
       files.directory() / "checkpoints" / "checkpoint_20200103_day002";
@@ -427,4 +428,40 @@ TEST_CASE("Checkpoint restore - a checkpoint without its policy roster is "
   CHECK_THROWS_WITH_AS(
       resumed.simulator->restoreFromCheckpoint(checkpoint.string()),
       doctest::Contains("/policy_roster/temporal_names"), std::runtime_error);
+}
+
+// remain_at_previous_venue reads where a person was the slot before, so a
+// resumed run has to start from those places, not from everyone's residence.
+TEST_CASE("Checkpoint restore - people are where they were left") {
+  ScopedTestFiles files{"june_test_location_restore"};
+  constexpr int32_t kVenue = 7, kSubset = 3;
+  const auto checkpoint =
+      files.directory() / "checkpoints" / "checkpoint_20200103_day002";
+  const auto shard = (checkpoint / "delta_rank0.h5").string();
+  // Reads one per-person dataset, after first writing `set` over its first row.
+  auto firstRow = [&](const std::string& name, const int32_t* set = nullptr) {
+    H5::H5File file(shard, H5F_ACC_RDWR);
+    H5::DataSet data = file.openDataSet("/population/" + name);
+    std::vector<int32_t> rows(data.getSpace().getSimpleExtentNpoints());
+    data.read(rows.data(), H5::PredType::NATIVE_INT32);
+    if (set) {
+      rows[0] = *set;
+      data.write(rows.data(), H5::PredType::NATIVE_INT32);
+    }
+    return rows[0];
+  };
+
+  {
+    SmallWorldRun checkpointed(files, "checkpointed", "");
+    checkpointed.simulator->writeCheckpoint(kCompletedDay, kCompletedDate);
+  }
+  firstRow("previous_venue_id", &kVenue);
+  firstRow("previous_subset_index", &kSubset);
+
+  SmallWorldRun resumed(files, "resumed", "");
+  resumed.simulator->restoreFromCheckpoint(checkpoint.string());
+  resumed.simulator->writeCheckpoint(kCompletedDay, kCompletedDate);
+
+  CHECK(firstRow("previous_venue_id") == kVenue);
+  CHECK(firstRow("previous_subset_index") == kSubset);
 }

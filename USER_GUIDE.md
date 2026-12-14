@@ -1916,9 +1916,6 @@ start); the resumed run fills `[completed_day + 1, total_days)`. To run
   start undecided. A person held in place by a removed policy is released
   at resume. Rank 0 prints what was dropped, added or moved; nothing is
   printed when the list is unchanged.
-- A checkpoint does not store where people are. A run resumed onto a slot
-  of `remain_at_previous_venue` sends those people to their residence for
-  that slot, so it differs from an uninterrupted run from there on.
 - Draws are keyed by policy name, so a policy that only moved position
   draws as it would have in an uninterrupted run. A new or renamed policy
   draws afresh.
