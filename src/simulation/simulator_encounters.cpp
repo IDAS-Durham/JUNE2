@@ -30,9 +30,9 @@ namespace {
 
 // When both A→B and B→A proposals are accepted in the same slot, two
 // encounters exist for the same pair. Collapse them by keeping the lowest
-// encounter_id; then sort by encounter_id so injection order is
-// deterministic across ranks (later encounters for the same person skip
-// already-assigned slots).
+// (encounter_id, host_id); then sort on the same pair so injection order is
+// deterministic across ranks (a person in two encounters of one slot ends up
+// at the later one).
 std::vector<CoordinatedEncounter> dedupAndSortDailyEncounters(
     std::vector<CoordinatedEncounter> daily_encounters) {
   std::map<std::pair<std::set<PersonId>, int>, size_t> best;
@@ -42,8 +42,10 @@ std::vector<CoordinatedEncounter> dedupAndSortDailyEncounters(
     auto it = best.find(key);
     if (it == best.end()) {
       best[key] = i;
-    } else if (daily_encounters[i].encounter_id <
-               daily_encounters[it->second].encounter_id) {
+    } else if (std::tie(daily_encounters[i].encounter_id,
+                        daily_encounters[i].host_id) <
+               std::tie(daily_encounters[it->second].encounter_id,
+                        daily_encounters[it->second].host_id)) {
       it->second = i;
     }
   }
@@ -52,9 +54,13 @@ std::vector<CoordinatedEncounter> dedupAndSortDailyEncounters(
   for (auto& [key, idx] : best) {
     deduped.push_back(std::move(daily_encounters[idx]));
   }
+  // encounter_id is a 31-bit hash, so two encounters can share one; host_id
+  // breaks the tie. Finalisation groups replies by (encounter_id, host_id), so
+  // the pair is unique and this is a total order.
   std::sort(deduped.begin(), deduped.end(),
             [](const CoordinatedEncounter& a, const CoordinatedEncounter& b) {
-              return a.encounter_id < b.encounter_id;
+              return std::tie(a.encounter_id, a.host_id) <
+                     std::tie(b.encounter_id, b.host_id);
             });
   return deduped;
 }
