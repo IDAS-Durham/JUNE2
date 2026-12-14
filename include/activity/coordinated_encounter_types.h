@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <cstdint>
 #include <numeric>
-#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -69,7 +68,9 @@ struct CoordinatedEncounter {
   // the sentinel remains -1.
   SubsetIndex host_subset_index = -1;
 
-  std::set<PersonId> participants;
+  // Host and accepted invitees, sorted by id with no repeats. Callers rely on
+  // the order: log rows follow it, and dedup compares whole lists.
+  std::vector<PersonId> participants;
 };
 
 // The id stamped on every row of one finalised encounter in the

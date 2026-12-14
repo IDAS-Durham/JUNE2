@@ -34,21 +34,15 @@ class CoordinatedEncounterManager {
                         std::vector<EncounterReply>& out_replies,
                         int day_type_idx);
 
-  // Finalize encounters based on replies and distribute them
+  // Turn the replies to this rank's hosts into encounters: one per
+  // (encounter_id, host_id) with at least one acceptance, appended to
+  // out_finalized in (encounter_id, host_id) order. The manager keeps no copy;
+  // the simulator builds the day's agenda from them.
   void finalizeEncounters(const std::vector<EncounterReply>& replies,
                           std::vector<CoordinatedEncounter>& out_finalized);
 
   // Reset daily state
   void resetDaily();
-
-  const std::vector<CoordinatedEncounter>& getDailyEncounters() const {
-    return daily_encounters_;
-  }
-
-  // Add a remotely-finalized encounter to the daily list (for MPI)
-  void addDailyEncounter(const CoordinatedEncounter& enc) {
-    daily_encounters_.push_back(enc);
-  }
 
   // Key for mutual-proposal lookup. A proposal (host=A, invitee=B, slot=S,
   // type=T) is "mutual" iff the reverse (B→A, S, T) is also in the set.
@@ -140,7 +134,6 @@ class CoordinatedEncounterManager {
   std::array<const CoordinatedEncounterDef*, 256> def_by_type_id_{};
 
   // --- daily state, cleared by resetDaily ---
-  std::vector<CoordinatedEncounter> daily_encounters_;
   // Per person_idx: slots committed today, as host (set while generating)
   // or as invitee (set on accepting). Replies read it to reject an invitee
   // already committed in the slot.

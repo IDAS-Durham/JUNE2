@@ -1057,9 +1057,8 @@ TEST_CASE(
   cem.finalizeEncounters({reply}, finalized);
 
   REQUIRE(finalized.size() == 1);
-  CHECK(finalized[0].participants.size() == 2);
-  CHECK(finalized[0].participants.count(0) == 1);  // Host
-  CHECK(finalized[0].participants.count(1) == 1);  // Invitee
+  // Host and invitee, sorted by id
+  CHECK(finalized[0].participants == std::vector<PersonId>{0, 1});
 }
 
 TEST_CASE(
@@ -1123,12 +1122,9 @@ TEST_CASE(
   cem.finalizeEncounters(replies, finalized);
 
   REQUIRE(finalized.size() == 1);
-  CHECK(finalized[0].participants.size() == 4);
+  CHECK(finalized[0].participants == std::vector<PersonId>{0, 1, 2, 3});
   CHECK(finalized[0].host_id == 0);
   CHECK(finalized[0].encounter_id == 42);
-  for (int i = 0; i <= 3; ++i) {
-    CHECK(finalized[0].participants.count(i) == 1);
-  }
 }
 
 TEST_CASE("3d. finalizeEncounters — venue_type_id is preserved from reply") {
@@ -1447,9 +1443,6 @@ TEST_CASE("5c. Stress — resetDaily prevents venue ID collision across days") {
   // Within each day, all IDs should be unique
   CHECK(day1_ids.size() == day1_proposals.size());
   CHECK(day2_ids.size() == day2_proposals.size());
-
-  // After reset, daily_encounters should be empty
-  CHECK(cem.getDailyEncounters().empty());
 
   MESSAGE("Day 1: " << day1_proposals.size() << " proposals, "
                     << "Day 2: " << day2_proposals.size() << " proposals");
@@ -3230,10 +3223,7 @@ TEST_CASE(
 
   REQUIRE(finalized.size() == 1);
   // Should contain host(0) + local invitee(1) + remote invitee(8888)
-  CHECK(finalized[0].participants.count(0) == 1);
-  CHECK(finalized[0].participants.count(1) == 1);
-  CHECK(finalized[0].participants.count(8888) == 1);
-  CHECK(finalized[0].participants.size() == 3);
+  CHECK(finalized[0].participants == std::vector<PersonId>{0, 1, 8888});
 }
 
 TEST_CASE(
@@ -4228,4 +4218,75 @@ TEST_CASE("11c. a visit after the current one ends is blocked in full") {
   REQUIRE(replies.size() == 2);
   CHECK(replies[0].status == ReplyStatus::ACCEPTED);
   CHECK(replies[1].status == ReplyStatus::REJECTED_ALREADY_COMMITTED);
+}
+
+// =============================================================================
+// SECTION 12: the daily agenda: dedup, order and split by slot
+// =============================================================================
+
+#include "simulation/encounters/daily_agenda.h"
+
+namespace {
+CoordinatedEncounter agendaEncounter(int encounter_id, PersonId host, int slot,
+                                     std::vector<PersonId> participants) {
+  CoordinatedEncounter enc{};
+  enc.encounter_id = encounter_id;
+  enc.host_id = host;
+  enc.slot = slot;
+  enc.participants = std::move(participants);
+  return enc;
+}
+
+std::vector<std::pair<int, PersonId>> agendaKeys(
+    const std::vector<CoordinatedEncounter>& encounters) {
+  std::vector<std::pair<int, PersonId>> keys;
+  for (const auto& e : encounters) keys.emplace_back(e.encounter_id, e.host_id);
+  return keys;
+}
+}  // namespace
+
+TEST_CASE("Daily agenda orders each slot by (encounter_id, host_id)") {
+  // Arrival order does not matter: under MPI the remote encounters are
+  // appended after the local ones. Equal encounter_ids (a hash collision)
+  // fall back to the host.
+  const auto agenda = june::encounters::DailyAgenda::build({
+      agendaEncounter(30, 1, 0, {1, 2}),
+      agendaEncounter(10, 7, 0, {3, 7}),
+      agendaEncounter(10, 4, 0, {4, 5}),
+      agendaEncounter(20, 9, 2, {8, 9}),
+      agendaEncounter(5, 6, 2, {6, 10}),
+  });
+  using Keys = std::vector<std::pair<int, PersonId>>;
+  CHECK(agendaKeys(agenda.slot(0)) == Keys{{10, 4}, {10, 7}, {30, 1}});
+  CHECK(agenda.slot(1).empty());
+  CHECK(agendaKeys(agenda.slot(2)) == Keys{{5, 6}, {20, 9}});
+  CHECK(agenda.slot(3).empty());
+  CHECK(agenda.slot(-1).empty());
+  CHECK(agenda.size() == 5);
+}
+
+TEST_CASE(
+    "Daily agenda keeps the lowest of encounters with one participant "
+    "list in one slot") {
+  // A mutual pair: A->B and B->A both accepted in slot 1. Only the lowest
+  // (encounter_id, host_id) survives; the same pair in another slot, or a
+  // different list in the same slot, is a different encounter.
+  const auto agenda = june::encounters::DailyAgenda::build({
+      agendaEncounter(50, 2, 1, {1, 2}),
+      agendaEncounter(40, 1, 1, {1, 2}),
+      agendaEncounter(40, 2, 1, {1, 2}),  // same id, higher host: dropped
+      agendaEncounter(60, 1, 0, {1, 2}),
+      agendaEncounter(70, 1, 1, {1, 2, 3}),
+  });
+  using Keys = std::vector<std::pair<int, PersonId>>;
+  CHECK(agendaKeys(agenda.slot(0)) == Keys{{60, 1}});
+  CHECK(agendaKeys(agenda.slot(1)) == Keys{{40, 1}, {70, 1}});
+  CHECK(agenda.slot(1)[0].participants == std::vector<PersonId>{1, 2});
+}
+
+TEST_CASE("An empty daily agenda has no encounters in any slot") {
+  const june::encounters::DailyAgenda agenda;
+  CHECK(agenda.slot(0).empty());
+  CHECK(agenda.size() == 0);
+  CHECK(june::encounters::DailyAgenda::build({}).size() == 0);
 }

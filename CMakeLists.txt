@@ -186,6 +186,7 @@ set(JUNE_CORE_SOURCES
     src/loaders/calendar_event_loader.cpp
     src/loaders/catchment_rule_loader.cpp
     src/simulation/simulator.cpp
+    src/simulation/encounters/daily_agenda.cpp
     src/simulation/encounters/eligibility.cpp
     src/simulation/encounters/visit_hop.cpp
     src/simulation/checkpoint_manifest/checkpoint_manifest.cpp

@@ -3,6 +3,7 @@
 // simulation/simulator.h).
 #include <algorithm>
 #include <cstdint>
+#include <iterator>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -21,49 +22,10 @@
 
 namespace june {
 
-using encounters::buildEncounterLookups;
 using encounters::computeLocalEligibility;
 using encounters::EncounterEligibility;
-using encounters::EncounterLookups;
 
 namespace {
-
-// When both A→B and B→A proposals are accepted in the same slot, two
-// encounters exist for the same pair. Collapse them by keeping the lowest
-// (encounter_id, host_id); then sort on the same pair so injection order is
-// deterministic across ranks (a person in two encounters of one slot ends up
-// at the later one).
-std::vector<CoordinatedEncounter> dedupAndSortDailyEncounters(
-    std::vector<CoordinatedEncounter> daily_encounters) {
-  std::map<std::pair<std::set<PersonId>, int>, size_t> best;
-  for (size_t i = 0; i < daily_encounters.size(); ++i) {
-    auto key = std::make_pair(daily_encounters[i].participants,
-                              daily_encounters[i].slot);
-    auto it = best.find(key);
-    if (it == best.end()) {
-      best[key] = i;
-    } else if (std::tie(daily_encounters[i].encounter_id,
-                        daily_encounters[i].host_id) <
-               std::tie(daily_encounters[it->second].encounter_id,
-                        daily_encounters[it->second].host_id)) {
-      it->second = i;
-    }
-  }
-  std::vector<CoordinatedEncounter> deduped;
-  deduped.reserve(best.size());
-  for (auto& [key, idx] : best) {
-    deduped.push_back(std::move(daily_encounters[idx]));
-  }
-  // encounter_id is a 31-bit hash, so two encounters can share one; host_id
-  // breaks the tie. Finalisation groups replies by (encounter_id, host_id), so
-  // the pair is unique and this is a total order.
-  std::sort(deduped.begin(), deduped.end(),
-            [](const CoordinatedEncounter& a, const CoordinatedEncounter& b) {
-              return std::tie(a.encounter_id, a.host_id) <
-                     std::tie(b.encounter_id, b.host_id);
-            });
-  return deduped;
-}
 
 // Pass 2: stamp the per-encounter venue_id / encounter_type_id onto every
 // local eligible participant of any encounter that meets its min_required
@@ -72,13 +34,13 @@ std::vector<CoordinatedEncounter> dedupAndSortDailyEncounters(
 // correctly.
 void applyEncounterInjection(
     const std::vector<EncounterEligibility>& slot_encounters,
-    const std::vector<CoordinatedEncounter>& daily_encounters,
+    const std::vector<CoordinatedEncounter>& slot_agenda,
     const encounters::GlobalEligibility& global,
     const encounters::VisitHops& visit_hops, WorldState& world,
     std::vector<PersonLocation>& locations, DomainManager* domain_mgr) {
   for (size_t i = 0; i < slot_encounters.size(); ++i) {
     const auto& ee = slot_encounters[i];
-    const auto& enc = daily_encounters[ee.encounter_idx];
+    const auto& enc = slot_agenda[ee.encounter_idx];
 
     // Use global eligible count if available (MPI mode with remote
     // participants); otherwise use local count (serial or all-local).
@@ -183,11 +145,13 @@ void Simulator::negotiateAndLogDailyEncounters(int day) {
     std::vector<CoordinatedEncounter> remote_finalized;
     domain_mgr_->exchangeFinalizedEncounters(finalized, remote_finalized);
     // Add remote encounters that involve our local people
-    for (auto& enc : remote_finalized) {
-      coordinated_encounter_manager_->addDailyEncounter(enc);
-    }
+    finalized.insert(finalized.end(),
+                     std::make_move_iterator(remote_finalized.begin()),
+                     std::make_move_iterator(remote_finalized.end()));
   }
 #endif
+
+  encounter_agenda_ = encounters::DailyAgenda::build(std::move(finalized));
 }
 
 void Simulator::logFinalizedEncountersLocally(
@@ -219,40 +183,37 @@ void Simulator::logFinalizedEncountersLocally(
 void Simulator::injectCoordinatedEncountersIntoSlot(int time_slot_index) {
   if (!coordinated_encounter_manager_) return;
 
-  // Per-slot lookup tables (trigger activities + min attendees) keyed by
-  // encounter_type_id. Cheap to rebuild per slot.
-  EncounterLookups lookups =
-      buildEncounterLookups(world_, config_.coordinated_encounters.encounters);
-
-  auto daily_encounters = dedupAndSortDailyEncounters(
-      coordinated_encounter_manager_->getDailyEncounters());
+  const std::vector<CoordinatedEncounter>& slot_agenda =
+      encounter_agenda_.slot(time_slot_index);
 
   // Pass 1: compute each encounter's local eligible-participant set under
   // the alive + policy-block checks.
   std::vector<EncounterEligibility> slot_encounters = computeLocalEligibility(
-      daily_encounters, time_slot_index, current_simulation_time_, lookups,
-      world_, locations_, policy_manager_.get());
+      slot_agenda, time_slot_index, current_simulation_time_,
+      encounter_lookups_, world_, locations_, policy_manager_.get());
 
   // Pass 1.5: in MPI mode, sum local_eligible across ranks for encounters
-  // that span ranks so every rank sees the true global count.
+  // that span ranks so every rank sees the true global count. Collective, so
+  // every rank calls it even with no encounters in the slot.
   // The ids are only needed by the Contact window, so without it only the
   // counts travel. Every rank reads the same config, so all take one branch.
   const bool want_ids = response_runner_ && response_runner_->windowActive();
   const encounters::GlobalEligibility global_ids =
-      encounters::exchangeGlobalEligibility(slot_encounters, daily_encounters,
+      encounters::exchangeGlobalEligibility(slot_encounters, slot_agenda,
                                             world_, domain_mgr_ != nullptr,
                                             want_ids);
 
   // Pass 2: stamp venue_id / encounter_type_id onto eligible participants
   // for encounters that meet their min_required threshold.
-  applyEncounterInjection(slot_encounters, daily_encounters, global_ids,
-                          lookups.visit_hops, world_, locations_, domain_mgr_);
+  applyEncounterInjection(slot_encounters, slot_agenda, global_ids,
+                          encounter_lookups_.visit_hops, world_, locations_,
+                          domain_mgr_);
 
   // Who the going-ahead encounters asked, for the Contact window. The follow
   // step comes next and may still move some of them.
   slot_injected_.clear();
   if (want_ids)
-    slot_injected_ = encounters::goingAhead(slot_encounters, daily_encounters,
+    slot_injected_ = encounters::goingAhead(slot_encounters, slot_agenda,
                                             world_, global_ids.ids);
 }
 

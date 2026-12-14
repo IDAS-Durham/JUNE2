@@ -27,6 +27,8 @@
 #include "loaders/disease_loader.h"
 #include "loaders/policy_loader.h"
 #include "simulation/compartmental_model_manager.h"
+#include "simulation/encounters/daily_agenda.h"
+#include "simulation/encounters/eligibility.h"
 #include "utils/event_logging/event_logger.h"
 #include "utils/memory_utils.h"
 #include "utils/random.h"
@@ -116,6 +118,12 @@ class Simulator {
   // Null unless the case response file has responses
   std::unique_ptr<ResponseRunner> response_runner_;
   std::unique_ptr<CoordinatedEncounterManager> coordinated_encounter_manager_;
+  // Built with the manager, from the config: each encounter type's trigger
+  // activities, min_attendees and visit hop.
+  encounters::EncounterLookups encounter_lookups_;
+  // Today's encounters on this rank, deduped and split by slot. Built once by
+  // negotiateAndLogDailyEncounters; injection only reads it.
+  encounters::DailyAgenda encounter_agenda_;
 
   std::unique_ptr<CompartmentalModelManager> compartmental_model_manager_;
 
@@ -168,8 +176,9 @@ class Simulator {
 
   // Coordinated-encounter daily negotiation: generate proposals locally,
   // exchange across ranks, process, exchange replies, finalize, log locally,
-  // and broadcast finalized encounters back so remote participants pick them
-  // up. Runs the full Phases 1–4 when coordinated_encounter_manager_ is set.
+  // broadcast finalized encounters so remote participants pick them up, and
+  // build the day's agenda from this rank's share. Runs the full Phases 1–4
+  // when coordinated_encounter_manager_ is set.
   void negotiateAndLogDailyEncounters(int day);
 
   // Log this rank's finalized encounters, each with its group_id. Called
@@ -177,10 +186,10 @@ class Simulator {
   void logFinalizedEncountersLocally(
       const std::vector<CoordinatedEncounter>& finalized, int day);
 
-  // Two-pass coordinated-encounter injection for this slot: build per-slot
-  // lookups, dedup + sort daily_encounters, compute local eligibility,
-  // Allgatherv global eligibility, then stamp venue_id / encounter_type_id
-  // onto every eligible participant's PersonLocation.
+  // Two-pass coordinated-encounter injection for this slot, from the slot's
+  // part of the agenda: compute local eligibility, Allgatherv global
+  // eligibility, then stamp venue_id / encounter_type_id onto every eligible
+  // participant's PersonLocation.
   void injectCoordinatedEncountersIntoSlot(int time_slot_index);
 
   // Follow: each slot, every follower is placed at the venue its host resolved

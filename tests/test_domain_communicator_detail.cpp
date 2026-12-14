@@ -112,11 +112,12 @@ TEST_CASE(
     "header (regression tripwire)") {
   // CoordinatedEncounter (include/activity/coordinated_encounter_types.h)
   // packs a fixed header via WireRecord (kFinalizedWire in
-  // domain_communicator_encounters.cpp) then appends its std::set<PersonId>
-  // participants manually as a count-prefixed tail. That std::set member
-  // makes CoordinatedEncounter non-standard-layout, so offsetof(...) on it
-  // is only conditionally-supported (compiler/stdlib-dependent) rather than
-  // a portable guarantee - not safe to use in a static_assert. This test
+  // domain_communicator_encounters.cpp) then appends its
+  // std::vector<PersonId> participants manually as a count-prefixed tail.
+  // That member is not guaranteed to keep CoordinatedEncounter
+  // standard-layout, so offsetof(...) on it is only conditionally-supported
+  // (compiler/stdlib-dependent) rather than a portable guarantee - not safe
+  // to use in a static_assert. This test
   // computes the same offset via well-defined pointer subtraction on a real
   // object instead, so it still catches a field added/removed/resized in
   // the header without kFinalizedWire being updated to match.

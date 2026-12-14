@@ -3,8 +3,10 @@
 #include <algorithm>
 #include <array>
 #include <iostream>
+#include <numeric>
 #include <random>
 #include <stdexcept>
+#include <tuple>
 #include <unordered_set>
 
 #include "loaders/config_loader.h"
@@ -681,58 +683,67 @@ EncounterReply CoordinatedEncounterManager::replyForOneProposal(
 void CoordinatedEncounterManager::finalizeEncounters(
     const std::vector<EncounterReply>& replies,
     std::vector<CoordinatedEncounter>& out_finalized) {
-  // Progress message removed (sub-second operation)
-  std::map<std::pair<int, PersonId>, std::vector<EncounterReply>> grouper;
-  for (const auto& r : replies) {
-    grouper[{r.encounter_id, r.host_id}].push_back(r);
-  }
+  // One encounter per (encounter_id, host_id), in that order: the order the
+  // log rows are written in. Stable, so a group's first reply is its first
+  // to arrive, which supplies the venue, slot and type.
+  std::vector<uint32_t> order(replies.size());
+  std::iota(order.begin(), order.end(), uint32_t{0});
+  std::stable_sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) {
+    return std::tie(replies[a].encounter_id, replies[a].host_id) <
+           std::tie(replies[b].encounter_id, replies[b].host_id);
+  });
 
-  for (const auto& kv : grouper) {
-    int eid = kv.first.first;
-    const auto& event_replies = kv.second;
+  std::vector<PersonId> attendees;
+  for (size_t begin = 0; begin < order.size();) {
+    const EncounterReply& first = replies[order[begin]];
+    size_t end = begin + 1;
+    while (end < order.size() &&
+           replies[order[end]].encounter_id == first.encounter_id &&
+           replies[order[end]].host_id == first.host_id)
+      ++end;
 
-    std::set<PersonId> attendees;
-    attendees.insert(event_replies[0].host_id);
-
-    for (const auto& r : event_replies) {
-      if (r.status == ReplyStatus::ACCEPTED) attendees.insert(r.invitee_id);
+    attendees.assign(1, first.host_id);
+    for (size_t k = begin; k < end; ++k) {
+      const EncounterReply& r = replies[order[k]];
+      if (r.status == ReplyStatus::ACCEPTED) attendees.push_back(r.invitee_id);
     }
+    begin = end;
+    std::sort(attendees.begin(), attendees.end());
+    attendees.erase(std::unique(attendees.begin(), attendees.end()),
+                    attendees.end());
+    if (attendees.size() < 2) continue;
 
-    if (attendees.size() > 1) {
-      CoordinatedEncounter final_ev;
-      final_ev.encounter_id = eid;
-      final_ev.host_id = event_replies[0].host_id;
-      final_ev.venue_id = event_replies[0].venue_id;
-      final_ev.venue_type_id = event_replies[0].venue_type_id;
-      final_ev.slot = event_replies[0].slot;
-      final_ev.encounter_type_id = event_replies[0].encounter_type_id;
-      final_ev.participants = attendees;
+    CoordinatedEncounter final_ev;
+    final_ev.encounter_id = first.encounter_id;
+    final_ev.host_id = first.host_id;
+    final_ev.venue_id = first.venue_id;
+    final_ev.venue_type_id = first.venue_type_id;
+    final_ev.slot = first.slot;
+    final_ev.encounter_type_id = first.encounter_type_id;
+    final_ev.participants = attendees;  // copies to an exact-size vector
 
-      // Resolve the host's subset at the venue while the host is local (this
-      // rank hosts the encounter). Every participant adopts it at injection.
-      // Virtual venues (negative id) have no subsets, so leave it at -1.
-      if (final_ev.venue_id >= 0) {
-        if (const Person* h = world_.getPerson(final_ev.host_id)) {
-          for (const auto& meta : world_.getActivityMetas(*h)) {
-            for (const auto& vs : world_.getActivityVenues(meta)) {
-              if (vs.first == final_ev.venue_id) {
-                final_ev.host_subset_index = vs.second;
-                break;
-              }
+    // Resolve the host's subset at the venue while the host is local (this
+    // rank hosts the encounter). Every participant adopts it at injection.
+    // Virtual venues (negative id) have no subsets, so leave it at -1.
+    if (final_ev.venue_id >= 0) {
+      if (const Person* h = world_.getPerson(final_ev.host_id)) {
+        for (const auto& meta : world_.getActivityMetas(*h)) {
+          for (const auto& vs : world_.getActivityVenues(meta)) {
+            if (vs.first == final_ev.venue_id) {
+              final_ev.host_subset_index = vs.second;
+              break;
             }
-            if (final_ev.host_subset_index >= 0) break;
           }
+          if (final_ev.host_subset_index >= 0) break;
         }
       }
-
-      out_finalized.push_back(final_ev);
-      daily_encounters_.push_back(final_ev);
     }
+
+    out_finalized.push_back(std::move(final_ev));
   }
 }
 
 void CoordinatedEncounterManager::resetDaily() {
-  daily_encounters_.clear();
   daily_stats_ = DailyEncounterStats{};
   // Same sizes every day, so these refill in place.
   committed_slots_.assign(world_.people.size(), 0);

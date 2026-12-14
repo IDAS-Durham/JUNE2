@@ -101,16 +101,16 @@ constexpr auto kFinalizedWire = makeWireRecord(
     &june::CoordinatedEncounter::encounter_type_id,
     &june::CoordinatedEncounter::host_subset_index);
 // Tripwire: unlike the scalar-only structs above, CoordinatedEncounter ends
-// in a std::set<PersonId> participants (packed manually as a count-prefixed
-// tail, not via WireRecord), so its sizeof is dominated by the set's own
+// in a std::vector<PersonId> participants (packed manually as a count-prefixed
+// tail, not via WireRecord), so its sizeof is dominated by the vector's own
 // object layout and says nothing about the header. The header/tail boundary
 // is instead checked in tests/test_domain_communicator_detail.cpp - not here
-// as a static_assert(offsetof(...)), because a std::set member makes
-// CoordinatedEncounter non-standard-layout, and offsetof on a
-// non-standard-layout type is only conditionally-supported (GCC/Clang accept
-// it with a -Winvalid-offsetof warning, but the computed value isn't a
-// portable guarantee across standard libraries). The test uses well-defined
-// pointer subtraction on a real object instead.
+// as a static_assert(offsetof(...)), because the standard does not promise
+// that a std::vector member leaves CoordinatedEncounter standard-layout, and
+// offsetof on a non-standard-layout type is only conditionally-supported
+// (GCC/Clang accept it with a -Winvalid-offsetof warning, but the computed
+// value isn't a portable guarantee across standard libraries). The test uses
+// well-defined pointer subtraction on a real object instead.
 
 char* packReply(char* ptr, const june::EncounterReply& r) {
   ptr = kReplyWire.pack(ptr, r);
@@ -420,14 +420,16 @@ void unpackFinalizedFromRank(
     int participant_count;
     ptr = unpackField(ptr, participant_count);
     bool has_local = false;
+    // The sender packed them sorted, so appending keeps them sorted.
+    enc.participants.reserve(static_cast<size_t>(participant_count));
     for (int i = 0; i < participant_count; ++i) {
       june::PersonId pid;
       ptr = unpackField(ptr, pid);
-      enc.participants.insert(pid);
+      enc.participants.push_back(pid);
       if (dm.getPersonRank(pid) == local_rank) has_local = true;
     }
     if (has_local) {
-      finalized_for_this_rank.push_back(enc);
+      finalized_for_this_rank.push_back(std::move(enc));
     }
   }
 }

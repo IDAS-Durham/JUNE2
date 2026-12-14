@@ -157,7 +157,8 @@ Held held(const WorldState& w, Ids participants, Ids eligible_local,
           int min_required) {
   Held h;
   h.enc.encounter_id = 11;
-  h.enc.participants.insert(participants.begin(), participants.end());
+  h.enc.participants.assign(participants.begin(), participants.end());
+  std::sort(h.enc.participants.begin(), h.enc.participants.end());
   h.ee.encounter_idx = 0;
   for (PersonId id : eligible_local)
     h.ee.eligible_indices.push_back(w.person_index.at(id));

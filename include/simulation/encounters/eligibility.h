@@ -19,7 +19,7 @@
 namespace june {
 namespace encounters {
 
-// Per-slot lookup tables derived from the coordinated-encounters config:
+// Lookup tables derived once from the coordinated-encounters config:
 // encounter_type_id -> trigger activity indices and min_attendees threshold.
 //
 // Deliberately holds no virtual/physical flag. CoordinatedEncounter::
@@ -34,11 +34,11 @@ struct EncounterLookups {
   VisitHops visit_hops;
 };
 
-// Pass-1 result for one daily_encounter: which local participants pass the
+// Pass-1 result for one encounter: which local participants pass the
 // eligibility checks (alive + not policy-blocked at this slot), how many of
 // them, and the threshold needed before this encounter gets injected.
 struct EncounterEligibility {
-  int encounter_idx;                     // index into daily_encounters
+  int encounter_idx;  // index into the encounter list it was computed from
   std::vector<size_t> eligible_indices;  // local people passing policy
   int local_eligible;
   int min_required;
