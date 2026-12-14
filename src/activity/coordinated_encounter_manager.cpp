@@ -194,6 +194,21 @@ void CoordinatedEncounterManager::compilePlan() {
     if (enc.group >= 0) groups_[enc.group].used = true;
     plan_.push_back(std::move(enc));
   }
+
+  // A host's slots for the day are tracked in one SlotMask. Check every
+  // schedule's days here, at startup, so every rank refuses the config
+  // together; a throw in the middle of a day would leave the other ranks
+  // waiting in the proposal exchange.
+  if (plan_.empty()) return;
+  for (const auto& sched : config_.schedule.schedule_types) {
+    for (const auto& [day_type, slots] : sched.slots_by_day_type) {
+      if (slots.size() > static_cast<size_t>(kMaxSlotsPerDay))
+        throw std::runtime_error(
+            "coordinated encounters: schedule '" + sched.name + "' has " +
+            std::to_string(slots.size()) + " slots on day type '" + day_type +
+            "'; at most " + std::to_string(kMaxSlotsPerDay) + " are supported");
+    }
+  }
 }
 
 void CoordinatedEncounterManager::prepareGroupRows() {
@@ -536,12 +551,8 @@ void CoordinatedEncounterManager::proposeForOnePersonOneEncounter(
       day_type_idx >= static_cast<int>(sched->slots_by_day_type_idx.size()) ||
       sched->slots_by_day_type_idx[day_type_idx] == nullptr)
     return;
+  // compilePlan has checked that no day has more than kMaxSlotsPerDay slots.
   const auto& slots = *sched->slots_by_day_type_idx[day_type_idx];
-  if (slots.size() > static_cast<size_t>(kMaxSlotsPerDay))
-    throw std::runtime_error(
-        "coordinated encounters: schedule '" + sched->name + "' has " +
-        std::to_string(slots.size()) + " slots in a day; at most " +
-        std::to_string(kMaxSlotsPerDay) + " are supported");
   std::array<int, kMaxSlotsPerDay> valid_slots;
   int num_valid = 0;
   // A host still on a visit is away for the slots it covers.

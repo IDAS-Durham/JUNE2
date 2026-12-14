@@ -4290,3 +4290,21 @@ TEST_CASE("An empty daily agenda has no encounters in any slot") {
   CHECK(agenda.size() == 0);
   CHECK(june::encounters::DailyAgenda::build({}).size() == 0);
 }
+
+// A host's slots are tracked in a 64-bit mask. A longer day must stop the run
+// at startup, on every rank, not when some host first proposes on it.
+TEST_CASE("Coordinated encounters - refuse a day longer than 64 slots") {
+  auto tw = buildEncounterWorld(
+      2, 1, "pub", "friendships", "social_encounters", false, "", {"leisure"},
+      InviteDistribution{DistributionType::FIXED, 1.0, 0.5, 1}, 1.0, 1.0);
+  ScheduleType sched = makeLeisureSchedule("long_day", 64, 1.0, 1.0);
+  tw.config.schedule.schedule_types = {sched};
+  CHECK_NOTHROW(CoordinatedEncounterManager(tw.world, tw.config, 0));
+
+  sched.slots_by_day_type["rest_day"].push_back(
+      sched.slots_by_day_type["rest_day"].front());
+  tw.config.schedule.schedule_types = {sched};
+  CHECK_THROWS_WITH_AS(CoordinatedEncounterManager(tw.world, tw.config, 0),
+                       doctest::Contains("65 slots on day type 'rest_day'"),
+                       std::runtime_error);
+}
