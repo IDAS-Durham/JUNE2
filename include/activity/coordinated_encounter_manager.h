@@ -1,7 +1,6 @@
 #pragma once
 
 #include <array>
-#include <map>
 #include <optional>
 #include <random>
 #include <set>
@@ -11,6 +10,7 @@
 #include "coordinated_encounter_types.h"
 #include "core/config.h"
 #include "core/world_state.h"
+#include "encounter_daily_stats.h"
 #include "simulation/encounters/visit_hop.h"
 #include "utils/deterministic_rng.h"
 
@@ -63,15 +63,6 @@ class CoordinatedEncounterManager {
     size_t operator()(const ProposalKey& k) const;
   };
   using ProposalSet = std::unordered_set<ProposalKey, ProposalKeyHash>;
-
-  // Daily aggregate frequency-group budget stats for debug reporting.
-  // Public so file-local helpers can name the type.
-  struct FreqGroupStats {
-    int persons_evaluated = 0;
-    int budget_hits = 0;
-    int encounters_emitted = 0;
-    double sum_daily_p = 0.0;
-  };
 
  private:
   // Bit s set = slot s of today's day type. Generation refuses a schedule
@@ -138,8 +129,9 @@ class CoordinatedEncounterManager {
   // or as invitee (set on accepting). Replies read it to reject an invitee
   // already committed in the slot.
   std::vector<SlotMask> committed_slots_;
-  // Per group index: today's budget-roll counters.
-  std::vector<FreqGroupStats> freq_group_stats_;
+  // Today's counts for the daily summary; its group counts are indexed like
+  // groups_.
+  EncounterDailyStats stats_;
   // Which schedules are visits. Rebuilt with the rest of the daily state.
   encounters::VisitHops visit_hops_;
 
@@ -230,35 +222,21 @@ class CoordinatedEncounterManager {
                             int day_type_idx) const;
 
  public:
-  // Daily aggregate debug summary for encounter pipeline
-  struct DailyEncounterStats {
-    // Per encounter type (by name)
-    struct TypeStats {
-      int proposals_generated = 0;
-      int accepted = 0;
-      int rejected_not_found = 0;
-      int rejected_dead = 0;
-      int rejected_committed = 0;
-      int rejected_no_def = 0;
-      int rejected_schedule = 0;
-      int rejected_declined = 0;
-      int finalized_encounters = 0;
-      int total_participants = 0;
-    };
-    std::map<std::string, TypeStats> by_type;
-    int total_proposals = 0;
-    int total_finalized = 0;
-  };
-
-  // Call after each phase to accumulate stats
-  void accumulateProposalStats(const std::vector<EncounterProposal>& proposals);
-  void accumulateReplyStats(const std::vector<EncounterReply>& replies);
+  // Count each phase's records into the daily summary.
+  void accumulateProposalStats(
+      const std::vector<EncounterProposal>& proposals) {
+    stats_.countProposals(proposals);
+  }
+  void accumulateReplyStats(const std::vector<EncounterReply>& replies) {
+    stats_.countReplies(replies);
+  }
   void accumulateFinalizeStats(
-      const std::vector<CoordinatedEncounter>& finalized);
+      const std::vector<CoordinatedEncounter>& finalized) {
+    stats_.countFinalized(finalized);
+  }
+  // Prints the [ENCOUNTER DAILY SUMMARY] on rank 0. Collective under MPI:
+  // every rank calls it.
   void printDailyEncounterSummary(int day) const;
-
- private:
-  DailyEncounterStats daily_stats_;
 };
 
 }  // namespace june

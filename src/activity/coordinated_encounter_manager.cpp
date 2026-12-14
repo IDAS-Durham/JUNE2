@@ -249,7 +249,7 @@ bool CoordinatedEncounterManager::tryEmitForOneSlot(
   host_slots |= SlotMask(1) << slot_idx;
   if (enc.group >= 0) {
     group_today_[enc.group] = GroupToday::Spent;
-    freq_group_stats_[enc.group].encounters_emitted++;
+    stats_.countGroupEmit(enc.group);
   }
   return true;
 }
@@ -277,10 +277,7 @@ bool CoordinatedEncounterManager::isFrequencyGroupBudgetAvailable(
 
     // Daily-summary accounting (per frequency group). Counted once
     // per (person, group, day), not per encounter type.
-    auto& fgs = freq_group_stats_[group];
-    fgs.persons_evaluated++;
-    fgs.sum_daily_p += daily_p;
-    if (hit) fgs.budget_hits++;
+    stats_.countGroupRoll(group, daily_p, hit);
   }
   return today == GroupToday::Available;
 }
@@ -754,11 +751,16 @@ void CoordinatedEncounterManager::finalizeEncounters(
   }
 }
 
+void CoordinatedEncounterManager::printDailyEncounterSummary(int day) const {
+  if (!config_.coordinated_encounters.enabled) return;
+  stats_.reduceAndPrint(day, config_.coordinated_encounters.encounters,
+                        group_names_, mpi_rank_ == 0, std::cout);
+}
+
 void CoordinatedEncounterManager::resetDaily() {
-  daily_stats_ = DailyEncounterStats{};
   // Same sizes every day, so these refill in place.
+  stats_.reset(groups_.size());
   committed_slots_.assign(world_.people.size(), 0);
-  freq_group_stats_.assign(groups_.size(), FreqGroupStats{});
   visit_hops_ =
       encounters::buildVisitHops(config_.coordinated_encounters.encounters);
 }
