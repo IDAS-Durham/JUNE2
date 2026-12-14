@@ -131,8 +131,10 @@ void overlayShardManagerState(
 // this rank applied. Applicable policies are not stored: each person keeps
 // those precomputed from the current config. Stored decisions and
 // participation move to each policy's current index; those of a gone policy,
-// or one the person is no longer applicable to, are dropped.
+// or one the person is no longer applicable to, are dropped. The place each
+// person spent the last slot goes back into `locations`.
 size_t overlayShardPopulation(H5::H5File& f, WorldState& world,
+                              std::vector<PersonLocation>& locations,
                               PolicyManager& policy_manager,
                               const PolicyRosterMatch& roster_match) {
   const auto I32 = H5::PredType::NATIVE_INT32;
@@ -162,11 +164,17 @@ size_t overlayShardPopulation(H5::H5File& f, WorldState& world,
   auto ret = readVec<int32_t>(f, "/population/return_schedule_id", I32);
   auto tsl = readVec<int32_t>(f, "/population/temp_slot_progress", I32);
   auto hop_rep = readVec<int32_t>(f, "/population/hop_repeats_remaining", I32);
+  auto prev_venue = readVec<int32_t>(f, "/population/previous_venue_id", I32);
+  auto prev_subset =
+      readVec<int32_t>(f, "/population/previous_subset_index", I32);
   size_t n = 0;
   for (size_t i = 0; i < ids.size(); ++i) {
     Person* p = world.getPerson(ids[i]);
     if (!p) continue;  // not owned by this rank
     ++n;
+    PersonLocation& location = locations[world.person_index.at(ids[i])];
+    location.venue_id = prev_venue[i];
+    location.subset_index = prev_subset[i];
     p->immunity.natural_level = imm_l[i];
     p->immunity.natural_acquisition_time = imm_a[i];
     p->immunity.natural_waning_rate = imm_w[i];
@@ -741,8 +749,8 @@ void Simulator::restoreFromCheckpoint(const std::string& checkpoint_dir) {
           std::to_string(s) +
           " (incomplete or damaged checkpoint): " + sf.string());
     H5::H5File f(sf.string(), H5F_ACC_RDONLY);
-    n_people +=
-        overlayShardPopulation(f, world_, *policy_manager_, roster_match);
+    n_people += overlayShardPopulation(f, world_, locations_, *policy_manager_,
+                                       roster_match);
     n_inf += overlayShardInfection(f, world_, disease_.get());
     n_vax += overlayShardVaccine(f, world_, config_.vaccination);
     overlayShardDrugCourses(f, world_, drug_manager_.get());

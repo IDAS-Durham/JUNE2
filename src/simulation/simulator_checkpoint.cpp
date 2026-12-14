@@ -89,11 +89,14 @@ std::vector<uint32_t> buildOwnedPersonOrder(const std::vector<Person>& people) {
 // (sorted by geo_unit_id, person_id) so the run-based index aligns.
 // Applicable-policy set ids are rank-local, so the decided and participating
 // policies are written as global-index masks. Applicable policies are not
-// written: restore recomputes them from the current config.
+// written: restore recomputes them from the current config. `locations` is
+// where each person spent the last slot, which remain_at_previous_venue reads.
 void writeShardPopulation(H5::H5File& f, const std::vector<uint32_t>& ord,
                           const std::vector<Person>& people,
+                          const std::vector<PersonLocation>& locations,
                           const PolicyManager& policy_manager, int comp) {
   std::vector<int32_t> ids, geo, hop, ret, tslot, hop_rep;
+  std::vector<int32_t> prev_venue, prev_subset;
   std::vector<double> imm_l, imm_a, imm_w, death_t, last_start;
   std::vector<uint8_t> dead, last_traj;
   std::vector<uint16_t> last_onset;
@@ -121,6 +124,8 @@ void writeShardPopulation(H5::H5File& f, const std::vector<uint32_t>& ord,
     ret.push_back(p.schedule_hop.return_schedule_id);
     tslot.push_back(p.schedule_hop.temp_slot_progress);
     hop_rep.push_back(p.schedule_hop.repeats_remaining);
+    prev_venue.push_back(locations[idx].venue_id);
+    prev_subset.push_back(locations[idx].subset_index);
   }
   std::vector<int32_t> pi_gu, pi_start, pi_count;
   for (size_t i = 0; i < geo.size();) {
@@ -157,6 +162,8 @@ void writeShardPopulation(H5::H5File& f, const std::vector<uint32_t>& ord,
   writeVec(f, "/population/return_schedule_id", ret, I32, comp);
   writeVec(f, "/population/temp_slot_progress", tslot, I32, comp);
   writeVec(f, "/population/hop_repeats_remaining", hop_rep, I32, comp);
+  writeVec(f, "/population/previous_venue_id", prev_venue, I32, comp);
+  writeVec(f, "/population/previous_subset_index", prev_subset, I32, comp);
 }
 
 // Gather + write the sparse infection shard section. One record per infected
@@ -650,7 +657,8 @@ void Simulator::writeCheckpointRankShard(const fs::path& tmp, int rank,
   f.createGroup("/vaccine");
   f.createGroup("/venue_fomite");
 
-  writeShardPopulation(f, ord, world_.people, *policy_manager_, comp);
+  writeShardPopulation(f, ord, world_.people, locations_, *policy_manager_,
+                       comp);
   writeShardInfection(f, ord, world_.people, comp);
   writeShardVaccine(f, ord, world_.people, comp);
   writeShardDrugCourses(f, ord, world_.people, drug_manager_.get(), comp);
