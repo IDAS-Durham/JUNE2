@@ -818,7 +818,7 @@ class InteractionManager {
 
   // Resolve the venue type id, human-readable type label, and contact matrix
   // for a venue group. For VIRTUAL encounters (actual_venue_id < 0) the
-  // encounter_type_id is used as the key (via virtual_matrix_names /
+  // encounter_type_id is used as the key (via virtualMatrixName /
   // getVirtualMatrix). For PHYSICAL venues the venue's own type is used,
   // even if some members are encounter participants. Bumps
   // stats_.matrix_lookups for physical venues. Out params get sensible defaults

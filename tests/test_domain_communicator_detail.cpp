@@ -9,8 +9,8 @@
 #include <cstdint>
 #include <vector>
 
-#include "activity/coordinated_encounter_types.h"
 #include "parallel/domain_communicator_detail.h"
+#include "simulation/encounters/coordinated_encounter_types.h"
 
 using june::domain_comm_detail::makeWireRecord;
 using june::domain_comm_detail::packField;
@@ -110,8 +110,9 @@ TEST_CASE(
 TEST_CASE(
     "CoordinatedEncounter: participants offset matches kFinalizedWire's "
     "header (regression tripwire)") {
-  // CoordinatedEncounter (include/activity/coordinated_encounter_types.h)
-  // packs a fixed header via WireRecord (kFinalizedWire in
+  // CoordinatedEncounter
+  // (include/simulation/encounters/coordinated_encounter_types.h) packs a fixed
+  // header via WireRecord (kFinalizedWire in
   // domain_communicator_encounters.cpp) then appends its
   // std::vector<PersonId> participants manually as a count-prefixed tail.
   // That member is not guaranteed to keep CoordinatedEncounter
@@ -127,7 +128,7 @@ TEST_CASE(
       reinterpret_cast<const char*>(&encounter.participants);
   const auto header_size = participants_field - base;
 
-  CHECK(header_size == 32);
+  CHECK(header_size == 24);
 }
 
 #else

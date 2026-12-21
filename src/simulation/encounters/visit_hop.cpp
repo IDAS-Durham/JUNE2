@@ -3,19 +3,6 @@
 namespace june {
 namespace encounters {
 
-std::optional<VisitHop> visitHopFor(
-    const CoordinatedEncounterConfig& encounter_config,
-    uint8_t encounter_type_id) {
-  const CoordinatedEncounterDef* def =
-      encounter_config.defFor(encounter_type_id);
-  if (!def || def->cached_hop_schedule_idx < 0) return std::nullopt;
-  VisitHop hop;
-  hop.schedule_idx = def->cached_hop_schedule_idx;
-  hop.return_schedule_idx = def->cached_hop_return_schedule_idx;
-  hop.trigger_activity_idx = def->cached_trigger_activity_idx;
-  return hop;
-}
-
 void startVisit(const VisitHop& hop, PersonId host_id,
                 const std::vector<size_t>& attendee_indices, WorldState& world,
                 std::vector<PersonLocation>& locations) {

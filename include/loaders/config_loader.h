@@ -14,6 +14,8 @@ VaccinationConfig loadVaccination(const std::string& filename);
 ContactMatrixConfig loadContactMatrices(const std::string& filename);
 CoordinatedEncounterConfig loadCoordinatedEncounters(
     const std::string& filename);
+// The follow rules from a coordinated_encounters file's `follows:` list.
+FollowRulesConfig loadFollowRules(const std::string& filename);
 SimulationConfig loadSimulation(const std::string& filename);
 
 ScheduleConfig loadSchedule(const std::string& filename);

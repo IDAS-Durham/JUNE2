@@ -1,16 +1,15 @@
 #pragma once
 
 #include <cstdint>
-#include <functional>
 #include <unordered_map>
 #include <vector>
 
-#include "activity/coordinated_encounter_types.h"
 #include "core/config.h"
 #include "core/types.h"
 #include "core/world_state.h"
-#include "epidemiology/contact_window.h"
 #include "epidemiology/policy.h"
+#include "simulation/encounters/coordinated_encounter_types.h"
+#include "simulation/encounters/encounter_exchange.h"
 #include "simulation/encounters/visit_hop.h"
 
 // Pass 1 of coordinated-encounter injection: which local participants of each
@@ -21,111 +20,86 @@ namespace june {
 namespace encounters {
 
 // Pass-1 result for one encounter: which local participants pass the
-// eligibility checks (alive + not policy-blocked at this slot), how many of
-// them, and the threshold needed before this encounter gets injected.
+// eligibility checks (alive + not policy-blocked at this slot). Both pointers
+// borrow: encounter points into the agenda and type into the plan that
+// computeLocalEligibility was given, so neither may die before this does.
 struct EncounterEligibility {
-  int encounter_idx;  // index into the encounter list it was computed from
+  const CoordinatedEncounter* encounter = nullptr;
+  const EncounterType* type = nullptr;  // owns min_attendees and visit_hop
   std::vector<size_t> eligible_indices;  // local people passing policy
-  int local_eligible;
-  int min_required;
 };
-
-// An Encounter is its host and its encounter id. The id alone is a 31-bit hash
-// and two hosts' encounters can share it (dozens of times a day in one slot),
-// so whatever is keyed on an encounter is keyed on both.
-struct EncounterKey {
-  PersonId host = -1;
-  int32_t id = 0;
-  bool operator==(const EncounterKey& other) const {
-    return host == other.host && id == other.id;
-  }
-};
-
-struct EncounterKeyHash {
-  size_t operator()(const EncounterKey& key) const noexcept {
-    return std::hash<uint64_t>{}(
-        (static_cast<uint64_t>(static_cast<uint32_t>(key.host)) << 32) |
-        static_cast<uint32_t>(key.id));
-  }
-};
-
-inline EncounterKey keyOf(const CoordinatedEncounter& enc) {
-  return {enc.host_id, enc.encounter_id};
-}
 
 // Everyone eligible for an encounter on every rank, sorted, for each encounter
 // that has a participant on another rank.
-using GlobalEligibleIds =
-    std::unordered_map<EncounterKey, std::vector<PersonId>, EncounterKeyHash>;
+// Keyed by encounterKey.
+using GlobalEligibleIds = std::unordered_map<uint64_t, std::vector<PersonId>>;
 
 // What the exchange across ranks returns, for each encounter that has a
 // participant on another rank. counts always holds how many are eligible on
-// every rank; ids holds who, and is filled only when asked for.
+// every rank; ids holds who, and is filled only when carries_ids is set.
 struct GlobalEligibility {
-  std::unordered_map<EncounterKey, int, EncounterKeyHash> counts;
+  std::unordered_map<uint64_t, int> counts;
   GlobalEligibleIds ids;
+  bool carries_ids = false;
 };
 
-// Share eligibility across ranks. One (host, encounter id, value) triple goes
+// Share eligibility across ranks. One (host, slot, type, value) quadruple goes
 // out per encounter with a remote participant: the local count, or with
-// want_ids one triple per eligible person. want_ids must be the same on every
-// rank. Without MPI, or with exchange false, nothing is shared and the result
-// is empty.
+// want_ids one quadruple per eligible person. want_ids must be the same on
+// every rank, and becomes the result's carries_ids. Collective: every rank
+// calls it, even with nothing to send. With every participant local, as on
+// one rank, nothing goes out and the result holds no encounter.
 GlobalEligibility exchangeGlobalEligibility(
     const std::vector<EncounterEligibility>& slot_encounters,
-    const std::vector<CoordinatedEncounter>& daily_encounters,
-    const WorldState& world, bool exchange, bool want_ids);
+    const WorldState& world, bool want_ids, EncounterExchange& exchange);
 
-// The number eligible for the encounter on all ranks, which the threshold is
-// judged on. Falls back to the local count for an encounter that was not
-// exchanged, since then every participant is local.
-int eligibleCountOnEveryRank(const EncounterEligibility& ee,
-                             const CoordinatedEncounter& enc,
-                             const GlobalEligibility& global);
+// An encounter that goes ahead. Its pointers borrow as EncounterEligibility's
+// do.
+struct GoingAheadEncounter {
+  const CoordinatedEncounter* encounter = nullptr;
+  const EncounterType* type = nullptr;
+  std::vector<size_t> local_attendees;  // this rank's eligible people
+  // Everyone eligible on every rank, sorted; filled only when the exchange
+  // carried ids
+  std::vector<PersonId> eligible_on_every_rank;
+};
 
-// The people eligible for the encounter on all ranks, and so the count the
-// threshold is judged on.
-std::vector<PersonId> eligibleOnEveryRank(const EncounterEligibility& ee,
-                                          const CoordinatedEncounter& enc,
-                                          const WorldState& world,
-                                          const GlobalEligibleIds& remote);
-
-// The encounters of the slot that meet their threshold and so go ahead, with
-// everyone eligible for each. An encounter below its threshold is cancelled
-// and appears nowhere.
-std::vector<InjectedEncounter> goingAhead(
-    const std::vector<EncounterEligibility>& slot_encounters,
-    const std::vector<CoordinatedEncounter>& daily_encounters,
-    const WorldState& world, const GlobalEligibleIds& remote);
+// The one decision whether each encounter of the slot goes ahead: its count
+// of eligible people on every rank meets its type's min_attendees. The count
+// is the exchanged one for an encounter with a participant on another rank,
+// otherwise the local one, since then every participant is local. An
+// encounter goes ahead even with no eligible person on this rank. One below
+// its threshold is cancelled and appears nowhere. Results keep the slot's
+// (agenda) order.
+std::vector<GoingAheadEncounter> goingAhead(
+    std::vector<EncounterEligibility> slot_encounters,
+    const GlobalEligibility& global, const WorldState& world);
 
 // Per-encounter, compute the local participants who survive the alive +
-// policy-block checks. Encounters not scheduled for this slot are skipped.
+// policy-block checks. daily_encounters is one slot's agenda.
 // Someone on a visit hop is away visiting, so is never eligible.
-// Each returned entry points back at its source encounter via .encounter_idx.
+// Each returned entry points at its source encounter in daily_encounters and
+// at its owning type in plan, so both must outlive the result.
 //
 // The policy question asked is "would a policy remove this person from this
 // trigger activity, at the encounter's venue type" — a Policy Suppression
 // query, carrying no consequence. Pass 1 is speculative: the encounter may
-// still be cancelled below min_required, so nothing here may commit a freeze,
+// still be cancelled below min_attendees, so nothing here may commit a freeze,
 // a hop swap or a compliance latch on the strength of it. No venue is handed
 // to the policy, only the type, because nothing is pinned.
 //
-// Trigger activities and min_attendees come from the def owning the
-// encounter's type id (CoordinatedEncounterConfig::defFor); an encounter with
-// no owner is checked against no trigger and needs kDefaultMinAttendees.
+// Trigger activities and min_attendees come from the plan's type owning the
+// encounter's type id (EncounterPlan::find); an encounter with no owner is a
+// broken setup and throws.
 //
 // A virtual encounter is at no Venue at all, so its Slot Venue Type is absent
-// rather than enc.venue_type_id. The def carries no virtual/physical flag:
-// CoordinatedEncounter::venue_type_id is polysemous — a world venue-type id for
-// a physical encounter, a contact-matrix registry id for a virtual one — and
-// the two registries are independently ordered, so the integers alias. Which
-// one it is, is answered by isVirtualVenue(enc.venue_id): a property of the
-// instance, not a config flag reached through a lookup that can miss.
+// and enc.venue_type_id is not read. Whether it is virtual is answered by
+// isVirtualVenue(enc.venue_id): a property of the instance, not a config flag
+// reached through a lookup that can miss.
 std::vector<EncounterEligibility> computeLocalEligibility(
     const std::vector<CoordinatedEncounter>& daily_encounters,
-    int time_slot_index, double current_simulation_time,
-    const CoordinatedEncounterConfig& encounter_config, const WorldState& world,
-    const std::vector<PersonLocation>& locations,
+    double current_simulation_time, const EncounterPlan& plan,
+    const WorldState& world, const std::vector<PersonLocation>& locations,
     PolicyManager* policy_manager);
 
 }  // namespace encounters

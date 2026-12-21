@@ -1,12 +1,10 @@
-#include "activity/encounter_daily_stats.h"
+#include "simulation/encounters/encounter_daily_stats.h"
 
 #include <iomanip>
 #include <ostream>
-#include <type_traits>
+#include <span>
 
-#ifdef USE_MPI
-#include <mpi.h>
-#endif
+#include "simulation/encounters/encounter_exchange.h"
 
 namespace june {
 
@@ -14,33 +12,7 @@ namespace {
 
 static_assert(sizeof(EncounterDailyStats::ByType) ==
                   256 * EncounterDailyStats::kNumTypeFields * sizeof(int),
-              "the all-reduce reads ByType as one flat int array");
-
-// Sums `count` values at `data` over MPI_COMM_WORLD, in place, when running
-// under MPI with more than one rank. Otherwise leaves them as they are.
-template <typename T>
-void allReduceIfMulti(T* data, int count) {
-#ifdef USE_MPI
-  if (count == 0) return;
-  int world_size = 1;
-  MPI_Comm_size(MPI_COMM_WORLD, &world_size);
-  if (world_size > 1) {
-    MPI_Datatype mpi_type;
-    if constexpr (std::is_same_v<T, int>) {
-      mpi_type = MPI_INT;
-    } else if constexpr (std::is_same_v<T, long long>) {
-      mpi_type = MPI_LONG_LONG;
-    } else {
-      static_assert(std::is_same_v<T, int> || std::is_same_v<T, long long>,
-                    "unsupported MPI reduction type");
-    }
-    MPI_Allreduce(MPI_IN_PLACE, data, count, mpi_type, MPI_SUM, MPI_COMM_WORLD);
-  }
-#else
-  (void)data;
-  (void)count;
-#endif
-}
+              "the sum reads ByType as one flat int array");
 
 // The field a reply is counted in; kNumTypeFields for a status this build
 // does not know, which is not counted.
@@ -55,8 +27,6 @@ EncounterDailyStats::TypeField replyField(ReplyStatus status) {
       return S::kRejectedDead;
     case ReplyStatus::REJECTED_ALREADY_COMMITTED:
       return S::kRejectedCommitted;
-    case ReplyStatus::REJECTED_NO_MATCHING_DEF:
-      return S::kRejectedNoDef;
     case ReplyStatus::REJECTED_SCHEDULE_CONFLICT:
       return S::kRejectedSchedule;
     case ReplyStatus::REJECTED_DECLINED:
@@ -75,7 +45,7 @@ enum GroupField : int {
   kNumGroupFields
 };
 
-void printTypeBlock(const CoordinatedEncounterDef& def,
+void printTypeBlock(const EncounterType& type,
                     const EncounterDailyStats::TypeCounts& c,
                     std::ostream& out) {
   using S = EncounterDailyStats;
@@ -86,7 +56,7 @@ void printTypeBlock(const CoordinatedEncounterDef& def,
   double accept_rate =
       total_replies > 0 ? 100.0 * accepted / total_replies : 0.0;
 
-  out << "      --- " << def.name << " ---" << std::endl;
+  out << "      --- " << type.name << " ---" << std::endl;
   out << "        Proposals:  " << c[S::kProposals] << std::endl;
   out << "        Accepted:   " << accepted << " / " << total_replies << " ("
       << std::fixed << std::setprecision(1) << accept_rate << "%)" << std::endl;
@@ -100,17 +70,15 @@ void printTypeBlock(const CoordinatedEncounterDef& def,
     out << "        Rej(not_found): " << c[S::kRejectedNotFound] << std::endl;
   if (c[S::kRejectedDead] > 0)
     out << "        Rej(dead):      " << c[S::kRejectedDead] << std::endl;
-  if (c[S::kRejectedNoDef] > 0)
-    out << "        Rej(no_def):    " << c[S::kRejectedNoDef] << std::endl;
   out << "        Finalized:  " << c[S::kFinalized] << " encounters, "
       << c[S::kParticipants] << " participants" << std::endl;
 }
 
-void printGroupLines(const std::vector<std::string>& group_names,
+void printGroupLines(const std::vector<PlannedGroup>& groups,
                      const std::vector<long long>& fg, std::ostream& out) {
-  if (group_names.empty()) return;
+  if (groups.empty()) return;
   out << "      --- frequency_groups (budget rolls) ---" << std::endl;
-  for (size_t gi = 0; gi < group_names.size(); ++gi) {
+  for (size_t gi = 0; gi < groups.size(); ++gi) {
     const long long* g = &fg[gi * kNumGroupFields];
     long long persons = g[kPersons];
     long long hits = g[kHits];
@@ -119,7 +87,7 @@ void printGroupLines(const std::vector<std::string>& group_names,
     double hit_rate = persons > 0 ? 100.0 * hits / persons : 0.0;
     double avg_p = persons > 0 ? sum_p / persons : 0.0;
     double emit_rate = hits > 0 ? 100.0 * emitted / hits : 0.0;
-    out << "        [" << group_names[gi] << "] persons=" << persons
+    out << "        [" << groups[gi].name << "] persons=" << persons
         << " avg_daily_p=" << std::fixed << std::setprecision(4) << avg_p
         << " hits=" << hits << " (" << std::fixed << std::setprecision(1)
         << hit_rate << "%) emitted=" << emitted << " (" << std::fixed
@@ -156,23 +124,23 @@ void EncounterDailyStats::countFinalized(
   }
 }
 
-void EncounterDailyStats::reduceAndPrint(
-    int day, const std::vector<CoordinatedEncounterDef>& defs,
-    const std::vector<std::string>& group_names, bool print,
-    std::ostream& out) const {
+void EncounterDailyStats::reduceAndPrint(int day, const EncounterPlan& plan,
+                                         bool print, std::ostream& out,
+                                         EncounterExchange& exchange) const {
+  const std::vector<PlannedGroup>& groups = plan.groups();
   ByType by_type = by_type_;
-  allReduceIfMulti(by_type.front().data(),
-                   static_cast<int>(by_type.size() * kNumTypeFields));
+  exchange.sum(std::span<int>(by_type.front().data(),
+                              by_type.size() * kNumTypeFields));
 
-  std::vector<long long> fg(group_names.size() * kNumGroupFields, 0);
-  for (size_t gi = 0; gi < group_names.size() && gi < groups_.size(); ++gi) {
+  std::vector<long long> fg(groups.size() * kNumGroupFields, 0);
+  for (size_t gi = 0; gi < groups.size() && gi < groups_.size(); ++gi) {
     long long* g = &fg[gi * kNumGroupFields];
     g[kPersons] = groups_[gi].persons_evaluated;
     g[kHits] = groups_[gi].budget_hits;
     g[kEmitted] = groups_[gi].encounters_emitted;
     g[kSumDailyPMicro] = static_cast<long long>(groups_[gi].sum_daily_p * 1e6);
   }
-  allReduceIfMulti(fg.data(), static_cast<int>(fg.size()));
+  exchange.sum(std::span<long long>(fg));
 
   if (!print) return;
 
@@ -189,9 +157,9 @@ void EncounterDailyStats::reduceAndPrint(
       << " ==========" << std::endl;
   out << "      Total proposals: " << total_proposals
       << "  Total finalized: " << total_finalized << std::endl;
-  for (const auto& def : defs)
-    printTypeBlock(def, by_type[def.cached_encounter_type_id], out);
-  printGroupLines(group_names, fg, out);
+  for (const EncounterType& type : plan.types())
+    printTypeBlock(type, by_type[type.type_id], out);
+  printGroupLines(groups, fg, out);
   out << "      =================================================="
       << std::endl;
 }

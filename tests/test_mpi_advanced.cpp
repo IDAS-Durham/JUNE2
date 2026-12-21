@@ -328,24 +328,18 @@ TEST_CASE_FIXTURE(
 
   if (rank == 0) {
     EncounterProposal prop;
-    prop.encounter_id = 100;
     prop.host_id = 0;
-    prop.host_rank = 0;
     prop.invitee_id = 10;  // on rank 1
     prop.venue_id = -1000;
-    prop.venue_owner_rank = 0;
     prop.venue_type_id = 0;
     prop.slot = 2;
     prop.encounter_type_id = 0;
     local_proposals.push_back(prop);
   } else {
     EncounterProposal prop;
-    prop.encounter_id = 200;
     prop.host_id = 11;
-    prop.host_rank = 1;
     prop.invitee_id = 5;  // on rank 0
     prop.venue_id = -2000;
-    prop.venue_owner_rank = 1;
     prop.venue_type_id = 0;
     prop.slot = 3;
     prop.encounter_type_id = 0;
@@ -361,14 +355,12 @@ TEST_CASE_FIXTURE(
     if (rank == 0 && p.invitee_id == 5) {
       found_cross_rank = true;
       CHECK(p.host_id == 11);
-      CHECK(p.host_rank == 1);
-      CHECK(p.encounter_id == 200);
+      CHECK(p.slot == 3);
     }
     if (rank == 1 && p.invitee_id == 10) {
       found_cross_rank = true;
       CHECK(p.host_id == 0);
-      CHECK(p.host_rank == 0);
-      CHECK(p.encounter_id == 100);
+      CHECK(p.slot == 2);
     }
   }
   CHECK(found_cross_rank);
@@ -380,7 +372,6 @@ TEST_CASE_FIXTURE(
     int base_id = rank * PEOPLE_PER_RANK;
     if (p.invitee_id >= base_id && p.invitee_id < base_id + PEOPLE_PER_RANK) {
       EncounterReply reply;
-      reply.encounter_id = p.encounter_id;
       reply.host_id = p.host_id;
       reply.invitee_id = p.invitee_id;
       reply.venue_id = p.venue_id;
@@ -398,12 +389,12 @@ TEST_CASE_FIXTURE(
   // Each rank should receive the ACCEPTED reply for its proposal
   bool got_reply = false;
   for (const auto& r : received_replies) {
-    if (rank == 0 && r.encounter_id == 100) {
+    if (rank == 0 && r.host_id == 0) {
       got_reply = true;
       CHECK(r.status == ReplyStatus::ACCEPTED);
       CHECK(r.invitee_id == 10);
     }
-    if (rank == 1 && r.encounter_id == 200) {
+    if (rank == 1 && r.host_id == 11) {
       got_reply = true;
       CHECK(r.status == ReplyStatus::ACCEPTED);
       CHECK(r.invitee_id == 5);
@@ -423,7 +414,6 @@ TEST_CASE_FIXTURE(
 
   if (rank == 0) {
     CoordinatedEncounter enc;
-    enc.encounter_id = 300;
     enc.host_id = 0;
     enc.venue_id = -3000;
     enc.venue_type_id = 0;
@@ -437,11 +427,11 @@ TEST_CASE_FIXTURE(
   dm->exchangeFinalizedEncounters(local_finalized, received);
 
   if (rank == 1) {
-    // Rank 1 had no local encounters, but should receive encounter 300
+    // Rank 1 had no local encounters, but should receive host 0's encounter
     // because person 10 (local to rank 1) is a participant
     CHECK(local_finalized.empty());
     REQUIRE(received.size() == 1);
-    CHECK(received[0].encounter_id == 300);
+    CHECK(received[0].slot == 1);
     CHECK(received[0].participants == std::vector<PersonId>{0, 10});
     CHECK(received[0].host_id == 0);
   }

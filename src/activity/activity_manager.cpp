@@ -1,5 +1,8 @@
 #include "activity/activity_manager.h"
 
+#include <stdexcept>
+#include <string>
+
 #include "activity/on_the_fly_venue_allocator.h"
 #include "epidemiology/calendar_event.h"
 #include "epidemiology/policy.h"
@@ -295,6 +298,9 @@ void ActivityManager::precomputeSchedules() {
   world_.schedule_starts.assign(world_.people.size() * num_day_types, 0);
   world_.schedule_counts.assign(world_.people.size() * num_day_types, 0);
 
+  const Person* first_without_schedule = nullptr;
+  size_t num_without_schedule = 0;
+
   for (size_t person_idx = 0; person_idx < world_.people.size(); ++person_idx) {
     auto& person = world_.people[person_idx];
     if (person.is_dead) continue;
@@ -306,8 +312,8 @@ void ActivityManager::precomputeSchedules() {
       person.cached_schedule_type_ = schedule_type;
     }
     if (!schedule_type) {
-      std::cerr << "ERROR: No schedule type found for person " << person.id
-                << std::endl;
+      if (!first_without_schedule) first_without_schedule = &person;
+      ++num_without_schedule;
       continue;
     }
 
@@ -317,6 +323,21 @@ void ActivityManager::precomputeSchedules() {
     }
 
     person.schedule_computed = true;
+  }
+
+  if (first_without_schedule) {
+    const uint16_t schedule_id = first_without_schedule->schedule_type_id;
+    const std::string schedule_name =
+        schedule_id < world_.schedule_type_names.size()
+            ? "'" + world_.schedule_type_names[schedule_id] + "'"
+            : "none";
+    throw std::runtime_error(
+        "No schedule type found for person " +
+        std::to_string(first_without_schedule->id) +
+        " (schedule in the world: " + schedule_name +
+        "): the config defines no schedule of that name and no criteria or "
+        "default give them one. People without a schedule on this rank: " +
+        std::to_string(num_without_schedule));
   }
 }
 

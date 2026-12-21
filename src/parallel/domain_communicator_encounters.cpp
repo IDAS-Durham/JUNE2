@@ -1,9 +1,7 @@
 #ifdef USE_MPI
 
-#include <algorithm>
 #include <cstddef>
-#include <cstring>
-#include <iomanip>
+#include <cstdint>
 #include <iostream>
 #include <limits>
 #include <string>
@@ -26,11 +24,9 @@ using june::domain_comm_detail::unpackField;
 // derived from it (see WireRecord in domain_communicator_detail.h) instead
 // of being hand-listed separately in each of those three places.
 constexpr auto kProposalWire = makeWireRecord(
-    &june::EncounterProposal::encounter_id, &june::EncounterProposal::host_id,
-    &june::EncounterProposal::host_rank, &june::EncounterProposal::invitee_id,
-    &june::EncounterProposal::venue_id,
-    &june::EncounterProposal::venue_owner_rank,
-    &june::EncounterProposal::venue_type_id, &june::EncounterProposal::slot,
+    &june::EncounterProposal::host_id, &june::EncounterProposal::invitee_id,
+    &june::EncounterProposal::venue_id, &june::EncounterProposal::venue_type_id,
+    &june::EncounterProposal::slot,
     &june::EncounterProposal::encounter_type_id);
 constexpr int PROPOSAL_WIRE_SIZE = kProposalWire.size();
 // Tripwire: EncounterProposal is all-scalar fields, all listed above, so its
@@ -38,7 +34,7 @@ constexpr int PROPOSAL_WIRE_SIZE = kProposalWire.size();
 // (a same-or-smaller field could land in trailing padding unnoticed), but
 // catches the common case. If this fires, update kProposalWire and the
 // literal below together.
-static_assert(sizeof(june::EncounterProposal) == 36,
+static_assert(sizeof(june::EncounterProposal) == 24,
               "EncounterProposal size changed - check kProposalWire covers "
               "every field, then update this literal");
 
@@ -54,15 +50,14 @@ const char* unpackProposal(const char* ptr, june::EncounterProposal& p) {
 // deliberately narrowed to a fixed uint8_t rather than memcpy'd directly, so
 // it stays outside WireRecord and is transcoded manually below.
 constexpr auto kReplyWire = makeWireRecord(
-    &june::EncounterReply::encounter_id, &june::EncounterReply::host_id,
-    &june::EncounterReply::invitee_id, &june::EncounterReply::venue_id,
-    &june::EncounterReply::venue_type_id, &june::EncounterReply::slot,
-    &june::EncounterReply::encounter_type_id);
+    &june::EncounterReply::host_id, &june::EncounterReply::invitee_id,
+    &june::EncounterReply::venue_id, &june::EncounterReply::venue_type_id,
+    &june::EncounterReply::slot, &june::EncounterReply::encounter_type_id);
 constexpr int REPLY_WIRE_SIZE = kReplyWire.size() + sizeof(uint8_t);
 // Tripwire: EncounterReply is all-scalar (kReplyWire's fields plus the
 // status enum packed manually below), so sizeof is a proxy for drift. Same
 // caveat as PROPOSAL_WIRE_SIZE's tripwire above.
-static_assert(sizeof(june::EncounterReply) == 28,
+static_assert(sizeof(june::EncounterReply) == 24,
               "EncounterReply size changed - check kReplyWire (+ status_byte) "
               "covers every field, then update this literal");
 
@@ -94,7 +89,6 @@ static_assert(kInfectionWire.size() == 25,
 // variable-length participants tail are appended manually around this (see
 // packFinalizedLocal / unpackFinalizedFromRank).
 constexpr auto kFinalizedWire = makeWireRecord(
-    &june::CoordinatedEncounter::encounter_id,
     &june::CoordinatedEncounter::host_id, &june::CoordinatedEncounter::venue_id,
     &june::CoordinatedEncounter::venue_type_id,
     &june::CoordinatedEncounter::slot,
@@ -127,97 +121,6 @@ const char* unpackReply(const char* ptr, june::EncounterReply& r) {
   return ptr;
 }
 
-// =============================================================================
-// Diagnostic helpers for hunting MPI proposal/reply corruption.
-// These check structural sanity only; no masking or clamping of values.
-// On first failure the process MPI_Aborts with rich context so SLURM captures
-// the diagnostic before any downstream collective can deadlock.
-// =============================================================================
-
-// Returns empty string if the proposal looks structurally sane. Otherwise
-// returns a short description of the first field that failed. We use loose
-// upper bounds (256 for venue_type_id/slot, encounter_type_names.size() for
-// encounter_type_id), tight enough to catch the garbage values we've seen
-// (0x3FF00000 etc.), loose enough not to accuse legitimate values.
-std::string validateProposal(const june::EncounterProposal& p, int num_ranks,
-                             size_t num_encounter_types) {
-  if (p.encounter_id < 0) return "encounter_id < 0";
-  if (p.host_id < 0) return "host_id < 0";
-  if (p.host_rank < 0 || p.host_rank >= num_ranks)
-    return "host_rank out of [0,num_ranks)";
-  if (p.invitee_id < 0) return "invitee_id < 0";
-  if (p.venue_owner_rank < 0 || p.venue_owner_rank >= num_ranks)
-    return "venue_owner_rank out of [0,num_ranks)";
-  if (p.venue_type_id < 0 || p.venue_type_id >= 256)
-    return "venue_type_id out of [0,256)";
-  if (p.slot < 0 || p.slot >= 256) return "slot out of [0,256)";
-  if (num_encounter_types > 0 && p.encounter_type_id >= num_encounter_types)
-    return "encounter_type_id >= encounter_type_names.size()";
-  return {};
-}
-
-std::string validateReply(const june::EncounterReply& r,
-                          size_t num_encounter_types) {
-  if (r.encounter_id < 0) return "encounter_id < 0";
-  if (r.host_id < 0) return "host_id < 0";
-  if (r.invitee_id < 0) return "invitee_id < 0";
-  if (r.venue_type_id < 0 || r.venue_type_id >= 256)
-    return "venue_type_id out of [0,256)";
-  if (r.slot < 0 || r.slot >= 256) return "slot out of [0,256)";
-  if (num_encounter_types > 0 && r.encounter_type_id >= num_encounter_types)
-    return "encounter_type_id >= encounter_type_names.size()";
-  if (static_cast<uint8_t>(r.status) > 6) return "status out of range";
-  return {};
-}
-
-void dumpProposal(std::ostream& os, const june::EncounterProposal& p) {
-  os << "{encounter_id=" << p.encounter_id << " host_id=" << p.host_id
-     << " host_rank=" << p.host_rank << " invitee_id=" << p.invitee_id
-     << " venue_id=" << p.venue_id << " venue_owner_rank=" << p.venue_owner_rank
-     << " venue_type_id=" << p.venue_type_id << " slot=" << p.slot
-     << " encounter_type_id=" << static_cast<int>(p.encounter_type_id) << "}";
-}
-
-void dumpReply(std::ostream& os, const june::EncounterReply& r) {
-  os << "{encounter_id=" << r.encounter_id << " host_id=" << r.host_id
-     << " invitee_id=" << r.invitee_id << " venue_id=" << r.venue_id
-     << " venue_type_id=" << r.venue_type_id << " slot=" << r.slot
-     << " encounter_type_id=" << static_cast<int>(r.encounter_type_id)
-     << " status=" << static_cast<int>(r.status) << "}";
-}
-
-// Hex-dumps a range of bytes around a focal offset. 'focal' bytes are marked
-// with '>' at the start of their 16-byte row so the record in question is
-// easy to spot.
-void hexDumpRegion(std::ostream& os, const char* base, size_t buf_len,
-                   size_t focal_offset, size_t focal_len,
-                   size_t context_bytes = 64) {
-  auto flags = os.flags();
-  auto fill = os.fill();
-  size_t start =
-      (focal_offset > context_bytes) ? focal_offset - context_bytes : 0;
-  size_t end = std::min(buf_len, focal_offset + focal_len + context_bytes);
-  for (size_t row = start - (start % 16); row < end; row += 16) {
-    bool in_focal =
-        (row + 16 > focal_offset) && (row < focal_offset + focal_len);
-    os << (in_focal ? "  > " : "    ") << std::setw(6) << std::setfill('0')
-       << std::hex << row << ":";
-    for (size_t col = 0; col < 16; ++col) {
-      size_t off = row + col;
-      if (off < start || off >= end) {
-        os << "   ";
-      } else {
-        os << ' ' << std::setw(2) << std::setfill('0') << std::hex
-           << static_cast<int>(static_cast<unsigned char>(base[off]));
-      }
-    }
-    os << '\n';
-  }
-  os.flags(flags);
-  os.fill(fill);
-  os << std::dec;
-}
-
 // Checks that per-rank byte counts fit in int (MPI_Alltoallv uses int counts).
 // Returns true on success; on failure prints context and calls MPI_Abort.
 bool checkByteOverflow(const std::vector<int>& counts, int wire_size, int rank,
@@ -246,58 +149,26 @@ bool checkByteOverflow(const std::vector<int>& counts, int wire_size, int rank,
   return true;
 }
 
-void dumpCountsAndDispls(std::ostream& os, const std::vector<int>& send_counts,
-                         const std::vector<int>& recv_counts,
-                         const std::vector<int>& sd, const std::vector<int>& rd,
-                         int total_send, int total_recv) {
-  os << "    send_counts:";
-  for (int c : send_counts) os << ' ' << c;
-  os << "\n    recv_counts:";
-  for (int c : recv_counts) os << ' ' << c;
-  os << "\n    send_byte_displs:";
-  for (int d : sd) os << ' ' << d;
-  os << "\n    recv_byte_displs:";
-  for (int d : rd) os << ' ' << d;
-  os << "\n    total_send_bytes=" << total_send
-     << " total_recv_bytes=" << total_recv << '\n';
-}
-
 // =============================================================================
 // Templated route-and-Alltoallv exchange shared by encounter proposals and
-// replies. Both call sites had a near-identical 150-LOC body that differed
-// only in the record type, wire size, per-record validate/dump/pack/unpack
-// functions, routing field, abort codes, and diagnostic tag ("proposal" /
-// "reply"). All of those are passed in; the byte-level wire format is the
-// caller's responsibility (delegated to pack_fn / unpack_fn).
+// replies. The call sites differ only in the record type, wire size, pack and
+// unpack functions, routing field, abort code, and the name used in error
+// messages ("proposal" / "reply"). All of those are passed in; the byte-level
+// wire format is the caller's responsibility (delegated to pack_fn /
+// unpack_fn). Received records are not checked here: test_mpi_encounter_wire
+// guards the wire.
 //
 // Template parameters are deduced; pack_fn / unpack_fn / etc. are passed as
 // free functions or lambdas: no std::function, no heap, no vtable dispatch.
 // =============================================================================
-template <typename T, typename Pack, typename Unpack, typename Validate,
-          typename Dump, typename Route>
+template <typename T, typename Pack, typename Unpack, typename Route>
 void exchangeRoutedRecords(const std::vector<T>& local_records,
                            std::vector<T>& records_for_this_rank, int rank,
                            int num_ranks, int wire_size, const char* kind,
-                           int before_abort, int total_neg_abort,
-                           int pack_abort, int unpack_abort, Pack pack_fn,
-                           Unpack unpack_fn, Validate validate_fn, Dump dump_fn,
+                           int total_neg_abort, Pack pack_fn, Unpack unpack_fn,
                            Route route_fn) {
-  // [DIAG] Validate every local record before anything else. If we see
-  // corruption here, the bug is in the generator, not in MPI.
-  for (size_t i = 0; i < local_records.size(); ++i) {
-    std::string err = validate_fn(local_records[i]);
-    if (!err.empty()) {
-      std::cerr << "[Rank " << rank << "] FATAL: corrupt local " << kind
-                << " BEFORE MPI exchange"
-                << " at local_records[" << i << "/" << local_records.size()
-                << "]: " << err << "\n  ";
-      dump_fn(std::cerr, local_records[i]);
-      std::cerr << std::endl;
-      MPI_Abort(MPI_COMM_WORLD, before_abort);
-    }
-  }
-
-  // Route each record to its target rank. Unknown rank -> keep locally.
+  // Route each record to its target rank. A record for a person no rank holds
+  // stays here, where it is rejected as not found and counted, as at 1 rank.
   std::vector<std::vector<T>> per_rank(num_ranks);
   for (const auto& rec : local_records) {
     int target = route_fn(rec);
@@ -346,25 +217,10 @@ void exchangeRoutedRecords(const std::vector<T>& local_records,
   std::vector<char> sbuf(total_send);
   std::vector<char> rbuf(total_recv);
 
-  // Pack + validate each record on the way out. A second validate here
-  // catches any corruption introduced between the BEFORE check and now.
   for (int r = 0; r < num_ranks; ++r) {
     if (r == rank) continue;
     char* ptr = sbuf.data() + sd[r];
-    for (size_t i = 0; i < per_rank[r].size(); ++i) {
-      const auto& rec = per_rank[r][i];
-      std::string err = validate_fn(rec);
-      if (!err.empty()) {
-        std::cerr << "[Rank " << rank << "] FATAL: corrupt " << kind
-                  << " at PACK time for target rank " << r << ", per_rank[" << r
-                  << "][" << i << "/" << per_rank[r].size() << "]: " << err
-                  << "\n  ";
-        dump_fn(std::cerr, rec);
-        std::cerr << std::endl;
-        MPI_Abort(MPI_COMM_WORLD, pack_abort);
-      }
-      ptr = pack_fn(ptr, rec);
-    }
+    for (const auto& rec : per_rank[r]) ptr = pack_fn(ptr, rec);
   }
 
   std::vector<int> sc(num_ranks), rc(num_ranks);
@@ -375,33 +231,12 @@ void exchangeRoutedRecords(const std::vector<T>& local_records,
   MPI_Alltoallv(sbuf.data(), sc.data(), sd.data(), MPI_BYTE, rbuf.data(),
                 rc.data(), rd.data(), MPI_BYTE, MPI_COMM_WORLD);
 
-  // Unpack + validate. First corrupt record gets a rich dump then MPI_Abort.
   for (int r = 0; r < num_ranks; ++r) {
     if (r == rank) continue;
     const char* ptr = rbuf.data() + rd[r];
     for (int i = 0; i < recv_counts[r]; ++i) {
-      const char* record_start = ptr;
       T rec;
       ptr = unpack_fn(ptr, rec);
-      std::string err = validate_fn(rec);
-      if (!err.empty()) {
-        size_t offset = static_cast<size_t>(record_start - rbuf.data());
-        std::cerr << "[Rank " << rank << "] FATAL: corrupt " << kind
-                  << " AFTER MPI unpack"
-                  << " from rank " << r << ", record " << i << "/"
-                  << recv_counts[r] << " at buffer offset " << offset
-                  << " (wire_size=" << wire_size << "): " << err << "\n  ";
-        dump_fn(std::cerr, rec);
-        std::cerr << "\n";
-        dumpCountsAndDispls(std::cerr, send_counts, recv_counts, sd, rd,
-                            total_send, total_recv);
-        std::cerr << "  hex dump of recv buffer around offset " << offset
-                  << ":\n";
-        hexDumpRegion(std::cerr, rbuf.data(), static_cast<size_t>(total_recv),
-                      offset, static_cast<size_t>(wire_size));
-        std::cerr.flush();
-        MPI_Abort(MPI_COMM_WORLD, unpack_abort);
-      }
       records_for_this_rank.push_back(rec);
     }
   }
@@ -579,18 +414,10 @@ void DomainCommunicator::exchangeEncounterProposals(
     const std::vector<EncounterProposal>& local_proposals,
     const DomainManager& dm,
     std::vector<EncounterProposal>& proposals_for_this_rank) {
-  const size_t num_enc_types = world_.encounter_type_names.size();
-  const int num_ranks_capture = num_ranks_;
-
   exchangeRoutedRecords<EncounterProposal>(
       local_proposals, proposals_for_this_rank, rank_, num_ranks_,
       PROPOSAL_WIRE_SIZE, "proposal",
-      /*before_abort=*/110, /*total_neg_abort=*/103,
-      /*pack_abort=*/111, /*unpack_abort=*/112, packProposal, unpackProposal,
-      [num_ranks_capture, num_enc_types](const EncounterProposal& p) {
-        return validateProposal(p, num_ranks_capture, num_enc_types);
-      },
-      dumpProposal,
+      /*total_neg_abort=*/103, packProposal, unpackProposal,
       [&dm](const EncounterProposal& p) {
         return dm.getPersonRank(p.invitee_id);
       });
@@ -599,17 +426,10 @@ void DomainCommunicator::exchangeEncounterProposals(
 void DomainCommunicator::exchangeEncounterReplies(
     const std::vector<EncounterReply>& local_replies, const DomainManager& dm,
     std::vector<EncounterReply>& replies_for_this_rank) {
-  const size_t num_enc_types = world_.encounter_type_names.size();
-
   exchangeRoutedRecords<EncounterReply>(
       local_replies, replies_for_this_rank, rank_, num_ranks_, REPLY_WIRE_SIZE,
       "reply",
-      /*before_abort=*/120, /*total_neg_abort=*/104,
-      /*pack_abort=*/121, /*unpack_abort=*/122, packReply, unpackReply,
-      [num_enc_types](const EncounterReply& r) {
-        return validateReply(r, num_enc_types);
-      },
-      dumpReply,
+      /*total_neg_abort=*/104, packReply, unpackReply,
       [&dm](const EncounterReply& r) { return dm.getPersonRank(r.host_id); });
 }
 

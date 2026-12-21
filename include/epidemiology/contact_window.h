@@ -26,10 +26,8 @@ struct EncounterRecord {
 };
 
 // An encounter that met its threshold this slot, with everyone who was
-// eligible for it on every rank, sorted. It is its host and its id: two hosts'
-// encounters can share an id.
+// eligible for it on every rank, sorted. It is its host, type and slot.
 struct InjectedEncounter {
-  int32_t id = 0;
   PersonId host = -1;
   uint8_t type = 0;
   uint8_t slot = 0;
@@ -44,10 +42,17 @@ struct FollowerPlacement {
 
 // The records of one slot, from where people finally are. A person an
 // encounter stamped who a follow rule then moved is not an attendee. A follower
-// whose root host is an attendee is one, of that encounter only. A person who
-// two encounters of the slot both asked belongs to the later one in (id, host)
-// order, as in the injection. Records with fewer than two people are left out.
-// Sorted by the first attendee.
+// whose root host is an attendee is one, of that encounter only. injected must
+// be in the order the injection stamped in: a person who two encounters of the
+// slot both asked belongs to the later one. Records with fewer than two people
+// are left out. Sorted by the first attendee.
+//
+// Known limitation: a rank applies "the later one" only among the encounters
+// it knows. If the later encounter has nobody on this rank, this rank never
+// hears of it and keeps the person at the earlier one, so its people gain a
+// false contact. Only extra contacts, never lost ones, and only with several
+// ranks; rare (about 1 in 10^4 person-days with virtual encounters). Fixing it
+// needs one more exchange per slot, judged not worth it for now.
 std::vector<EncounterRecord> attendanceRecords(
     int32_t day, const std::vector<InjectedEncounter>& injected,
     const std::vector<FollowerPlacement>& placed);
@@ -92,7 +97,8 @@ class ContactWindow {
   void finishRestore(const WorldState& world, int32_t now);
 
   // XOR over (person, record) pairs of the days still kept on `now`, so it is
-  // the same at any rank count
+  // the same at any rank count, unless someone was asked by two encounters in
+  // one slot (see attendanceRecords)
   uint64_t stateHash(int32_t now) const;
 
   size_t recordCount() const;

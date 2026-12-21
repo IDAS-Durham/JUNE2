@@ -1,6 +1,5 @@
 #include <yaml-cpp/yaml.h>
 
-#include <algorithm>
 #include <filesystem>
 #include <iostream>
 #include <stdexcept>
@@ -143,25 +142,13 @@ void parseInviteDistribution(const YAML::Node& dist_node,
     return;
   }
 
-  const std::string where =
-      "Coordinated encounter '" + enc_name + "' " + parameter + " must be ";
-  if (dist.type == DistributionType::POISSON) {
+  // Ranges are checked when encounters resolve.
+  if (dist.type == DistributionType::POISSON)
     dist.mean = dist_node[parameter].as<double>();
-    if (!(dist.mean >= 0.0 && dist.mean <= kPoissonMaxMean))
-      throw std::runtime_error(where + "in [0, " +
-                               std::to_string(kPoissonMaxMean) + "], got " +
-                               std::to_string(dist.mean));
-  } else if (dist.type == DistributionType::BINOMIAL) {
+  else if (dist.type == DistributionType::BINOMIAL)
     dist.p = dist_node[parameter].as<double>();
-    if (!(dist.p >= 0.0 && dist.p <= 1.0))
-      throw std::runtime_error(where + "in [0, 1], got " +
-                               std::to_string(dist.p));
-  } else {
+  else
     dist.count = dist_node[parameter].as<int>();
-    if (dist.count < 0)
-      throw std::runtime_error(where + "0 or more, got " +
-                               std::to_string(dist.count));
-  }
 }
 
 // Parse the required scalar/list fields of a coordinated-encounter entry
@@ -212,67 +199,23 @@ void parseEncounterRequiredFields(const YAML::Node& enc_node,
   }
 }
 
-// Resolve the per-encounter rate source. Exactly one of: an inline scalar
-// `proposal_probability` (signalled by has_proposal_prob), a rate-bearing
-// (csv) `frequency_group`, or `rate_source: participation`. A budget-only
-// group is not a rate source: it only adds the shared daily budget.
-void parseEncounterRateSource(
-    const YAML::Node& enc_node, CoordinatedEncounterDef& enc_def,
-    const std::unordered_map<std::string, FrequencyGroup>& frequency_groups,
-    bool has_proposal_prob) {
-  const std::string where = "Coordinated encounter '" + enc_def.name + "' ";
-  bool group_has_rate = false;
-  if (enc_node["frequency_group"]) {
-    std::string fg_name = enc_node["frequency_group"].as<std::string>();
-    auto fg_it = frequency_groups.find(fg_name);
-    if (fg_it == frequency_groups.end()) {
-      throw std::runtime_error(where + "references unknown frequency_group '" +
-                               fg_name +
-                               "' (not declared in frequency_groups block)");
-    }
-    enc_def.frequency_group = fg_name;
-    group_has_rate = !fg_it->second.budget_only;
-  }
-
+// Read the rate-source fields. Which combinations are allowed is checked when
+// encounters resolve, so a def built in code is held to the same rules.
+void parseEncounterRateSource(const YAML::Node& enc_node,
+                              CoordinatedEncounterDef& enc_def) {
+  if (enc_node["proposal_probability"])
+    enc_def.proposal_probability =
+        enc_node["proposal_probability"].as<double>();
+  if (enc_node["frequency_group"])
+    enc_def.frequency_group = enc_node["frequency_group"].as<std::string>();
   if (enc_node["rate_source"]) {
     const std::string rate_source = enc_node["rate_source"].as<std::string>();
     if (rate_source != "participation")
-      throw std::runtime_error(where + "has rate_source '" + rate_source +
+      throw std::runtime_error("Coordinated encounter '" + enc_def.name +
+                               "' has rate_source '" + rate_source +
                                "'; the only accepted value is "
                                "'participation'");
     enc_def.rate_from_participation = true;
-    if (enc_def.trigger_slots.size() != 1)
-      throw std::runtime_error(
-          where +
-          "uses rate_source: participation, so it needs exactly one "
-          "trigger_slots entry (the activity whose participation rate is "
-          "read); got " +
-          std::to_string(enc_def.trigger_slots.size()));
-  }
-
-  if (enc_def.rate_from_participation && group_has_rate)
-    throw std::runtime_error(
-        where + "uses rate_source: participation but joins frequency_group '" +
-        *enc_def.frequency_group +
-        "', which has a csv rate. Such an encounter may only join a "
-        "budget-only group (no csv).");
-
-  const int rate_sources = static_cast<int>(has_proposal_prob) +
-                           static_cast<int>(group_has_rate) +
-                           static_cast<int>(enc_def.rate_from_participation);
-  if (rate_sources > 1) {
-    throw std::runtime_error(
-        where +
-        "declares more than one rate source; specify exactly one of "
-        "'proposal_probability', a csv 'frequency_group' or "
-        "'rate_source: participation'.");
-  }
-  if (rate_sources == 0) {
-    throw std::runtime_error(
-        where +
-        "missing rate source: specify one of 'proposal_probability', a "
-        "csv 'frequency_group' or 'rate_source: participation' (a "
-        "budget-only frequency_group is not a rate source).");
   }
 }
 
@@ -281,19 +224,9 @@ void parseEncounterRateSource(
 // distribution, rate source, daily-max distribution) and reads the optional
 // scalar/list fields (acceptance_probability, is_virtual /
 // virtual_contact_matrix, min_attendees, priority).
-CoordinatedEncounterDef parseEncounter(
-    const YAML::Node& enc_node,
-    const std::unordered_map<std::string, FrequencyGroup>& frequency_groups) {
+CoordinatedEncounterDef parseEncounter(const YAML::Node& enc_node) {
   CoordinatedEncounterDef enc_def;
   parseEncounterRequiredFields(enc_node, enc_def);
-
-  // proposal_probability is optional when frequency_group is set.
-  // Validated by parseEncounterRateSource below.
-  bool has_proposal_prob = static_cast<bool>(enc_node["proposal_probability"]);
-  if (has_proposal_prob) {
-    enc_def.proposal_probability =
-        enc_node["proposal_probability"].as<double>();
-  }
 
   if (!enc_node["invite_distribution"])
     throw std::runtime_error("Coordinated encounter '" + enc_def.name +
@@ -329,8 +262,7 @@ CoordinatedEncounterDef parseEncounter(
   if (enc_node["priority"]) {
     enc_def.priority = enc_node["priority"].as<int>();
   }
-  parseEncounterRateSource(enc_node, enc_def, frequency_groups,
-                           has_proposal_prob);
+  parseEncounterRateSource(enc_node, enc_def);
 
   if (enc_node["daily_max_distribution"]) {
     parseInviteDistribution(enc_node["daily_max_distribution"],
@@ -342,11 +274,9 @@ CoordinatedEncounterDef parseEncounter(
   return enc_def;
 }
 
-}  // namespace
-
-CoordinatedEncounterConfig ConfigLoader::loadCoordinatedEncounters(
-    const std::string& filename) {
-  CoordinatedEncounterConfig config;
+// Open a coordinated_encounters file and check its top level. Shared by
+// loadCoordinatedEncounters and loadFollowRules, which read the same file.
+YAML::Node loadEncountersRoot(const std::string& filename) {
   if (!std::filesystem::exists(filename)) {
     throw std::runtime_error(
         "coordinated_encounters file not found: " + filename +
@@ -360,11 +290,21 @@ CoordinatedEncounterConfig ConfigLoader::loadCoordinatedEncounters(
         " parsed to a null root node (file empty or malformed).");
   }
   rejectUnknownKeys(root, {"coordinated_encounters"}, filename + ": ");
+  return root;
+}
+
+}  // namespace
+
+CoordinatedEncounterConfig ConfigLoader::loadCoordinatedEncounters(
+    const std::string& filename) {
+  CoordinatedEncounterConfig config;
+  YAML::Node root = loadEncountersRoot(filename);
   if (!root["coordinated_encounters"]) return config;
   const auto& ce_node = root["coordinated_encounters"];
   rejectUnknownKeys(ce_node,
                     {"enabled", "frequency_groups", "encounters", "follows"},
                     filename + ": ", " in 'coordinated_encounters'");
+  // `follows` is accepted here but read by loadFollowRules.
 
   if (ce_node["enabled"]) {
     config.enabled = ce_node["enabled"].as<bool>();
@@ -383,30 +323,23 @@ CoordinatedEncounterConfig ConfigLoader::loadCoordinatedEncounters(
     throw std::runtime_error(
         "coordinated_encounters block must define 'encounters' list.");
   }
-  // The name keys the encounter type id an invitee uses to find the def a
-  // proposal came from, so two defs sharing a name would be indistinguishable.
-  std::unordered_set<std::string> seen_encounter_names;
-  for (const auto& enc_node : ce_node["encounters"]) {
-    config.encounters.push_back(
-        parseEncounter(enc_node, config.frequency_groups));
-    const std::string& name = config.encounters.back().name;
-    if (!seen_encounter_names.insert(name).second)
-      throw std::runtime_error("duplicate coordinated encounter name '" + name +
-                               "'");
-  }
+  for (const auto& enc_node : ce_node["encounters"])
+    config.encounters.push_back(parseEncounter(enc_node));
 
-  // Sort encounters by priority (lower number = higher precedence =
-  // processed first)
-  std::sort(
-      config.encounters.begin(), config.encounters.end(),
-      [](const CoordinatedEncounterDef& a, const CoordinatedEncounterDef& b) {
-        return a.priority < b.priority;
-      });
+  return config;
+}
 
-  // Optional follow rules. Independent of the encounters above: they work even
-  // when coordinated_encounters.enabled is false. A scenario writes either a
-  // single `follow:` block (sugar for one rule) or a `follows:` sequence, never
-  // both. Each rule resolves independently in list order.
+
+FollowRulesConfig ConfigLoader::loadFollowRules(const std::string& filename) {
+  FollowRulesConfig config;
+  YAML::Node root = loadEncountersRoot(filename);
+  if (!root["coordinated_encounters"]) return config;
+  const auto& ce_node = root["coordinated_encounters"];
+
+  // Optional follow rules. Independent of the encounters in the same file:
+  // they work even when coordinated_encounters.enabled is false. A scenario
+  // writes them as a `follows:` sequence. Each rule resolves independently in
+  // list order.
   // eligibility / host_eligibility take the engine's ordinary person criteria,
   // the same {property, operator, value} entries a policy's applies_to or a
   // frequency group's filters take. A rule that wants toddlers says
@@ -516,14 +449,14 @@ CoordinatedEncounterConfig ConfigLoader::loadCoordinatedEncounters(
 
   if (ce_node["follows"]) {
     for (const auto& fn : ce_node["follows"])
-      config.follows.push_back(parseFollowRule(fn));
+      config.rules.push_back(parseFollowRule(fn));
   }
 
   // A rule's name defaults to its position and keys its checkpoint shard, so it
   // must be a valid HDF5 group token and unique across the list.
   std::unordered_set<std::string> seen_names;
-  for (size_t i = 0; i < config.follows.size(); ++i) {
-    FollowConfig& f = config.follows[i];
+  for (size_t i = 0; i < config.rules.size(); ++i) {
+    FollowConfig& f = config.rules[i];
     if (f.name.empty()) f.name = std::to_string(i);
     if (f.name.find('/') != std::string::npos)
       throw std::runtime_error("follow rule name '" + f.name +

@@ -6,10 +6,12 @@
 #include <string>
 #include <vector>
 
-#include "activity/coordinated_encounter_types.h"
 #include "core/config.h"
+#include "simulation/encounters/coordinated_encounter_types.h"
 
 namespace june {
+
+class EncounterExchange;
 
 // The counts behind the [ENCOUNTER DAILY SUMMARY]: one day's proposals,
 // replies, finalised encounters and frequency-group budget rolls. Counts are
@@ -25,7 +27,6 @@ class EncounterDailyStats {
     kRejectedNotFound,
     kRejectedDead,
     kRejectedCommitted,
-    kRejectedNoDef,
     kRejectedSchedule,
     kRejectedDeclined,
     kFinalized,
@@ -64,12 +65,11 @@ class EncounterDailyStats {
   const GroupCounts& group(int g) const { return groups_[g]; }
 
   // Sums the counts over all ranks and, if `print`, writes the summary for
-  // `day` to `out`: one block per def in `defs` (config order, counted under
-  // its encounter type id) and one line per group in `group_names` (indexed
-  // like the group counts). Collective under MPI: every rank calls it.
-  void reduceAndPrint(int day, const std::vector<CoordinatedEncounterDef>& defs,
-                      const std::vector<std::string>& group_names, bool print,
-                      std::ostream& out) const;
+  // `day` to `out`: one block per type in the plan (priority order, counted
+  // under its type id) and one line per plan group (indexed like the group
+  // counts). Collective under MPI: every rank calls it.
+  void reduceAndPrint(int day, const EncounterPlan& plan, bool print,
+                      std::ostream& out, EncounterExchange& exchange) const;
 
  private:
   ByType by_type_{};

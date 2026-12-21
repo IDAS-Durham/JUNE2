@@ -715,7 +715,7 @@ TEST_CASE("every selection loader rejects a present malformed selection") {
                                   "  follows:\n"
                                   "    - name: bad\n"
                                   "      eligibility: {property: age}\n");
-  CHECK_THROWS_WITH(ConfigLoader::loadCoordinatedEncounters(follow.string()),
+  CHECK_THROWS_WITH(ConfigLoader::loadFollowRules(follow.string()),
                     doctest::Contains("follow.eligibility must be a list"));
   const auto valid_follow = files.write("valid_follow.yaml",
                                         "coordinated_encounters:\n"
@@ -723,8 +723,8 @@ TEST_CASE("every selection loader rejects a present malformed selection") {
                                         "  follows:\n"
                                         "    - name: everyone\n"
                                         "      eligibility: []\n");
-  CHECK(ConfigLoader::loadCoordinatedEncounters(valid_follow.string())
-            .follows.size() == 1);
+  CHECK(ConfigLoader::loadFollowRules(valid_follow.string()).rules.size() ==
+        1);
 }
 
 TEST_CASE(

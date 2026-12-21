@@ -80,6 +80,7 @@ struct VisitRig {
     visit.trigger_slots = {"visit"};
     visit.allowed_venues = {"home"};
     visit.hop_schedule = "trip";
+    visit.proposal_probability = 0.0;
     CoordinatedEncounterDef plain = visit;
     plain.name = "plain";
     plain.hop_schedule = "";
@@ -94,7 +95,6 @@ struct VisitRig {
 
   CoordinatedEncounter encounter(const std::string& type) const {
     CoordinatedEncounter enc{};
-    enc.encounter_id = 1;
     enc.host_id = 0;
     enc.venue_id = 0;
     enc.venue_type_id = 0;
@@ -125,9 +125,11 @@ struct VisitRig {
       loc.venue_id = enc.venue_id;
       loc.encounter_type_id = enc.encounter_type_id;
     }
-    if (const auto hop = encounters::visitHopFor(config.coordinated_encounters,
-                                                 enc.encounter_type_id))
-      encounters::startVisit(*hop, enc.host_id, {0, 1}, world, locs);
+    const EncounterType* planned =
+        config.coordinated_encounters.plan().find(enc.encounter_type_id);
+    if (planned && planned->visit_hop)
+      encounters::startVisit(*planned->visit_hop, enc.host_id, {0, 1}, world,
+                             locs);
     return locs;
   }
 };
@@ -176,8 +178,8 @@ TEST_CASE("Visit hop - someone mid-visit is not eligible for encounters") {
   rig.world.people[1].schedule_hop =
       ScheduleHop::begin(VisitRig::kTrip, VisitRig::kOwn);
   const auto slot = encounters::computeLocalEligibility(
-      {rig.encounter("plain")}, 0, 0.0, rig.config.coordinated_encounters, rig.world,
-      rig.locations(), nullptr);
+      {rig.encounter("plain")}, 0.0, rig.config.coordinated_encounters.plan(),
+      rig.world, rig.locations(), nullptr);
   REQUIRE(slot.size() == 1);
   CHECK(slot[0].eligible_indices == std::vector<size_t>{0});
 
@@ -185,8 +187,8 @@ TEST_CASE("Visit hop - someone mid-visit is not eligible for encounters") {
     rig.world.people[1].schedule_hop =
         ScheduleHop::begin(VisitRig::kTravel, VisitRig::kOwn);
     const auto again = encounters::computeLocalEligibility(
-        {rig.encounter("plain")}, 0, 0.0, rig.config.coordinated_encounters, rig.world,
-        rig.locations(), nullptr);
+        {rig.encounter("plain")}, 0.0, rig.config.coordinated_encounters.plan(),
+        rig.world, rig.locations(), nullptr);
     REQUIRE(again.size() == 1);
     CHECK(again[0].eligible_indices == std::vector<size_t>{0, 1});
   }

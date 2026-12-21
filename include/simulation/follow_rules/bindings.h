@@ -14,7 +14,7 @@
 
 // Internal helpers of the follow subsystem, exposed here only so the follow
 // unit tests can drive the binding logic directly on a synthetic world. The
-// definitions live in simulator_follows.cpp; nothing outside the simulator
+// definitions live in follow_rules/bindings.cpp; nothing outside the simulator
 // and its tests should depend on them.
 namespace june {
 namespace follow_detail {
@@ -111,6 +111,9 @@ void rebuildCriteriaBindings(
     std::unordered_set<PersonId>& active_hosts,
     std::vector<std::pair<PersonId, PersonId>>* remote_hosts,
     std::unordered_map<PersonId, PersonId>* new_follows, bool exchange);
+
+// Is venue_type one of the rule's excepted venue types?
+bool venueExcepted(const FollowConfig& fc, uint8_t venue_type);
 
 // Does an exception stop this follower from being mirrored onto its host for
 // the slot? Any of the three firing means the follower keeps its own schedule:

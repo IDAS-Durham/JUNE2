@@ -527,7 +527,9 @@ std::vector<LoaderCase> loaderCases() {
         {"coordinated_encounters", "follows", "0"},
         {"coordinated_encounters", "follows", "0", "eligibility", "0"}},
        [](const ScopedTestFiles&, const std::string& f) {
+         // Two loaders read this file, as in loadAll: follows are their own.
          ConfigLoader::loadCoordinatedEncounters(f);
+         ConfigLoader::loadFollowRules(f);
        }});
 
   cases.push_back({"on_the_fly_venues.yaml",
@@ -956,6 +958,7 @@ void loadScenario(const std::string& simulation_file) {
   CHECK_NOTHROW(ConfigLoader::loadVaccination(sim.vaccines_file));
   CHECK_NOTHROW(
       ConfigLoader::loadCoordinatedEncounters(sim.coordinated_encounters_file));
+  CHECK_NOTHROW(ConfigLoader::loadFollowRules(sim.coordinated_encounters_file));
 
   if (!sim.on_the_fly_venues_file.empty()) {
     CHECK_NOTHROW(OnTheFlyVenueAllocator(sim.on_the_fly_venues_file));

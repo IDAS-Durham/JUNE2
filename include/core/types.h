@@ -259,6 +259,12 @@ struct ScheduleHop {
     return true;
   }
 
+  // How many more advances until advanceAndCheckComplete(n) returns true, over
+  // every repeat left. At least 1.
+  int slotsLeft(int16_t n) const {
+    return (repeats_remaining + 1) * n - temp_slot_progress % n;
+  }
+
   // Immediate-onset only: record that slot 0 has been consumed without
   // evaluating completion (first auto-return check is on the next advance).
   void consumeSlot0() { ++temp_slot_progress; }

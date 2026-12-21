@@ -136,13 +136,17 @@ output:
     save_population_summary: false
 ```
 
-Every row of `/events/coordinated_encounters` carries a `group_id` that is
-shared by the rows of one encounter. It is built from the encounter itself, so
-it is the same at any rank count: the simulation day in bits 62 to 51 (up to
-4095), the host's running number for that day in bits 50 to 36 (up to 32767),
-and the host's person id in bits 35 to 0. The value is always positive as a
-signed 64 bit integer. A day, a count or a person id that does not fit stops
-the run with an error that names the value and the limit.
+Every row of `/events/coordinated_encounters` is one host (`person_a`) and one
+invitee (`person_b`). Rows of the same encounter share a `group_id`, which is
+the same at any rank count. Use it only to group rows, and do not decode it:
+its layout can change between versions, so ids from different versions are not
+comparable. The host, `slot`, `encounter_type_id` and day (`time`) are columns
+of their own.
+
+Coordinated encounters support at most 64 slots per day and 255 encounter
+types; more stops the run at startup. Recording them also needs the simulation
+day to be at most 4095; a later day stops the run. Each error names the value
+that does not fit.
 
 > **Paths** are resolved relative to the working directory you launched
 > from (typically the repo root). All sample configs assume that.
@@ -537,6 +541,7 @@ Key fields:
 | Field | Purpose |
 |---|---|
 | `network` | The network in the world HDF5 whose ties supply partner candidates. |
+| `priority` | Optional, default `0`. Lower numbers go first; equal priorities go in the order listed in the file. An earlier encounter gets first use of a host's free slots and of a shared frequency group's daily budget. |
 | `trigger_slots` | Schedule slot names that activate this encounter. |
 | `proposal_probability` / `acceptance_probability` | Multipliers on the offer/accept stages. |
 | `allowed_venues` | Real venue names. Empty + `is_virtual: true` ⇒ encounter happens at a synthetic venue. |
@@ -684,11 +689,11 @@ groups. Members go in priority order, so a later member's effective rate
 is (1 − p_earlier)·p_later.
 
 Enabling or disabling an encounter changes the random draws of every
-encounter listed after it, because the draw key counts the enabled
-encounters in order. Expect different (but still reproducible) results
-for those encounters after such an edit. The daily roll of
-`rate_source: participation` is keyed by encounter name, so it is not
-affected.
+encounter after it in priority order, because the draw key counts the
+enabled encounters in that order. Expect different (but still
+reproducible) results for those encounters after such an edit. The daily
+roll of `rate_source: participation` is keyed by encounter name, so it is
+not affected.
 
 ---
 

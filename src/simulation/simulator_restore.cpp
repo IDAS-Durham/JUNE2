@@ -724,7 +724,7 @@ void Simulator::restoreFromCheckpoint(const std::string& checkpoint_dir) {
 
   // frozen_states_ + lpt + follows are per-rank: accumulated from the shards.
   // Follows accumulate one entry per rule, matched to its shard by name.
-  const auto& follow_rules = config_.coordinated_encounters.follows;
+  const auto& follow_rules = config_.follows.rules;
   std::vector<std::string> follow_names;
   for (const auto& r : follow_rules) follow_names.push_back(r.name);
   std::unordered_map<PersonId, double> lpt_map;

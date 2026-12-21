@@ -40,25 +40,18 @@ void sortUniqueRecords(std::vector<EncounterRecord>& records) {
 std::vector<EncounterRecord> attendanceRecords(
     int32_t day, const std::vector<InjectedEncounter>& injected,
     const std::vector<FollowerPlacement>& placed) {
-  // The later encounter keeps a person two encounters both stamped. Later is
-  // in (id, host) order, the order the injection stamps in: ids alone can tie.
-  std::vector<size_t> order(injected.size());
-  for (size_t i = 0; i < order.size(); ++i) order[i] = i;
-  std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
-    return std::tie(injected[a].id, injected[a].host) <
-           std::tie(injected[b].id, injected[b].host);
-  });
-  std::unordered_map<PersonId, size_t> owner;  // person -> position in order
-  for (size_t k = 0; k < order.size(); ++k)
-    for (const PersonId id : injected[order[k]].eligible) owner[id] = k;
+  // The later encounter keeps a person two encounters both stamped
+  std::unordered_map<PersonId, size_t> owner;  // person -> index in injected
+  for (size_t k = 0; k < injected.size(); ++k)
+    for (const PersonId id : injected[k].eligible) owner[id] = k;
 
   // A follower was moved by a rule, so wherever they were stamped, they left
   std::unordered_set<PersonId> moved;
   for (const auto& p : placed) moved.insert(p.follower);
 
-  std::vector<EncounterRecord> out(order.size());
-  for (size_t k = 0; k < order.size(); ++k) {
-    const InjectedEncounter& e = injected[order[k]];
+  std::vector<EncounterRecord> out(injected.size());
+  for (size_t k = 0; k < injected.size(); ++k) {
+    const InjectedEncounter& e = injected[k];
     out[k].day = day;
     out[k].slot = e.slot;
     out[k].type = e.type;

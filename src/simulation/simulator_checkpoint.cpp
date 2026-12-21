@@ -672,7 +672,7 @@ void Simulator::writeCheckpointRankShard(const fs::path& tmp, int rank,
   // slot after a resume and writing it would be redundant. Each stochastic rule
   // writes its own shard, named after the rule.
   {
-    const auto& rules = config_.coordinated_encounters.follows;
+    const auto& rules = config_.follows.rules;
     for (size_t ri = 0; ri < rules.size() && ri < follow_state_.size(); ++ri) {
       if (rules[ri].establishment != FollowConfig::Establishment::Stochastic)
         continue;

@@ -646,6 +646,8 @@ Config ConfigLoader::loadAll(const std::string& simulation_file) {
   config.vaccination = loadVaccination(config.simulation.vaccines_file);
   config.coordinated_encounters =
       loadCoordinatedEncounters(config.simulation.coordinated_encounters_file);
+  config.follows =
+      loadFollowRules(config.simulation.coordinated_encounters_file);
 
   return config;
 }
