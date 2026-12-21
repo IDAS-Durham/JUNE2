@@ -262,14 +262,13 @@ TEST_CASE("Encounters - a person who stayed home is not an attendee") {
   CoordinatedEncounter enc{};
   enc.slot = 0;
   enc.participants = {1, 2, 3};
-  std::vector<PersonLocation> locations(w.people.size());
   EncounterType type;
   type.type_id = enc.encounter_type_id;
   // The eligibility points into the agenda and plan, so both are named
   const std::vector<CoordinatedEncounter> agenda = {enc};
   const EncounterPlan plan({type}, {});
-  auto slot = encounters::computeLocalEligibility(agenda, 0.0, plan, w,
-                                                  locations, nullptr);
+  auto slot =
+      encounters::computeLocalEligibility(agenda, 0.0, plan, w, nullptr);
   const auto out = encounters::goingAhead(std::move(slot), idsCarried(), w);
   REQUIRE(out.size() == 1);
   CHECK(out[0].eligible_on_every_rank == Ids{1, 3});
@@ -300,10 +299,10 @@ TEST_CASE(
   for (uint64_t seed = 0; seed < 16; ++seed) {
     const auto agenda = encounters::DailyAgenda::build({low, high}, seed);
     std::vector<PersonLocation> locations(w.people.size());
-    const auto going = encounters::goingAhead(
-        encounters::computeLocalEligibility(agenda.slot(0), 0.0, plan, w,
-                                            locations, nullptr),
-        idsCarried(), w);
+    const auto going =
+        encounters::goingAhead(encounters::computeLocalEligibility(
+                                   agenda.slot(0), 0.0, plan, w, nullptr),
+                               idsCarried(), w);
     encounters::injectGoingAhead(going, w, locations, exchange);
     const VenueId venue = locations[w.person_index.at(3)].venue_id;
     left_at.insert(venue);

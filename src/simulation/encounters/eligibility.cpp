@@ -79,8 +79,7 @@ std::vector<GoingAheadEncounter> goingAhead(
 std::vector<EncounterEligibility> computeLocalEligibility(
     const std::vector<CoordinatedEncounter>& daily_encounters,
     double current_simulation_time, const EncounterPlan& plan,
-    const WorldState& world, const std::vector<PersonLocation>& locations,
-    PolicyManager* policy_manager) {
+    const WorldState& world, PolicyManager* policy_manager) {
   std::vector<EncounterEligibility> slot_encounters;
   for (const auto& enc : daily_encounters) {
     const EncounterType* type = plan.find(enc.encounter_type_id);
@@ -99,7 +98,6 @@ std::vector<EncounterEligibility> computeLocalEligibility(
       if (it == world.person_index.end()) continue;
 
       size_t array_idx = it->second;
-      if (array_idx >= locations.size()) continue;
 
       const Person& person = world.people[array_idx];
       if (person.is_dead) continue;

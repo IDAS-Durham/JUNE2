@@ -99,8 +99,7 @@ std::vector<GoingAheadEncounter> goingAhead(
 std::vector<EncounterEligibility> computeLocalEligibility(
     const std::vector<CoordinatedEncounter>& daily_encounters,
     double current_simulation_time, const EncounterPlan& plan,
-    const WorldState& world, const std::vector<PersonLocation>& locations,
-    PolicyManager* policy_manager);
+    const WorldState& world, PolicyManager* policy_manager);
 
 }  // namespace encounters
 }  // namespace june

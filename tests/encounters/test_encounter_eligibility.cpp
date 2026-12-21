@@ -314,10 +314,9 @@ TEST_CASE("eligibility: latches no compliance decision") {
 
   const auto encounter = meeting(
       kFirstEncounterVenueId, tw.world.getVenueTypeIndex("pub"), {0, 1});
-  auto locations = initLocations(tw.world);
   auto slot_encounters = june::encounters::computeLocalEligibility(
       {encounter}, kDuringPolicy, tw.config.coordinated_encounters.plan(),
-      tw.world, locations, &pm);
+      tw.world, &pm);
 
   REQUIRE(slot_encounters.size() == 1);
   std::set<size_t> eligible(slot_encounters[0].eligible_indices.begin(),
@@ -362,11 +361,9 @@ TEST_CASE("eligibility: a virtual meeting is judged by its instance, not its "
     encounter.venue_type_id = kUnknownVenueTypeId;
   }
 
-  auto locations = initLocations(tw.world);
   std::vector<june::encounters::EncounterEligibility> slot_encounters;
   REQUIRE_NOTHROW(slot_encounters = june::encounters::computeLocalEligibility(
-                      {encounter}, kDuringPolicy, plan, tw.world, locations,
-                      &pm));
+                      {encounter}, kDuringPolicy, plan, tw.world, &pm));
   REQUIRE(slot_encounters.size() == 1);
   CHECK(slot_encounters[0].eligible_indices.size() == 2);
   CHECK(slot_encounters[0].type->min_attendees == 2);

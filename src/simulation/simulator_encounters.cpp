@@ -62,10 +62,9 @@ void Simulator::injectCoordinatedEncountersIntoSlot(int time_slot_index) {
 
   // Pass 1: compute each encounter's local eligible-participant set under
   // the alive + policy-block checks.
-  std::vector<EncounterEligibility> slot_encounters =
-      computeLocalEligibility(slot_agenda, current_simulation_time_,
-                              config_.coordinated_encounters.plan(), world_,
-                              locations_, policy_manager_.get());
+  std::vector<EncounterEligibility> slot_encounters = computeLocalEligibility(
+      slot_agenda, current_simulation_time_,
+      config_.coordinated_encounters.plan(), world_, policy_manager_.get());
 
   // Pass 1.5: in MPI mode, sum local eligible counts across ranks for encounters
   // that span ranks so every rank sees the true global count. Collective, so

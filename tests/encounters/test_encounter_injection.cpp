@@ -69,7 +69,7 @@ void inject(EncounterTestWorld& tw, const CoordinatedEncounter& encounter,
   const std::vector<CoordinatedEncounter> slot_agenda = {encounter};
   const auto& plan = tw.config.coordinated_encounters.plan();
   auto slot_encounters = encounters::computeLocalEligibility(
-      slot_agenda, 0.0, plan, tw.world, out.locations, nullptr);
+      slot_agenda, 0.0, plan, tw.world, nullptr);
   encounters::injectGoingAhead(
       encounters::goingAhead(std::move(slot_encounters), global, tw.world),
       tw.world, out.locations, out.exchange);

@@ -466,7 +466,7 @@ inline std::set<PersonId> simulateEncounterInjection(
 
   auto slot_encounters = june::encounters::computeLocalEligibility(
       slot_agenda, current_time, config.coordinated_encounters.plan(), world,
-      locations, policy_manager);
+      policy_manager);
 
   for (const auto& going : june::encounters::goingAhead(
            std::move(slot_encounters), {}, world)) {
