@@ -95,6 +95,10 @@ class CoordinatedEncounterManager {
   // Today's state of one frequency group for the person being generated.
   enum class GroupToday : uint8_t { Unrolled, Miss, Available, Spent };
 
+  // What generateProposals knows about the host it is on, passed to each
+  // helper and reset per host. Defined in the .cpp.
+  struct HostDay;
+
   const WorldState& world_;
   uint64_t random_seed_;
   const ScheduleConfig& schedule_;  // trip lengths of hop schedules
@@ -113,12 +117,6 @@ class CoordinatedEncounterManager {
   // groups_.
   EncounterDailyStats stats_;
 
-  // --- scratch, reused across people to avoid per-attempt allocation ---
-  std::vector<GroupToday> group_today_;  // per group, for the current host
-  std::vector<std::pair<VenueId, int>> host_venues_;  // (venue, type)
-  bool host_venues_ready_ = false;
-  std::vector<PersonId> partners_;
-
   // Logs every def that runs, one line each; rank 0, at construction.
   void logEncounterConfig() const;
   void logEncounterConfig(const EncounterType& type) const;
@@ -128,7 +126,8 @@ class CoordinatedEncounterManager {
   // order) and counts it in the summary. False if the roll missed or a
   // higher-priority encounter in the group already spent the budget.
   bool isFrequencyGroupBudgetAvailable(const Person& person, size_t person_idx,
-                                       int group, int current_day);
+                                       int group, int current_day,
+                                       HostDay& host_day);
 
   // How many of today's slots, from the first, the person's current visit
   // covers. 0 when not on a visit.
@@ -149,21 +148,23 @@ class CoordinatedEncounterManager {
   // the host has no venue of an allowed type.
   std::optional<VenueChoice> selectVenue(const Person& person,
                                          const EncounterType& type,
-                                         SplitMix64& gen);
+                                         HostDay& host_day,
+                                         SplitMix64& gen) const;
 
-  // Samples invite count, shuffles partners_, and emits proposals into
-  // out_proposals
+  // Samples invite count, sorts and shuffles partners in place, and emits
+  // proposals into out_proposals
   void emitProposals(const Person& person, const EncounterType& type,
-                     int slot_idx, const VenueChoice& venue, SplitMix64& gen,
-                     std::vector<EncounterProposal>& out_proposals);
+                     int slot_idx, const VenueChoice& venue,
+                     std::vector<PersonId>& partners, SplitMix64& gen,
+                     std::vector<EncounterProposal>& out_proposals) const;
 
   // Per-slot body of generateProposals. Runs the rate gate (the
   // proposal_probability roll, if that is the rate source), venue selection,
   // partner gather, and emitProposals. On success, marks the slot in
-  // host_slots and, for a grouped encounter, spends the group's budget.
+  // host_day.slots and, for a grouped encounter, spends the group's budget.
   // Returns true iff a proposal block was emitted.
   bool tryEmitForOneSlot(const Person& person, const EncounterType& type,
-                         int slot_idx, SplitMix64& gen, SlotMask& host_slots,
+                         int slot_idx, SplitMix64& gen, HostDay& host_day,
                          std::vector<EncounterProposal>& out_proposals);
 
   // Per-(person, encounter) body of generateProposals. Builds the per-person
@@ -172,7 +173,7 @@ class CoordinatedEncounterManager {
   // iterates the per-slot emit loop.
   void proposeForOnePersonOneEncounter(
       const Person& person, size_t person_idx, const EncounterType& type,
-      int current_day, int day_type_idx, SlotMask& host_slots,
+      int current_day, int day_type_idx, HostDay& host_day,
       std::vector<EncounterProposal>& out_proposals);
 
   // --- processProposals helpers ---
@@ -183,11 +184,6 @@ class CoordinatedEncounterManager {
   EncounterReply replyForOneProposal(const EncounterProposal& prop,
                                      int day_type_idx,
                                      const ProposalSet& proposal_set);
-
-  // Checks if the invitee's schedule is compatible with the encounter at the
-  // given slot
-  bool isScheduleCompatible(const Person& invitee, int slot,
-                            const EncounterType& type, int day_type_idx) const;
 };
 
 }  // namespace june
