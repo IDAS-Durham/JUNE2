@@ -5,7 +5,7 @@
 #include <iostream>
 #include <numeric>
 #include <random>
-#include <unordered_set>
+#include <utility>
 
 #include "simulation/encounters/visit_hop.h"
 #include "utils/filtering.h"
@@ -99,28 +99,6 @@ uint32_t firstMatchingRow(const Person& person, const WorldState& world,
 // ask it (the bypass is for them alone), and a proposal's reverse has the
 // same type, so only proposals of a virtual type go in.
 struct CoordinatedEncounterManager::ProposalSet {
-  struct Key {
-    PersonId host;
-    PersonId invitee;
-    int slot;
-    uint8_t encounter_type_id;
-
-    bool operator==(const Key& o) const {
-      return host == o.host && invitee == o.invitee && slot == o.slot &&
-             encounter_type_id == o.encounter_type_id;
-    }
-  };
-  struct KeyHash {
-    size_t operator()(const Key& k) const {
-      size_t h = std::hash<int>{}(k.host);
-      h ^= std::hash<int>{}(k.invitee) + 0x9e3779b9 + (h << 6) + (h >> 2);
-      h ^= std::hash<int>{}(k.slot) + 0x9e3779b9 + (h << 6) + (h >> 2);
-      h ^= std::hash<uint8_t>{}(k.encounter_type_id) + 0x9e3779b9 + (h << 6) +
-           (h >> 2);
-      return h;
-    }
-  };
-
   template <typename IsVirtual>
   ProposalSet(const std::vector<EncounterProposal>& incoming,
               const std::vector<EncounterProposal>& host_proposals,
@@ -128,17 +106,22 @@ struct CoordinatedEncounterManager::ProposalSet {
     for (const auto* list : {&incoming, &host_proposals}) {
       for (const auto& p : *list) {
         if (is_virtual(p.encounter_type_id))
-          keys.insert({p.host_id, p.invitee_id, p.slot, p.encounter_type_id});
+          keys.emplace_back(encounterKey(p), p.invitee_id);
       }
     }
+    std::sort(keys.begin(), keys.end());
   }
 
   bool hasMutual(const EncounterProposal& prop) const {
-    return keys.count({prop.invitee_id, prop.host_id, prop.slot,
-                       prop.encounter_type_id}) > 0;
+    const std::pair<uint64_t, PersonId> reverse{
+        encounterKey(prop.invitee_id, prop.slot, prop.encounter_type_id),
+        prop.host_id};
+    return std::binary_search(keys.begin(), keys.end(), reverse);
   }
 
-  std::unordered_set<Key, KeyHash> keys;
+  // A proposal is exactly its encounter's key plus its invitee; sorted for
+  // binary_search.
+  std::vector<std::pair<uint64_t, PersonId>> keys;
 };
 
 // Everything generateProposals knows about the host it is on: written by
@@ -507,13 +490,7 @@ void CoordinatedEncounterManager::processProposals(
 EncounterReply CoordinatedEncounterManager::replyForOneProposal(
     const EncounterProposal& prop, int day_type_idx,
     const ProposalSet& proposal_set) {
-  EncounterReply reply;
-  reply.host_id = prop.host_id;
-  reply.invitee_id = prop.invitee_id;
-  reply.venue_id = prop.venue_id;
-  reply.venue_type_id = prop.venue_type_id;
-  reply.slot = prop.slot;
-  reply.encounter_type_id = prop.encounter_type_id;
+  EncounterReply reply{prop, {}};
 
   auto it = world_.person_index.find(prop.invitee_id);
   if (it == world_.person_index.end()) {

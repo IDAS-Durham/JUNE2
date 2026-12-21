@@ -40,14 +40,8 @@ struct EncounterProposal {
   uint8_t encounter_type_id;
 };
 
-struct EncounterReply {
-  PersonId host_id;
-  PersonId invitee_id;
-  VenueId venue_id;
-  int venue_type_id;
-  int slot;
-  uint8_t encounter_type_id;
-
+// A reply is the proposal it answers plus the invitee's answer.
+struct EncounterReply : EncounterProposal {
   ReplyStatus status;
 };
 

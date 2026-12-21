@@ -46,20 +46,17 @@ const char* unpackProposal(const char* ptr, june::EncounterProposal& p) {
   return kProposalWire.unpack(ptr, p);
 }
 
-// kReplyWire covers the plain fields only; status is a ReplyStatus enum,
-// deliberately narrowed to a fixed uint8_t rather than memcpy'd directly, so
-// it stays outside WireRecord and is transcoded manually below.
-constexpr auto kReplyWire = makeWireRecord(
-    &june::EncounterReply::host_id, &june::EncounterReply::invitee_id,
-    &june::EncounterReply::venue_id, &june::EncounterReply::venue_type_id,
-    &june::EncounterReply::slot, &june::EncounterReply::encounter_type_id);
-constexpr int REPLY_WIRE_SIZE = kReplyWire.size() + sizeof(uint8_t);
-// Tripwire: EncounterReply is all-scalar (kReplyWire's fields plus the
-// status enum packed manually below), so sizeof is a proxy for drift. Same
-// caveat as PROPOSAL_WIRE_SIZE's tripwire above.
-static_assert(sizeof(june::EncounterReply) == 24,
-              "EncounterReply size changed - check kReplyWire (+ status_byte) "
-              "covers every field, then update this literal");
+// A reply is its proposal, on the wire as kProposalWire, then status: a
+// ReplyStatus enum, deliberately narrowed to a fixed uint8_t rather than
+// memcpy'd directly, so it stays outside WireRecord and is transcoded
+// manually below.
+constexpr int REPLY_WIRE_SIZE = PROPOSAL_WIRE_SIZE + sizeof(uint8_t);
+// Tripwire: status must be EncounterReply's only field beyond its proposal.
+// Same caveat as PROPOSAL_WIRE_SIZE's tripwire above.
+static_assert(sizeof(june::EncounterReply) ==
+                  sizeof(june::EncounterProposal) + 4,
+              "EncounterReply size changed - check status is its only own "
+              "field, then update this literal");
 
 // home_array_index is never on the wire (local-only; defaults to -1 and
 // stays there after unpack), so it's skipped in this field list.
@@ -107,14 +104,14 @@ constexpr auto kFinalizedWire = makeWireRecord(
 // well-defined pointer subtraction on a real object instead.
 
 char* packReply(char* ptr, const june::EncounterReply& r) {
-  ptr = kReplyWire.pack(ptr, r);
+  ptr = kProposalWire.pack(ptr, r);
   uint8_t status_byte = static_cast<uint8_t>(r.status);
   ptr = packField(ptr, status_byte);
   return ptr;
 }
 
 const char* unpackReply(const char* ptr, june::EncounterReply& r) {
-  ptr = kReplyWire.unpack(ptr, r);
+  ptr = kProposalWire.unpack(ptr, r);
   uint8_t status_byte;
   ptr = unpackField(ptr, status_byte);
   r.status = static_cast<june::ReplyStatus>(status_byte);

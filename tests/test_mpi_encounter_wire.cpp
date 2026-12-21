@@ -247,11 +247,12 @@ auto fieldsOf(const EncounterProposal& proposal) {
                          encounter_type_id);
 }
 
+// A reply is its proposal plus status. Bindings cannot decompose a derived
+// struct, so its own field is named here; the sizeof tripwire beside
+// packReply catches another.
 auto fieldsOf(const EncounterReply& reply) {
-  const auto& [host_id, invitee_id, venue_id, venue_type_id, slot,
-               encounter_type_id, status] = reply;
-  return std::make_tuple(host_id, invitee_id, venue_id, venue_type_id, slot,
-                         encounter_type_id, status);
+  return std::tuple_cat(fieldsOf(static_cast<const EncounterProposal&>(reply)),
+                        std::make_tuple(reply.status));
 }
 
 auto fieldsOf(const CoordinatedEncounter& encounter) {
