@@ -8,7 +8,6 @@
 #include <vector>
 
 #include "core/encounter_plan.h"
-#include "core/selection_criterion.h"
 #include "core/types.h"
 
 namespace june {
@@ -74,12 +73,6 @@ struct CoordinatedEncounterDef {
   // Optional temporary schedule an invitee hops onto on going to the
   // encounter (e.g. an overnight stay). Empty = no hop. The host never hops.
   std::string hop_schedule = "";
-};
-
-// Raw row from a frequency-group CSV, resolved for fast per-person lookup.
-struct FrequencyRow {
-  std::vector<SelectionCriterion> criteria;  // matched against Person
-  double daily_probability = 0.0;            // rate normalized to per-day
 };
 
 // One named frequency domain (e.g. "sexual", "social"). Encounters reference

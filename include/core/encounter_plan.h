@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "core/selection_criterion.h"
 #include "core/types.h"
 
 namespace june {
@@ -78,6 +79,7 @@ struct EncounterType {
   std::optional<VisitHop> visit_hop;
 
   int min_attendees = kDefaultMinAttendees;
+  int priority = 0;  // the def's, for the log; the plan is already ordered
   double acceptance_probability = 1.0;
   ProposalRateSource rate_source = ProposalRateSource::Probability;
   double proposal_probability = 0.0;  // read only for Probability
@@ -91,6 +93,12 @@ struct EncounterType {
   uint64_t participation_rng_key = 0;
 };
 
+// Raw row from a frequency-group CSV, resolved for fast per-person lookup.
+struct FrequencyRow {
+  std::vector<SelectionCriterion> criteria;  // matched against Person
+  double daily_probability = 0.0;            // rate normalized to per-day
+};
+
 // One frequency group. Index = position of the name in sorted order, the
 // order the daily summary prints them in.
 struct PlannedGroup {
@@ -98,6 +106,9 @@ struct PlannedGroup {
   // No csv: the group rolls nothing and only enforces the shared budget.
   bool budget_only = false;
   uint64_t rng_key = 0;  // hash_name(name): keys the daily budget roll
+  // The csv rows, filters resolved against the world; first match wins.
+  // Empty for a budget-only group.
+  std::vector<FrequencyRow> rows;
 };
 
 // Every switched-on encounter type in priority order, and the one way to look

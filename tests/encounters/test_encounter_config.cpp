@@ -2,6 +2,8 @@
 // stops the run at start-up rather than misbehaving mid-run.
 
 #include <algorithm>
+#include <iostream>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -24,6 +26,77 @@ EncounterTestWorld fourPersonWorld() {
   EncounterWorldOptions options;
   options.people = 4;
   return buildEncounterWorld(options);
+}
+
+// Four people and one def per rate source, listed out of priority order:
+//   alpha  proposal_probability, every scalar off its default
+//   beta   csv group "G"
+//   gamma  participation, budget-only group "B", hop schedule "sleepover"
+//   delta  switched off
+// Resolved against a schedule config of "regular" (index 0) and the
+// temporary "sleepover" (index 1, three slots, returning to "regular").
+EncounterTestWorld mixedPlanWorld() {
+  auto tw = fourPersonWorld();
+  auto& ce = tw.config.coordinated_encounters;
+  installFrequencyGroup(tw, "G", 0.5);
+  FrequencyGroup budget;
+  budget.name = "B";
+  budget.budget_only = true;
+  ce.frequency_groups["B"] = budget;
+
+  const CoordinatedEncounterDef base = ce.encounters[0];
+  CoordinatedEncounterDef alpha = base;
+  alpha.name = "alpha";
+  alpha.priority = 1;
+  alpha.proposal_probability = 0.25;
+  alpha.acceptance_probability = 0.5;
+  alpha.min_attendees = 3;
+  alpha.invite_distribution = {DistributionType::POISSON, 2.0, 0.5, 1};
+  alpha.daily_max_distribution = {DistributionType::FIXED, 1.0, 0.5, 2};
+  CoordinatedEncounterDef beta = base;
+  beta.name = "beta";
+  beta.priority = 2;
+  beta.proposal_probability.reset();
+  beta.frequency_group = "G";
+  CoordinatedEncounterDef gamma = base;
+  gamma.name = "gamma";
+  gamma.priority = 3;
+  gamma.proposal_probability.reset();
+  gamma.rate_from_participation = true;
+  gamma.frequency_group = "B";
+  gamma.hop_schedule = "sleepover";
+  CoordinatedEncounterDef delta = base;
+  delta.name = "delta";
+  delta.priority = 4;
+  delta.enabled = false;
+  ce.encounters = {delta, gamma, alpha, beta};
+
+  ScheduleType regular;
+  regular.name = "regular";
+  ScheduleType sleepover;
+  sleepover.name = "sleepover";
+  sleepover.is_temporary = true;
+  sleepover.flat_slots = {TimeSlot{}, TimeSlot{}, TimeSlot{}};
+  sleepover.return_schedule_idx = 0;
+  tw.config.schedule.schedule_types = {regular, sleepover};
+  ce.resolve(tw.world, tw.config.contact_matrices, tw.config.schedule);
+  return tw;
+}
+
+// What the manager prints on construction at this rank, with std::cout at
+// its default format so earlier tests cannot leak a precision in.
+std::string constructionLog(const EncounterTestWorld& tw, int mpi_rank) {
+  std::ostringstream captured;
+  std::ios saved_format(nullptr);
+  saved_format.copyfmt(std::cout);
+  std::cout.copyfmt(std::ios(nullptr));
+  std::streambuf* original = std::cout.rdbuf(captured.rdbuf());
+  {
+    CoordinatedEncounterManager cem(tw.world, tw.config, mpi_rank);
+  }
+  std::cout.rdbuf(original);
+  std::cout.copyfmt(saved_format);
+  return captured.str();
 }
 
 }  // namespace
@@ -139,6 +212,31 @@ TEST_CASE("config: a def built in code meets the same rules as a loaded one") {
   SUBCASE("an out-of-range invite_distribution") {
     def.invite_distribution = {DistributionType::BINOMIAL, 1.0, 1.5, 1};
     refuses("p must be in [0, 1]");
+  }
+}
+
+TEST_CASE("config: min_attendees below 1 is refused, switched on or off") {
+  auto tw = fourPersonWorld();
+  auto& ce = tw.config.coordinated_encounters;
+  auto& def = ce.encounters[0];
+
+  for (int below_one : {0, -1}) {
+    for (bool enabled : {true, false}) {
+      INFO("min_attendees=" << below_one << " enabled=" << enabled);
+      ce.enabled = enabled;
+      def.min_attendees = below_one;
+      CHECK_THROWS_WITH_AS(
+          tw.config.resolve(tw.world),
+          ("coordinated encounter 'social': min_attendees " +
+           std::to_string(below_one) + " is below 1")
+              .c_str(),
+          std::runtime_error);
+    }
+  }
+  for (int allowed : {1, 2}) {
+    INFO("min_attendees=" << allowed);
+    def.min_attendees = allowed;
+    CHECK_NOTHROW(tw.config.resolve(tw.world));
   }
 }
 
@@ -345,5 +443,99 @@ TEST_CASE("config: a day type offering the trigger needs a participation row") {
     def.proposal_probability = 0.5;
     tw.config.schedule.schedule_types = {sched};
     CHECK_NOTHROW(tw.config.resolve(tw.world));
+  }
+}
+
+// ---- What the plan holds ----
+
+TEST_CASE("config: the plan holds each type and group resolved") {
+  auto tw = mixedPlanWorld();
+  const EncounterPlan& plan = tw.config.coordinated_encounters.plan();
+
+  REQUIRE(plan.groups().size() == 2);
+  CHECK(plan.groups()[0].name == "B");
+  CHECK(plan.groups()[0].budget_only);
+  CHECK(plan.groups()[0].rng_key == hash_name("B"));
+  CHECK(plan.groups()[0].rows.empty());
+  CHECK(plan.groups()[1].name == "G");
+  CHECK_FALSE(plan.groups()[1].budget_only);
+  CHECK(plan.groups()[1].rng_key == hash_name("G"));
+  REQUIRE(plan.groups()[1].rows.size() == 1);
+  CHECK(plan.groups()[1].rows[0].daily_probability == 0.5);
+  CHECK(plan.groups()[1].rows[0].criteria.empty());
+
+  REQUIRE(plan.types().size() == 3);
+  const EncounterType& alpha = plan.types()[0];
+  const EncounterType& beta = plan.types()[1];
+  const EncounterType& gamma = plan.types()[2];
+
+  CHECK(alpha.name == "alpha");
+  CHECK(alpha.type_id == tw.world.getEncounterTypeIndex("alpha"));
+  CHECK(alpha.network_idx == tw.world.getNetworkTypeIndex("friendships"));
+  CHECK_FALSE(alpha.is_virtual);
+  CHECK(alpha.virtual_matrix_name.empty());
+  CHECK(alpha.venue_type_ids == std::vector<int>{kEncounterVenueTypeId});
+  CHECK(alpha.trigger_mask == (ActivityMask(1) << 2));
+  CHECK(alpha.trigger_activity_indices == std::vector<int16_t>{2});
+  CHECK_FALSE(alpha.visit_hop.has_value());
+  CHECK(alpha.min_attendees == 3);
+  CHECK(alpha.priority == 1);
+  CHECK(alpha.acceptance_probability == 0.5);
+  CHECK(alpha.rate_source == ProposalRateSource::Probability);
+  CHECK(alpha.proposal_probability == 0.25);
+  CHECK(alpha.invite_distribution.type == DistributionType::POISSON);
+  CHECK(alpha.invite_distribution.mean == 2.0);
+  CHECK(alpha.daily_max_distribution.type == DistributionType::FIXED);
+  CHECK(alpha.daily_max_distribution.count == 2);
+  CHECK(alpha.group == -1);
+  CHECK(alpha.rng_stream == 0);
+  CHECK(alpha.participation_rng_key == 0);
+
+  CHECK(beta.name == "beta");
+  CHECK(beta.rate_source == ProposalRateSource::FrequencyGroup);
+  CHECK(beta.proposal_probability == 0.0);
+  CHECK(beta.min_attendees == kDefaultMinAttendees);
+  CHECK(beta.priority == 2);
+  CHECK(beta.group == 1);
+  CHECK(beta.rng_stream == 1);
+  CHECK(beta.participation_rng_key == 0);
+  CHECK_FALSE(beta.visit_hop.has_value());
+
+  CHECK(gamma.name == "gamma");
+  CHECK(gamma.rate_source == ProposalRateSource::Participation);
+  CHECK(gamma.priority == 3);
+  CHECK(gamma.group == 0);
+  CHECK(gamma.rng_stream == 2);
+  CHECK(gamma.participation_rng_key == hash_name("participation:gamma"));
+  REQUIRE(gamma.visit_hop.has_value());
+  CHECK(gamma.visit_hop->schedule_idx == 1);
+  CHECK(gamma.visit_hop->return_schedule_idx == 0);
+  CHECK(gamma.visit_hop->trigger_activity_idx == 2);
+  CHECK(gamma.visit_hop->trip_length == 3);
+
+  const int delta_id = tw.world.getEncounterTypeIndex("delta");
+  REQUIRE(delta_id >= 0);
+  CHECK(plan.find(static_cast<uint8_t>(delta_id)) == nullptr);
+  CHECK(plan.isVisitSchedule(1));
+  CHECK_FALSE(plan.isVisitSchedule(0));
+}
+
+// ---- Startup log ----
+
+TEST_CASE("config: the manager logs each running type once, on rank 0") {
+  auto tw = mixedPlanWorld();
+
+  SUBCASE("rank 0: one line per type in priority order, none for delta") {
+    CHECK(constructionLog(tw, 0) ==
+          "[CoordEnc] 'alpha' rate=proposal_probability=0.25  accept=0.5  "
+          "priority=1  network='friendships'\n"
+          "[CoordEnc] 'beta' rate=frequency_group('G')  accept=1  "
+          "priority=2  network='friendships'\n"
+          "[CoordEnc] 'gamma' rate=participation('leisure')  "
+          "budget=frequency_group('B')  accept=1  priority=3  "
+          "network='friendships'\n");
+  }
+  SUBCASE("any other rank prints nothing") {
+    CHECK(constructionLog(tw, 1).empty());
   }
 }

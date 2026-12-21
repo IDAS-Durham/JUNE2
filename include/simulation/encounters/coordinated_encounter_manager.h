@@ -77,7 +77,6 @@ class CoordinatedEncounterManager {
 
   // Per-run state of one plan group (same index as EncounterPlan::groups()).
   struct GroupRows {
-    const FrequencyGroup* group = nullptr;
     // First CSV row each person (by person_idx) matches, kNoRow if none,
     // worked out at construction. The rows may only read what stays fixed
     // over a run (resolve refuses days_since_recovery), so the match is kept;
@@ -97,7 +96,8 @@ class CoordinatedEncounterManager {
   enum class GroupToday : uint8_t { Unrolled, Miss, Available, Spent };
 
   const WorldState& world_;
-  const Config& config_;
+  uint64_t random_seed_;
+  const ScheduleConfig& schedule_;  // trip lengths of hop schedules
   int mpi_rank_;
 
   // --- built once, in the constructor ---
@@ -121,8 +121,7 @@ class CoordinatedEncounterManager {
 
   // Logs every def that runs, one line each; rank 0, at construction.
   void logEncounterConfig() const;
-  void logEncounterConfig(const CoordinatedEncounterDef& enc_def,
-                          const EncounterType& type) const;
+  void logEncounterConfig(const EncounterType& type) const;
 
   // The (person, group) daily gate. Rolls the budget on the person's first
   // encounter in the group today (a group-keyed stream, independent of def

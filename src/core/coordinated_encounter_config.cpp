@@ -140,6 +140,11 @@ void checkDefs(
     checkDistribution(enc.invite_distribution, enc.name);
     rateSourceOf(enc, frequency_groups);
     checkDistribution(enc.daily_max_distribution, enc.name);
+    if (enc.min_attendees < 1)
+      throw std::runtime_error("coordinated encounter '" + enc.name +
+                               "': min_attendees " +
+                               std::to_string(enc.min_attendees) +
+                               " is below 1");
     if (!seen_names.insert(enc.name).second)
       throw std::runtime_error("duplicate coordinated encounter name '" +
                                enc.name + "'");
@@ -183,22 +188,34 @@ void checkParticipationRows(const CoordinatedEncounterDef& enc,
   }
 }
 
-// A hop_schedule that cannot be hopped onto would leave invitees at home after
-// the visit, silently, so it stops the load. (A temporary schedule with no
-// flat_slots is already rejected when schedules resolve.)
-void checkHopSchedule(const CoordinatedEncounterDef& enc,
-                      const ScheduleConfig& schedule) {
-  if (enc.hop_schedule.empty()) return;
+// The trip a def's invitees take: its hop_schedule resolved to a temporary
+// schedule. A hop_schedule that cannot be hopped onto would leave invitees at
+// home after the visit, silently, so it stops the load. (A temporary schedule
+// with no flat_slots is already rejected when schedules resolve.)
+std::optional<VisitHop> visitHopOf(
+    const CoordinatedEncounterDef& enc,
+    const std::vector<int16_t>& trigger_activity_indices,
+    const ScheduleConfig& schedule) {
+  if (enc.hop_schedule.empty()) return std::nullopt;
   const std::string where = "coordinated_encounters.yaml: encounter '" +
                             enc.name + "' hop_schedule '" + enc.hop_schedule +
                             "'";
-  auto type = std::find_if(
+  const auto found = std::find_if(
       schedule.schedule_types.begin(), schedule.schedule_types.end(),
       [&](const ScheduleType& t) { return t.name == enc.hop_schedule; });
-  if (type == schedule.schedule_types.end())
+  if (found == schedule.schedule_types.end())
     throw std::runtime_error(where + " is not a schedule type");
-  if (!type->is_temporary)
+  if (!found->is_temporary)
     throw std::runtime_error(where + " is not a temporary schedule");
+  VisitHop hop;
+  hop.schedule_idx =
+      static_cast<int16_t>(found - schedule.schedule_types.begin());
+  hop.return_schedule_idx = found->return_schedule_idx;
+  hop.trigger_activity_idx = trigger_activity_indices.empty()
+                                 ? int16_t{-1}
+                                 : trigger_activity_indices.front();
+  hop.trip_length = schedule.tripLength(hop.schedule_idx);
+  return hop;
 }
 
 // A day's slots must fit one 64-bit SlotMask. Only an encounter that runs needs
@@ -219,6 +236,172 @@ void checkSlotsPerDay(const CoordinatedEncounterConfig& config,
   }
 }
 
+// Every def's name joins the registry, even with encounters off: a follow
+// rule's encounter_type may name one, and follows run either way. In
+// priority order, as a new name's position is its type id in the output.
+void registerTypeNames(
+    WorldState& world,
+    const std::vector<const CoordinatedEncounterDef*>& ordered_defs) {
+  for (const CoordinatedEncounterDef* def : ordered_defs) {
+    if (std::find(world.encounter_type_names.begin(),
+                  world.encounter_type_names.end(),
+                  def->name) == world.encounter_type_names.end()) {
+      world.encounter_type_names.push_back(def->name);
+    }
+  }
+}
+
+// Frequency-group CSVs are read before the world exists, so their filter
+// rows are checked here. Sorted, so the first error reported is the same
+// on every build; the plan numbers groups in this order. A person's
+// matching row is worked out once and kept (CoordinatedEncounterManager),
+// so a filter whose answer changes with the day is refused.
+std::vector<PlannedGroup> planGroups(
+    std::unordered_map<std::string, FrequencyGroup>& frequency_groups,
+    const WorldState& world) {
+  std::vector<PlannedGroup> groups;
+  for (const auto& [name, group] : frequency_groups)
+    groups.push_back({name, group.budget_only, hash_name(name)});
+  std::sort(groups.begin(), groups.end(),
+            [](const PlannedGroup& a, const PlannedGroup& b) {
+              return a.name < b.name;
+            });
+  for (PlannedGroup& planned : groups) {
+    std::vector<FrequencyRow>& rows = frequency_groups.at(planned.name).rows;
+    int row_num = 0;
+    for (FrequencyRow& row : rows) {
+      ++row_num;
+      for (SelectionCriterion& c : row.criteria) {
+        c.resolveFixedOrThrow(world, "frequency_group '" + planned.name +
+                                         "' row " + std::to_string(row_num));
+      }
+    }
+    planned.rows = rows;
+  }
+  return groups;
+}
+
+// registerTypeNames put the name in the registry, so the only way this
+// lookup can fail is the registry outgrowing the uint8_t id: 255 is
+// kDefaultEncounterTypeId and kUnknownVenueTypeId, so an index at or past
+// it would alias onto "no encounter type" and silently lose the def its
+// trigger activities, its min_attendees and its contact matrix.
+uint8_t typeIdOf(const CoordinatedEncounterDef& enc, const WorldState& world) {
+  const int encounter_type_index = world.getEncounterTypeIndex(enc.name);
+  if (encounter_type_index < 0 || encounter_type_index >= 255) {
+    throw std::runtime_error(
+        "coordinated encounters: encounter type '" + enc.name +
+        "' resolved to index " + std::to_string(encounter_type_index) +
+        "; the encounter type registry holds " +
+        std::to_string(world.encounter_type_names.size()) +
+        " names and is capped at 255");
+  }
+  return static_cast<uint8_t>(encounter_type_index);
+}
+
+std::string whereIn(const CoordinatedEncounterDef& enc) {
+  return "coordinated_encounters.yaml: encounter '" + enc.name + "' ";
+}
+
+// trigger_slots as activity indices, in order, and as a mask.
+void resolveTriggers(const CoordinatedEncounterDef& enc,
+                     const WorldState& world, EncounterType& type) {
+  for (const auto& slot_name : enc.trigger_slots) {
+    const int activity = world.getActivityIndex(slot_name);
+    if (activity < 0) {
+      throw std::runtime_error(
+          whereIn(enc) + "trigger_slots names '" + slot_name +
+          "', which is not an activity in this world. Activities: " +
+          listNames(world.activity_names));
+    }
+    type.trigger_mask |= ActivityMask(1) << activity;
+    type.trigger_activity_indices.push_back(static_cast<int16_t>(activity));
+  }
+}
+
+// allowed_venues as venue type ids, in config order. Every name must exist;
+// a virtual encounter keeps none, as it meets at no venue.
+std::vector<int> venueTypeIds(const CoordinatedEncounterDef& enc,
+                              const WorldState& world) {
+  std::vector<int> venue_type_ids;
+  for (const auto& vname : enc.allowed_venues) {
+    const int venue_type = world.getVenueTypeIndex(vname);
+    if (venue_type < 0) {
+      throw std::runtime_error(
+          whereIn(enc) + "allowed_venues names '" + vname +
+          "', which is not a venue type in this world. Venue types: " +
+          listNames(world.venue_type_names));
+    }
+    if (!enc.is_virtual) venue_type_ids.push_back(venue_type);
+  }
+  return venue_type_ids;
+}
+
+// Looked up from the static network registry.
+int networkIndexOf(const CoordinatedEncounterDef& enc,
+                   const WorldState& world) {
+  const int network_idx = world.getNetworkTypeIndex(enc.network);
+  if (network_idx < 0) {
+    throw std::runtime_error(whereIn(enc) + "network '" + enc.network +
+                             "' is not a network in this world. Networks: " +
+                             listNames(world.network_names));
+  }
+  return network_idx;
+}
+
+// The matrix a virtual encounter mixes under: its virtual_contact_matrix,
+// else its own name. One that names no matrix is a config error. Empty for a
+// physical encounter.
+std::string virtualMatrixOf(const CoordinatedEncounterDef& enc,
+                            const ContactMatrixConfig& contact_matrices) {
+  if (!enc.is_virtual) return "";
+  if (enc.virtual_contact_matrix.empty()) return enc.name;
+  if (!contact_matrices.hasMatrixNamed(enc.virtual_contact_matrix)) {
+    throw std::runtime_error("coordinated encounter '" + enc.name +
+                             "': virtual_contact_matrix '" +
+                             enc.virtual_contact_matrix +
+                             "' names no contact matrix");
+  }
+  return enc.virtual_contact_matrix;
+}
+
+// One def, every name it uses turned into an index. rng_stream is left to
+// the caller, which numbers the switched-on types.
+EncounterType resolveType(
+    const CoordinatedEncounterDef& enc, const WorldState& world,
+    const std::vector<PlannedGroup>& groups,
+    const std::unordered_map<std::string, FrequencyGroup>& frequency_groups,
+    const ContactMatrixConfig& contact_matrices,
+    const ScheduleConfig& schedule) {
+  EncounterType type;
+  type.name = enc.name;
+  type.type_id = typeIdOf(enc, world);
+  resolveTriggers(enc, world, type);
+
+  type.rate_source = rateSourceOf(enc, frequency_groups);
+  type.proposal_probability = enc.proposal_probability.value_or(0.0);
+  if (type.rate_source == ProposalRateSource::Participation)
+    type.participation_rng_key = hash_name("participation:" + enc.name);
+  type.acceptance_probability = enc.acceptance_probability;
+  type.min_attendees = enc.min_attendees;
+  type.priority = enc.priority;
+  type.invite_distribution = enc.invite_distribution;
+  type.daily_max_distribution = enc.daily_max_distribution;
+  if (enc.frequency_group.has_value()) {
+    for (size_t g = 0; g < groups.size(); ++g)
+      if (groups[g].name == *enc.frequency_group)
+        type.group = static_cast<int>(g);
+  }
+
+  type.visit_hop = visitHopOf(enc, type.trigger_activity_indices, schedule);
+  checkParticipationRows(enc, type, schedule);
+  type.venue_type_ids = venueTypeIds(enc, world);
+  type.network_idx = networkIndexOf(enc, world);
+  type.is_virtual = enc.is_virtual;
+  type.virtual_matrix_name = virtualMatrixOf(enc, contact_matrices);
+  return type;
+}
+
 }  // namespace
 
 void CoordinatedEncounterConfig::resolve(
@@ -228,149 +411,23 @@ void CoordinatedEncounterConfig::resolve(
   const std::vector<const CoordinatedEncounterDef*> ordered_defs =
       inPriorityOrder(encounters);
   checkDefs(ordered_defs, frequency_groups);
-  // Every def's name joins the registry, even with encounters off: a follow
-  // rule's encounter_type may name one, and follows run either way. In
-  // priority order, as a new name's position is its type id in the output.
-  for (const CoordinatedEncounterDef* def : ordered_defs) {
-    if (std::find(world.encounter_type_names.begin(),
-                  world.encounter_type_names.end(),
-                  def->name) == world.encounter_type_names.end()) {
-      world.encounter_type_names.push_back(def->name);
-    }
-  }
+  registerTypeNames(world, ordered_defs);
   if (!enabled) return;
   checkSlotsPerDay(*this, schedule);
-
-  // Frequency-group CSVs are read before the world exists, so their filter
-  // rows are checked here. Sorted, so the first error reported is the same
-  // on every build; the plan numbers groups in this order. A person's
-  // matching row is worked out once and kept (CoordinatedEncounterManager),
-  // so a filter whose answer changes with the day is refused.
-  std::vector<PlannedGroup> groups;
-  for (const auto& [name, group] : frequency_groups)
-    groups.push_back({name, group.budget_only, hash_name(name)});
-  std::sort(groups.begin(), groups.end(),
-            [](const PlannedGroup& a, const PlannedGroup& b) {
-              return a.name < b.name;
-            });
-  for (const PlannedGroup& planned : groups) {
-    int row_num = 0;
-    for (FrequencyRow& row : frequency_groups.at(planned.name).rows) {
-      ++row_num;
-      for (SelectionCriterion& c : row.criteria) {
-        c.resolveFixedOrThrow(world, "frequency_group '" + planned.name +
-                                         "' row " + std::to_string(row_num));
-      }
-    }
-  }
-  auto groupIndex = [&](const std::string& name) {
-    for (size_t g = 0; g < groups.size(); ++g)
-      if (groups[g].name == name) return static_cast<int>(g);
-    return -1;
-  };
+  std::vector<PlannedGroup> groups = planGroups(frequency_groups, world);
 
   std::vector<EncounterType> types;
   std::vector<int16_t> switched_off_visit_schedules;
   std::vector<VirtualEncounterMatrix> switched_off_virtual_matrices;
   uint64_t rng_stream = 0;
   for (const CoordinatedEncounterDef* def : ordered_defs) {
-    const CoordinatedEncounterDef& enc = *def;
-    EncounterType type;
-    type.name = enc.name;
-
-    // The loop above put the name in the registry, so the only way this
-    // lookup can fail is the registry outgrowing the uint8_t id: 255 is
-    // kDefaultEncounterTypeId and kUnknownVenueTypeId, so an index at or past
-    // it would alias onto "no encounter type" and silently lose the def its
-    // trigger activities, its min_attendees and its contact matrix.
-    const int encounter_type_index = world.getEncounterTypeIndex(enc.name);
-    if (encounter_type_index < 0 || encounter_type_index >= 255) {
-      throw std::runtime_error(
-          "coordinated encounters: encounter type '" + enc.name +
-          "' resolved to index " + std::to_string(encounter_type_index) +
-          "; the encounter type registry holds " +
-          std::to_string(world.encounter_type_names.size()) +
-          " names and is capped at 255");
-    }
-    type.type_id = static_cast<uint8_t>(encounter_type_index);
-    const std::string where =
-        "coordinated_encounters.yaml: encounter '" + enc.name + "' ";
-
-    for (const auto& slot_name : enc.trigger_slots) {
-      const int activity = world.getActivityIndex(slot_name);
-      if (activity < 0) {
-        throw std::runtime_error(
-            where + "trigger_slots names '" + slot_name +
-            "', which is not an activity in this world. Activities: " +
-            listNames(world.activity_names));
-      }
-      type.trigger_mask |= ActivityMask(1) << activity;
-      type.trigger_activity_indices.push_back(static_cast<int16_t>(activity));
-    }
-
-    type.rate_source = rateSourceOf(enc, frequency_groups);
-    type.proposal_probability = enc.proposal_probability.value_or(0.0);
-    if (type.rate_source == ProposalRateSource::Participation)
-      type.participation_rng_key = hash_name("participation:" + enc.name);
-    type.acceptance_probability = enc.acceptance_probability;
-    type.min_attendees = enc.min_attendees;
-    type.invite_distribution = enc.invite_distribution;
-    type.daily_max_distribution = enc.daily_max_distribution;
-    if (enc.frequency_group.has_value())
-      type.group = groupIndex(*enc.frequency_group);
-    if (enc.enabled) type.rng_stream = rng_stream++;
-
-    checkHopSchedule(enc, schedule);
-    checkParticipationRows(enc, type, schedule);
-    for (size_t i = 0; i < schedule.schedule_types.size(); ++i) {
-      if (schedule.schedule_types[i].name != enc.hop_schedule) continue;
-      VisitHop hop;
-      hop.schedule_idx = static_cast<int16_t>(i);
-      hop.return_schedule_idx = schedule.schedule_types[i].return_schedule_idx;
-      hop.trigger_activity_idx = type.trigger_activity_indices.empty()
-                                     ? int16_t{-1}
-                                     : type.trigger_activity_indices.front();
-      hop.trip_length = schedule.tripLength(hop.schedule_idx);
-      type.visit_hop = hop;
-    }
-
-    for (const auto& vname : enc.allowed_venues) {
-      const int venue_type = world.getVenueTypeIndex(vname);
-      if (venue_type < 0) {
-        throw std::runtime_error(
-            where + "allowed_venues names '" + vname +
-            "', which is not a venue type in this world. Venue types: " +
-            listNames(world.venue_type_names));
-      }
-      if (!enc.is_virtual) type.venue_type_ids.push_back(venue_type);
-    }
-
-    // Network resolution: looked up from the static network registry.
-    type.network_idx = world.getNetworkTypeIndex(enc.network);
-    if (type.network_idx < 0) {
-      throw std::runtime_error(where + "network '" + enc.network +
-                               "' is not a network in this world. Networks: " +
-                               listNames(world.network_names));
-    }
-
-    // A virtual_contact_matrix that names no matrix is a config error.
-    type.is_virtual = enc.is_virtual;
-    if (enc.is_virtual) {
-      type.virtual_matrix_name = enc.virtual_contact_matrix.empty()
-                                     ? enc.name
-                                     : enc.virtual_contact_matrix;
-      if (!enc.virtual_contact_matrix.empty() &&
-          !contact_matrices.hasMatrixNamed(enc.virtual_contact_matrix)) {
-        throw std::runtime_error("coordinated encounter '" + enc.name +
-                                 "': virtual_contact_matrix '" +
-                                 enc.virtual_contact_matrix +
-                                 "' names no contact matrix");
-      }
-    }
+    EncounterType type = resolveType(*def, world, groups, frequency_groups,
+                                     contact_matrices, schedule);
     // A switched-off def is checked like any other but stays out of the
     // plan, so nothing downstream filters on it. Its hop schedule still
     // counts as a visit: a resumed checkpoint may hold someone mid-trip.
-    if (enc.enabled) {
+    if (def->enabled) {
+      type.rng_stream = rng_stream++;
       types.push_back(std::move(type));
     } else {
       if (type.visit_hop)

@@ -7,7 +7,6 @@
 #include <random>
 #include <unordered_set>
 
-#include "loaders/config_loader.h"
 #include "simulation/encounters/visit_hop.h"
 #include "utils/filtering.h"
 
@@ -61,9 +60,9 @@ uint64_t slotRange(int first, int count) {
 // Returns the row's position, or `no_row` if none matches (person not
 // eligible for this group).
 uint32_t firstMatchingRow(const Person& person, const WorldState& world,
-                          const FrequencyGroup& fg, uint32_t no_row) {
-  for (size_t r = 0; r < fg.rows.size(); ++r) {
-    if (filtering::matchesCriteria(person, &world, fg.rows[r].criteria))
+                          const PlannedGroup& group, uint32_t no_row) {
+  for (size_t r = 0; r < group.rows.size(); ++r) {
+    if (filtering::matchesCriteria(person, &world, group.rows[r].criteria))
       return static_cast<uint32_t>(r);
   }
   return no_row;
@@ -122,13 +121,11 @@ struct CoordinatedEncounterManager::ProposalSet {
 CoordinatedEncounterManager::CoordinatedEncounterManager(
     const WorldState& world, const Config& config, int mpi_rank)
     : world_(world),
-      config_(config),
+      random_seed_(config.simulation.random_seed),
+      schedule_(config.schedule),
       mpi_rank_(mpi_rank),
       plan_(config.coordinated_encounters.plan()) {
   groups_.resize(plan_.groups().size());
-  for (size_t g = 0; g < groups_.size(); ++g)
-    groups_[g].group = &config.coordinated_encounters.frequency_groups.at(
-        plan_.groups()[g].name);
   std::vector<bool> used(groups_.size(), false);
   for (const EncounterType& type : plan_.types())
     if (type.group >= 0) used[type.group] = true;
@@ -136,12 +133,13 @@ CoordinatedEncounterManager::CoordinatedEncounterManager(
   // fixed once loaded (a restore maps onto it by id), so each person's
   // match is worked out once, here.
   for (size_t g = 0; g < groups_.size(); ++g) {
+    const PlannedGroup& planned = plan_.groups()[g];
     GroupRows& rows = groups_[g];
-    if (!used[g] || rows.group->rows.empty()) continue;
+    if (!used[g] || planned.rows.empty()) continue;
     rows.row_by_person.reserve(world_.people.size());
     for (const Person& person : world_.people)
       rows.row_by_person.push_back(
-          firstMatchingRow(person, world_, *rows.group, kNoRow));
+          firstMatchingRow(person, world_, planned, kNoRow));
   }
   group_today_.assign(groups_.size(), GroupToday::Unrolled);
   if (mpi_rank_ == 0) logEncounterConfig();
@@ -188,14 +186,14 @@ bool CoordinatedEncounterManager::isFrequencyGroupBudgetAvailable(
     GroupRows& g = groups_[group];
     const PlannedGroup& planned = plan_.groups()[group];
     double daily_p = 0.0;
-    if (!g.group->rows.empty()) {
+    if (!planned.rows.empty()) {
       const uint32_t row = g.row_by_person[person_idx];
-      if (row != kNoRow) daily_p = g.group->rows[row].daily_probability;
+      if (row != kNoRow) daily_p = planned.rows[row].daily_probability;
     }
     // Budget-only: nothing to roll; only the spent check below applies.
     bool hit = planned.budget_only;
     if (!planned.budget_only) {
-      SplitMix64 fg_gen(mix_seed(config_.simulation.random_seed, person.id,
+      SplitMix64 fg_gen(mix_seed(random_seed_, person.id,
                                  current_day, planned.rng_key));
       hit = (daily_p > 0.0) && (uniform01(fg_gen) < daily_p);
     }
@@ -211,7 +209,7 @@ bool CoordinatedEncounterManager::isFrequencyGroupBudgetAvailable(
 int CoordinatedEncounterManager::visitSlotsLeft(const Person& person) const {
   if (!encounters::onVisit(plan_, person)) return 0;
   const ScheduleHop& hop = person.schedule_hop;
-  return hop.slotsLeft(config_.schedule.tripLength(hop.hopped_schedule_id));
+  return hop.slotsLeft(schedule_.tripLength(hop.hopped_schedule_id));
 }
 
 bool CoordinatedEncounterManager::rollParticipationRate(
@@ -223,7 +221,7 @@ bool CoordinatedEncounterManager::rollParticipationRate(
   const double rate = rates[day_type_idx][act_idx];
   // Own name-keyed stream: independent of def order and of the
   // per-encounter stream the slot loop draws from.
-  SplitMix64 participation_gen(mix_seed(config_.simulation.random_seed,
+  SplitMix64 participation_gen(mix_seed(random_seed_,
                                         person.id, current_day,
                                         type.participation_rng_key));
   return rate > 0.0 && uniform01(participation_gen) < rate;
@@ -231,42 +229,37 @@ bool CoordinatedEncounterManager::rollParticipationRate(
 
 void CoordinatedEncounterManager::logEncounterConfig() const {
   // One line per type, in priority order, at construction so a resumed run
-  // prints it too. Names are unique, so the name finds the def.
-  const auto& defs = config_.coordinated_encounters.encounters;
-  for (const EncounterType& type : plan_.types()) {
-    const auto def = std::find_if(
-        defs.begin(), defs.end(),
-        [&](const CoordinatedEncounterDef& d) { return d.name == type.name; });
-    logEncounterConfig(*def, type);
-  }
+  // prints it too.
+  for (const EncounterType& type : plan_.types()) logEncounterConfig(type);
 }
 
 void CoordinatedEncounterManager::logEncounterConfig(
-    const CoordinatedEncounterDef& enc_def, const EncounterType& type) const {
+    const EncounterType& type) const {
   // One-line config dump. Shows the rate source and the resolved acceptance
   // value, so silent defaults (acceptance_probability omitted -> 1.0) are
   // visible in the log rather than invisible.
-  const bool budget_only =
-      type.group >= 0 && plan_.groups()[type.group].budget_only;
-  std::cout << "[CoordEnc] '" << enc_def.name << "' rate=";
+  // Names come from the registries the plan's indices point into.
+  const PlannedGroup* group =
+      type.group >= 0 ? &plan_.groups()[type.group] : nullptr;
+  std::cout << "[CoordEnc] '" << type.name << "' rate=";
   switch (type.rate_source) {
     case ProposalRateSource::Participation:
-      std::cout << "participation('" << enc_def.trigger_slots.front() << "')";
+      std::cout << "participation('"
+                << world_.activity_names[type.trigger_activity_indices.front()]
+                << "')";
       break;
     case ProposalRateSource::FrequencyGroup:
-      std::cout << "frequency_group('" << *enc_def.frequency_group << "')";
+      std::cout << "frequency_group('" << group->name << "')";
       break;
     case ProposalRateSource::Probability:
-      std::cout << "proposal_probability=" << *enc_def.proposal_probability;
+      std::cout << "proposal_probability=" << type.proposal_probability;
       break;
   }
-  if (budget_only) {
-    std::cout << "  budget=frequency_group('" << *enc_def.frequency_group
-              << "')";
-  }
-  std::cout << "  accept=" << enc_def.acceptance_probability
-            << "  priority=" << enc_def.priority << "  network='"
-            << enc_def.network << "'";
+  if (group != nullptr && group->budget_only)
+    std::cout << "  budget=frequency_group('" << group->name << "')";
+  std::cout << "  accept=" << type.acceptance_probability
+            << "  priority=" << type.priority << "  network='"
+            << world_.network_names[type.network_idx] << "'";
   std::cout << std::endl;
 }
 
@@ -421,7 +414,7 @@ void CoordinatedEncounterManager::proposeForOnePersonOneEncounter(
     int current_day, int day_type_idx, SlotMask& host_slots,
     std::vector<EncounterProposal>& out_proposals) {
   // Per-person deterministic RNG for MPI reproducibility
-  SplitMix64 gen(mix_seed(config_.simulation.random_seed, person.id,
+  SplitMix64 gen(mix_seed(random_seed_, person.id,
                           current_day, type.rng_stream));
 
   // If this encounter is part of a frequency_group, resolve today's
@@ -480,7 +473,7 @@ void CoordinatedEncounterManager::processProposals(
     const std::vector<EncounterProposal>& host_proposals,
     std::vector<EncounterReply>& out_replies, int day_type_idx) {
   std::vector<EncounterProposal> sorted_proposals =
-      buildSortedProposals(in_proposals, config_.simulation.random_seed);
+      buildSortedProposals(in_proposals, random_seed_);
   const ProposalSet proposal_set(
       sorted_proposals, host_proposals,
       [this](uint8_t type_id) { return plan_.find(type_id)->is_virtual; });
@@ -544,7 +537,7 @@ EncounterReply CoordinatedEncounterManager::replyForOneProposal(
 
   // Per-invitee deterministic RNG (no mpi_rank): each invitee of one
   // encounter gets an independent draw.
-  SplitMix64 gen(mix_seed(config_.simulation.random_seed, encounterKey(prop),
+  SplitMix64 gen(mix_seed(random_seed_, encounterKey(prop),
                           prop.invitee_id, 0xACCE97ULL));
   if (uniform01(gen) > matched.acceptance_probability) {
     reply.status = ReplyStatus::REJECTED_DECLINED;
