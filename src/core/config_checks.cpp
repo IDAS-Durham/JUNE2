@@ -59,6 +59,31 @@ void checkConfigConsistency(const Config& config, const WorldState& world) {
     }
   }
 
+  // Everyone needs slots on every day of the cycle, and must come back from a
+  // trip to a schedule that has them. Later code reads those slots unchecked.
+  for (const auto& st : sched.schedule_types) {
+    if (st.is_temporary) continue;
+    for (const auto& day_type : sched.day_type_cycle) {
+      const auto slots = st.slots_by_day_type.find(day_type);
+      if (slots == st.slots_by_day_type.end() || slots->second.empty()) {
+        throw std::runtime_error("Configuration error: schedule type \"" +
+                                 st.name + "\" has no slots for day type \"" +
+                                 day_type + "\", which is in day_type_cycle.");
+      }
+    }
+  }
+  for (const auto& st : sched.schedule_types) {
+    if (st.return_schedule.empty()) continue;
+    for (const auto& target : sched.schedule_types) {
+      if (target.name == st.return_schedule && target.is_temporary) {
+        throw std::runtime_error(
+            "Configuration error: schedule type \"" + st.name +
+            "\" has return_schedule \"" + target.name +
+            "\", which is temporary. Return to a non-temporary schedule.");
+      }
+    }
+  }
+
   // All non-temporary schedule types must share the reference schedule's
   // slot boundaries and count.
   // The simulator uses schedule_types[0] as the reference for time-slot

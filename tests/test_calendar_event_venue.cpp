@@ -49,6 +49,7 @@ FairHopFixture buildFairHopFixture() {
 
   ScheduleType regular;
   regular.name = "regular";
+  regular.slots_by_day_type["day"] = {TimeSlot{}};
   ScheduleType fair_temp;
   fair_temp.name = "fair_1day";
   fair_temp.is_temporary = true;
@@ -167,6 +168,7 @@ TEST_CASE("OTF fixed-stability rule assigns same venue across days of a hop") {
 
   ScheduleType regular;
   regular.name = "regular";
+  regular.slots_by_day_type["day"] = {TimeSlot{}};
   ScheduleType fair_hop;
   fair_hop.name = "fair_hop";
   fair_hop.is_temporary = true;
@@ -275,6 +277,7 @@ TEST_CASE(
 
   ScheduleType regular;
   regular.name = "regular";
+  regular.slots_by_day_type["day"] = {TimeSlot{}};
   ScheduleType fair_hop;
   fair_hop.name = "fair_hop";
   fair_hop.is_temporary = true;

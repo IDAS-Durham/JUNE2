@@ -18,10 +18,10 @@ using SlotMask = uint64_t;
 static_assert(kMaxSlotsPerDay == 64, "SlotMask holds one day's slots");
 
 // The person's slots on today's day type. Resolve has proved this exists:
-// every non-temporary schedule has every day type of the reference schedule,
-// with the same slot count (config_checks), cached_schedule_type_ never
-// points at a temporary schedule, and day_type_idx comes from
-// getDayTypeIndex. No code rechecks that (docs/adr/0015).
+// every non-temporary schedule has slots for every day type in the cycle, the
+// same number as the reference schedule, and no trip returns to a temporary
+// schedule (config_checks). day_type_idx comes from getDayTypeIndex. No code
+// rechecks that (docs/adr/0015).
 inline const std::vector<TimeSlot>& todaysSlots(const Person& person,
                                                 int day_type_idx) {
   return *person.cached_schedule_type_->slots_by_day_type_idx[day_type_idx];

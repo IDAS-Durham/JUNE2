@@ -270,7 +270,9 @@ TEST_CASE(
 
   ScheduleType worker, retired;
   worker.name = "worker";
+  worker.slots_by_day_type["workday"] = {TimeSlot{}};
   retired.name = "retired";
+  retired.slots_by_day_type["workday"] = {TimeSlot{}};
   config.schedule.default_schedule_type = "retired";
   config.schedule.schedule_types.push_back(worker);
   config.schedule.schedule_types.push_back(retired);
@@ -299,7 +301,9 @@ TEST_CASE("ActivityManager - falls back to YAML when no CSV row matches") {
 
   ScheduleType worker, retired;
   worker.name = "worker";
+  worker.slots_by_day_type["workday"] = {TimeSlot{}};
   retired.name = "retired";
+  retired.slots_by_day_type["workday"] = {TimeSlot{}};
 
   // YAML: worker only applies to female, retired is catch-all default
   SelectionCriterion yaml_female;
@@ -365,6 +369,7 @@ TEST_CASE(
   config.schedule.day_type_names = {"workday"};
   ScheduleType sched;
   sched.name = "durham_schedule";
+  sched.slots_by_day_type["workday"] = {TimeSlot{}};
   config.schedule.schedule_types.push_back(sched);
   config.schedule.default_schedule_type = "durham_schedule";
 
@@ -391,7 +396,9 @@ TEST_CASE("ActivityManager - fallback_prob range triggers YAML fallback") {
 
   ScheduleType worker, yaml_sched;
   worker.name = "worker";
+  worker.slots_by_day_type["workday"] = {TimeSlot{}};
   yaml_sched.name = "yaml_sched";
+  yaml_sched.slots_by_day_type["workday"] = {TimeSlot{}};
   // worker has an impossible YAML criterion so YAML never assigns it
   SelectionCriterion impossible;
   impossible.property_path = "age";
@@ -445,7 +452,9 @@ TEST_CASE(
 
   ScheduleType worker, retired;
   worker.name = "worker";
+  worker.slots_by_day_type["workday"] = {TimeSlot{}};
   retired.name = "retired";
+  retired.slots_by_day_type["workday"] = {TimeSlot{}};
   config.schedule.default_schedule_type = "retired";
   config.schedule.schedule_types.push_back(worker);
   config.schedule.schedule_types.push_back(retired);
@@ -479,6 +488,7 @@ Config threeTypeConfig(uint64_t run_seed) {
   for (const char* name : {"a", "b", "c"}) {
     ScheduleType t;
     t.name = name;
+    t.slots_by_day_type["workday"] = {TimeSlot{}};
     config.schedule.schedule_types.push_back(t);
   }
   config.schedule.default_schedule_type = "a";

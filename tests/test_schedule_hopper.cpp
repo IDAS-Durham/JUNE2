@@ -670,6 +670,8 @@ TEST_CASE("back-scan pins the venue forward path assigned under per-day-type "
   // A second schedule the freeze policy hops the person into when it fires.
   ScheduleType freeze_sched;
   freeze_sched.name = "freeze_sched";
+  freeze_sched.slots_by_day_type["dtA"] = {TimeSlot{}};
+  freeze_sched.slots_by_day_type["dtB"] = {TimeSlot{}};
 
   Config config;
   config.schedule.day_type_cycle = {"dtA", "dtB"};
@@ -798,6 +800,7 @@ Config makeHopEndConfig(WorldState& world,
   // Where the freeze moves the people it reaches.
   ScheduleType freeze_sched;
   freeze_sched.name = "freeze_sched";
+  freeze_sched.slots_by_day_type["workday"] = {TimeSlot{}};
 
   Config config;
   config.schedule.day_type_cycle = {"workday"};
