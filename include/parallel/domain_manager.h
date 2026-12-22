@@ -54,17 +54,6 @@ class DomainManager {
       const std::vector<PendingInfection>& pending_infections,
       const Disease& disease);
 
-  // Cross-rank coordinated encounter exchange
-  void exchangeEncounterProposals(
-      const std::vector<EncounterProposal>& local_proposals,
-      std::vector<EncounterProposal>& proposals_for_this_rank);
-  void exchangeEncounterReplies(
-      const std::vector<EncounterReply>& local_replies,
-      std::vector<EncounterReply>& replies_for_this_rank);
-  void exchangeFinalizedEncounters(
-      const std::vector<CoordinatedEncounter>& local_finalized,
-      std::vector<CoordinatedEncounter>& finalized_for_this_rank);
-
   void setMaxPersonId(PersonId max_id) {
     max_person_id_ = max_id;
   }  // For tests

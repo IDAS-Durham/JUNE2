@@ -9,13 +9,13 @@
 #include <type_traits>
 #include <vector>
 
-#include "parallel/domain_communicator_detail.h"
+#include "parallel/wire_record.h"
 
 namespace june::visitor_wire {
 
 namespace {
 
-using june::domain_comm_detail::makeWireRecord;
+using june::wire_record::makeWireRecord;
 
 // Fixed header of the visitor wire format (everything before the emission);
 // the variable-length per-mode payloads and the per-fomite-sub-bin deposits

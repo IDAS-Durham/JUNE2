@@ -1,4 +1,4 @@
-// Unit tests for WireRecord (include/parallel/domain_communicator_detail.h):
+// Unit tests for WireRecord (include/parallel/wire_record.h):
 // the shared seam that derives wire size, pack, and unpack from a single
 // field list per record type. No MPI runtime involved (pure memcpy), so this
 // runs as a plain ctest binary, not under mpirun.
@@ -9,12 +9,12 @@
 #include <cstdint>
 #include <vector>
 
-#include "parallel/domain_communicator_detail.h"
+#include "parallel/wire_record.h"
 #include "simulation/encounters/coordinated_encounter_types.h"
 
-using june::domain_comm_detail::makeWireRecord;
-using june::domain_comm_detail::packField;
-using june::domain_comm_detail::unpackField;
+using june::wire_record::makeWireRecord;
+using june::wire_record::packField;
+using june::wire_record::unpackField;
 
 namespace {
 
@@ -113,7 +113,7 @@ TEST_CASE(
   // CoordinatedEncounter
   // (include/simulation/encounters/coordinated_encounter_types.h) packs a fixed
   // header via WireRecord (kFinalizedWire in
-  // domain_communicator_encounters.cpp) then appends its
+  // mpi_encounter_exchange.cpp) then appends its
   // std::vector<PersonId> participants manually as a count-prefixed tail.
   // That member is not guaranteed to keep CoordinatedEncounter
   // standard-layout, so offsetof(...) on it is only conditionally-supported

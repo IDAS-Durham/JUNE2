@@ -222,9 +222,10 @@ if(MPI_FOUND)
        src/parallel/domain_manager.cpp
        src/parallel/geography_partitioner.cpp
        src/parallel/domain_communicator.cpp
-       src/parallel/domain_communicator_encounters.cpp
+       src/parallel/domain_communicator_infections.cpp
        src/parallel/visitor_wire.cpp
-       src/parallel/visitor_payload.cpp)
+       src/parallel/visitor_payload.cpp
+       src/simulation/encounters/mpi_encounter_exchange.cpp)
 endif()
 
 # Create the library
@@ -342,7 +343,7 @@ if(BUILD_TESTING)
   endmacro()
 
   set(JUNE_STANDARD_TESTS
-      test_domain_communicator_detail
+      test_wire_record
       test_run_dir
       test_world_state
       test_selection_criterion_geography
