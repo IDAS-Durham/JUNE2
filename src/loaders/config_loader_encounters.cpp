@@ -329,7 +329,6 @@ CoordinatedEncounterConfig ConfigLoader::loadCoordinatedEncounters(
   return config;
 }
 
-
 FollowRulesConfig ConfigLoader::loadFollowRules(const std::string& filename) {
   FollowRulesConfig config;
   YAML::Node root = loadEncountersRoot(filename);

@@ -3,10 +3,10 @@
 #include <utility>
 
 #ifdef USE_MPI
+#include <mpi.h>
+
 #include "parallel/domain_manager.h"
 #include "parallel/mpi_utils.h"
-
-#include <mpi.h>
 #endif
 
 namespace june {

@@ -47,8 +47,7 @@ bool canFormMutualPair(const EncounterType& type) {
 // can work it out.
 bool drawsAcceptance(uint64_t encounter_key, PersonId invitee_id,
                      const EncounterType& type, uint64_t random_seed) {
-  SplitMix64 gen(
-      mix_seed(random_seed, encounter_key, invitee_id, 0xACCE97ULL));
+  SplitMix64 gen(mix_seed(random_seed, encounter_key, invitee_id, 0xACCE97ULL));
   return uniform01(gen) <= type.acceptance_probability;
 }
 
@@ -58,19 +57,18 @@ bool drawsAcceptance(uint64_t encounter_key, PersonId invitee_id,
 // matter: each partner proposed in this slot, so is alive, here and free by
 // schedule. Both partners' ranks hold both proposals, so reach one verdict.
 ReplyStatus mutualPairVerdict(const EncounterProposal& proposal,
-                              const EncounterType& type,
-                              uint64_t random_seed) {
+                              const EncounterType& type, uint64_t random_seed) {
   const uint64_t key = encounterKey(proposal);
-  const uint64_t reverse_key = encounterKey(
-      proposal.invitee_id, proposal.slot, proposal.encounter_type_id);
+  const uint64_t reverse_key = encounterKey(proposal.invitee_id, proposal.slot,
+                                            proposal.encounter_type_id);
   const bool accepted =
       drawsAcceptance(key, proposal.invitee_id, type, random_seed);
   const bool reverse_accepted =
       drawsAcceptance(reverse_key, proposal.host_id, type, random_seed);
   if (!accepted && !reverse_accepted) return ReplyStatus::REJECTED_DECLINED;
   const bool held =
-      accepted && (!reverse_accepted ||
-                   EncounterClashOrder{random_seed}(key, reverse_key));
+      accepted &&
+      (!reverse_accepted || EncounterClashOrder{random_seed}(key, reverse_key));
   return held ? ReplyStatus::ACCEPTED : ReplyStatus::WITHDRAWN;
 }
 
@@ -163,8 +161,7 @@ EncounterReply ProposalAnswers::answerOne(
       matched.visit_hop ? matched.visit_hop->trip_length : 1;
   const SlotMask taken = slotRange(proposal.slot, slots_taken);
   const bool committed = (committed_slots[invitee_idx] & taken) != 0;
-  if (proposal.slot < visitSlotsLeft(invitee, plan_, schedule_) ||
-      committed) {
+  if (proposal.slot < visitSlotsLeft(invitee, plan_, schedule_) || committed) {
     reply.status = ReplyStatus::REJECTED_ALREADY_COMMITTED;
     return reply;
   }

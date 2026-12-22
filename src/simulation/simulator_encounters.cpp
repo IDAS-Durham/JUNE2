@@ -66,11 +66,11 @@ void Simulator::injectCoordinatedEncountersIntoSlot(int time_slot_index) {
       slot_agenda, current_simulation_time_,
       config_.coordinated_encounters.plan(), world_, policy_manager_.get());
 
-  // Pass 1.5: in MPI mode, sum local eligible counts across ranks for encounters
-  // that span ranks so every rank sees the true global count. Collective, so
-  // every rank calls it even with no encounters in the slot.
-  // The ids are only needed by the Contact window, so without it only the
-  // counts travel. Every rank reads the same config, so all take one branch.
+  // Pass 1.5: in MPI mode, sum local eligible counts across ranks for
+  // encounters that span ranks so every rank sees the true global count.
+  // Collective, so every rank calls it even with no encounters in the slot. The
+  // ids are only needed by the Contact window, so without it only the counts
+  // travel. Every rank reads the same config, so all take one branch.
   const bool want_ids = response_runner_ && response_runner_->windowActive();
   const encounters::GlobalEligibility global =
       encounters::exchangeGlobalEligibility(slot_encounters, world_, want_ids,

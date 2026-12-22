@@ -53,8 +53,7 @@ void printTypeBlock(const EncounterType& type,
   using S = EncounterDailyStats;
   const int accepted = c[S::kAccepted];
   int total_replies = 0;
-  for (int f = S::kAccepted; f <= S::kWithdrawn; ++f)
-    total_replies += c[f];
+  for (int f = S::kAccepted; f <= S::kWithdrawn; ++f) total_replies += c[f];
   double accept_rate =
       total_replies > 0 ? 100.0 * accepted / total_replies : 0.0;
 
@@ -133,8 +132,8 @@ void EncounterDailyStats::reduceAndPrint(int day, const EncounterPlan& plan,
                                          EncounterExchange& exchange) const {
   const std::vector<PlannedGroup>& groups = plan.groups();
   ByType by_type = by_type_;
-  exchange.sum(std::span<int>(by_type.front().data(),
-                              by_type.size() * kNumTypeFields));
+  exchange.sum(
+      std::span<int>(by_type.front().data(), by_type.size() * kNumTypeFields));
 
   std::vector<long long> fg(groups.size() * kNumGroupFields, 0);
   for (size_t gi = 0; gi < groups.size() && gi < groups_.size(); ++gi) {

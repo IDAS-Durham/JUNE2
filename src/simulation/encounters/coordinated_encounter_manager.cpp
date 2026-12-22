@@ -128,7 +128,8 @@ bool CoordinatedEncounterManager::tryEmitForOneSlot(
       uniform01(gen) > type.proposal_probability)
     return false;
 
-  const std::optional<VenueChoice> venue = selectVenue(person, type, host_day, gen);
+  const std::optional<VenueChoice> venue =
+      selectVenue(person, type, host_day, gen);
   if (!venue) return false;
 
   // emitProposals sorts and shuffles its own copy of the partner list.
@@ -162,8 +163,8 @@ bool CoordinatedEncounterManager::isFrequencyGroupBudgetAvailable(
     // Budget-only: nothing to roll; only the spent check below applies.
     bool hit = planned.budget_only;
     if (!planned.budget_only) {
-      SplitMix64 fg_gen(mix_seed(random_seed_, person.id,
-                                 current_day, planned.rng_key));
+      SplitMix64 fg_gen(
+          mix_seed(random_seed_, person.id, current_day, planned.rng_key));
       hit = (daily_p > 0.0) && (uniform01(fg_gen) < daily_p);
     }
     today = hit ? GroupToday::Available : GroupToday::Miss;
@@ -184,8 +185,7 @@ bool CoordinatedEncounterManager::rollParticipationRate(
   const double rate = rates[day_type_idx][act_idx];
   // Own name-keyed stream: independent of def order and of the
   // per-encounter stream the slot loop draws from.
-  SplitMix64 participation_gen(mix_seed(random_seed_,
-                                        person.id, current_day,
+  SplitMix64 participation_gen(mix_seed(random_seed_, person.id, current_day,
                                         type.participation_rng_key));
   return rate > 0.0 && uniform01(participation_gen) < rate;
 }
@@ -335,17 +335,17 @@ void CoordinatedEncounterManager::proposeForOnePersonOneEncounter(
     int current_day, int day_type_idx, HostDay& host_day,
     std::vector<EncounterProposal>& out_proposals) {
   // Per-person deterministic RNG for MPI reproducibility
-  SplitMix64 gen(mix_seed(random_seed_, person.id,
-                          current_day, type.rng_stream));
+  SplitMix64 gen(
+      mix_seed(random_seed_, person.id, current_day, type.rng_stream));
 
   // If this encounter is part of a frequency_group, resolve today's
   // per-person budget-hit once per (person, group). The roll uses a
   // group-specific RNG so it is independent of rng_stream (which varies
   // across the types sharing the group, and across runs where encounter
   // ordering may differ).
-  if (type.group >= 0 && !isFrequencyGroupBudgetAvailable(
-                             person, person_idx, type.group, current_day,
-                             host_day)) {
+  if (type.group >= 0 &&
+      !isFrequencyGroupBudgetAvailable(person, person_idx, type.group,
+                                       current_day, host_day)) {
     return;
   }
 

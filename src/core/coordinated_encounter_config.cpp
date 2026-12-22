@@ -141,10 +141,9 @@ void checkDefs(
     rateSourceOf(enc, frequency_groups);
     checkDistribution(enc.daily_max_distribution, enc.name);
     if (enc.min_attendees < 1)
-      throw std::runtime_error("coordinated encounter '" + enc.name +
-                               "': min_attendees " +
-                               std::to_string(enc.min_attendees) +
-                               " is below 1");
+      throw std::runtime_error(
+          "coordinated encounter '" + enc.name + "': min_attendees " +
+          std::to_string(enc.min_attendees) + " is below 1");
     if (!seen_names.insert(enc.name).second)
       throw std::runtime_error("duplicate coordinated encounter name '" +
                                enc.name + "'");
@@ -289,12 +288,12 @@ std::vector<PlannedGroup> planGroups(
 uint8_t typeIdOf(const CoordinatedEncounterDef& enc, const WorldState& world) {
   const int encounter_type_index = world.getEncounterTypeIndex(enc.name);
   if (encounter_type_index < 0 || encounter_type_index >= 255) {
-    throw std::runtime_error(
-        "coordinated encounters: encounter type '" + enc.name +
-        "' resolved to index " + std::to_string(encounter_type_index) +
-        "; the encounter type registry holds " +
-        std::to_string(world.encounter_type_names.size()) +
-        " names and is capped at 255");
+    throw std::runtime_error("coordinated encounters: encounter type '" +
+                             enc.name + "' resolved to index " +
+                             std::to_string(encounter_type_index) +
+                             "; the encounter type registry holds " +
+                             std::to_string(world.encounter_type_names.size()) +
+                             " names and is capped at 255");
   }
   return static_cast<uint8_t>(encounter_type_index);
 }
@@ -357,10 +356,9 @@ std::string virtualMatrixOf(const CoordinatedEncounterDef& enc,
   if (!enc.is_virtual) return "";
   if (enc.virtual_contact_matrix.empty()) return enc.name;
   if (!contact_matrices.hasMatrixNamed(enc.virtual_contact_matrix)) {
-    throw std::runtime_error("coordinated encounter '" + enc.name +
-                             "': virtual_contact_matrix '" +
-                             enc.virtual_contact_matrix +
-                             "' names no contact matrix");
+    throw std::runtime_error(
+        "coordinated encounter '" + enc.name + "': virtual_contact_matrix '" +
+        enc.virtual_contact_matrix + "' names no contact matrix");
   }
   return enc.virtual_contact_matrix;
 }
