@@ -54,6 +54,15 @@ void checkDistribution(const InviteDistribution& dist,
   }
 }
 
+// Written so that NaN fails too.
+void checkProbability(double probability, const std::string& enc_name,
+                      const std::string& parameter) {
+  if (!(probability >= 0.0 && probability <= 1.0))
+    throw std::runtime_error("Coordinated encounter '" + enc_name + "' " +
+                             parameter + " must be in [0, 1], got " +
+                             std::to_string(probability));
+}
+
 }  // namespace
 
 // Exactly one rate source: proposal_probability, a rate-bearing (csv)
@@ -139,6 +148,11 @@ void checkDefs(
     const CoordinatedEncounterDef& enc = *def;
     checkDistribution(enc.invite_distribution, enc.name);
     rateSourceOf(enc, frequency_groups);
+    if (enc.proposal_probability.has_value())
+      checkProbability(*enc.proposal_probability, enc.name,
+                       "proposal_probability");
+    checkProbability(enc.acceptance_probability, enc.name,
+                     "acceptance_probability");
     checkDistribution(enc.daily_max_distribution, enc.name);
     if (enc.min_attendees < 1)
       throw std::runtime_error(

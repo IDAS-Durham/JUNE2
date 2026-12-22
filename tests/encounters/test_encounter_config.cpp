@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <iostream>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -236,6 +237,41 @@ TEST_CASE("config: min_attendees below 1 is refused, switched on or off") {
   for (int allowed : {1, 2}) {
     INFO("min_attendees=" << allowed);
     def.min_attendees = allowed;
+    CHECK_NOTHROW(tw.config.resolve(tw.world));
+  }
+}
+
+TEST_CASE("config: a probability outside [0, 1] is refused, on or off") {
+  auto tw = fourPersonWorld();
+  auto& ce = tw.config.coordinated_encounters;
+  auto& def = ce.encounters[0];
+  REQUIRE(def.proposal_probability.has_value());
+  const CoordinatedEncounterDef valid_def = def;
+  const double not_a_number = std::numeric_limits<double>::quiet_NaN();
+
+  for (double impossible : {20.0, 1.001, -0.3, not_a_number}) {
+    for (bool enabled : {true, false}) {
+      INFO("probability=" << impossible << " enabled=" << enabled);
+      ce.enabled = enabled;
+      def = valid_def;
+      def.proposal_probability = impossible;
+      CHECK_THROWS_WITH_AS(
+          tw.config.resolve(tw.world),
+          doctest::Contains("'social' proposal_probability must be in [0, 1]"),
+          std::runtime_error);
+      def = valid_def;
+      def.acceptance_probability = impossible;
+      CHECK_THROWS_WITH_AS(
+          tw.config.resolve(tw.world),
+          doctest::Contains(
+              "'social' acceptance_probability must be in [0, 1]"),
+          std::runtime_error);
+    }
+  }
+  for (double allowed : {0.0, 1.0}) {
+    INFO("probability=" << allowed);
+    def.proposal_probability = allowed;
+    def.acceptance_probability = allowed;
     CHECK_NOTHROW(tw.config.resolve(tw.world));
   }
 }

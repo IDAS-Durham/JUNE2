@@ -83,3 +83,34 @@ TEST_CASE("checkConfigConsistency - a trip returns to a lasting schedule") {
       doctest::Contains("return_schedule \"second_trip\", which is temporary"),
       std::runtime_error);
 }
+
+TEST_CASE("checkConfigConsistency - the slot reference is a lasting schedule") {
+  // Temporary schedule first, as a top priority would sort it, with ordinary
+  // schedules of different slot counts that nothing would then compare.
+  Config config = configWithTrip();
+  const ScheduleType worker = config.schedule.schedule_types[0];
+  const ScheduleType trip = config.schedule.schedule_types[1];
+  ScheduleType longer_day = worker;
+  longer_day.name = "longer_day";
+  longer_day.slots_by_day_type["weekday"].resize(3);
+
+  config.schedule.schedule_types = {trip, worker, longer_day};
+  CHECK_THROWS_WITH_AS(
+      checkConfigConsistency(config, WorldState{}),
+      doctest::Contains("\"trip\" is temporary but has the highest priority"),
+      std::runtime_error);
+
+  config.schedule.schedule_types = {worker, trip, longer_day};
+  CHECK_THROWS_WITH_AS(checkConfigConsistency(config, WorldState{}),
+                       doctest::Contains("must share the same slot structure"),
+                       std::runtime_error);
+}
+
+TEST_CASE("checkConfigConsistency - the default schedule is a lasting one") {
+  Config config = configWithTrip();
+  config.schedule.default_schedule_type = "trip";
+  CHECK_THROWS_WITH_AS(
+      checkConfigConsistency(config, WorldState{}),
+      doctest::Contains("default_schedule_type \"trip\" is temporary"),
+      std::runtime_error);
+}
