@@ -62,7 +62,8 @@ class CoordinatedEncounterManager {
                         int day_type_idx);
 
   // Turn the replies to this rank's hosts into encounters: one per encounter
-  // key with at least one acceptance, appended to out_finalized in key order.
+  // key whose host plus acceptances reach its type's min_attendees, appended
+  // to out_finalized in key order.
   void finalizeEncounters(const std::vector<EncounterReply>& replies,
                           std::vector<CoordinatedEncounter>& out_finalized);
 

@@ -574,7 +574,11 @@ void CoordinatedEncounterManager::finalizeEncounters(
     std::sort(attendees.begin(), attendees.end());
     attendees.erase(std::unique(attendees.begin(), attendees.end()),
                     attendees.end());
-    if (attendees.size() < 2) continue;
+    // Same bar as going ahead, so nothing is finalised (and logged) that
+    // could never go ahead at its slot.
+    if (static_cast<int>(attendees.size()) <
+        plan_.find(first.encounter_type_id)->min_attendees)
+      continue;
 
     CoordinatedEncounter final_ev;
     final_ev.host_id = first.host_id;

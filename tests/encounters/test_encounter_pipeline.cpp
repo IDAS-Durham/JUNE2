@@ -57,6 +57,32 @@ TEST_CASE("pipeline: a meeting nobody accepted is not held") {
   CHECK(finalise(tw, {reply}).empty());
 }
 
+TEST_CASE("pipeline: finalise applies the type's min_attendees") {
+  auto rejected = acceptedReply(0, 1);
+  rejected.status = ReplyStatus::REJECTED_SCHEDULE_CONFLICT;
+  const std::vector<EncounterReply> pair = {acceptedReply(0, 1)};
+
+  auto finalise_needing = [](int min_attendees,
+                             const std::vector<EncounterReply>& replies) {
+    auto tw = buildEncounterWorld();
+    tw.config.coordinated_encounters.encounters[0].min_attendees =
+        min_attendees;
+    return finalise(tw, replies);
+  };
+
+  SUBCASE("min_attendees 1 holds the host alone") {
+    auto finalised = finalise_needing(1, {rejected});
+    REQUIRE(finalised.size() == 1);
+    CHECK(finalised[0].participants == std::vector<PersonId>{0});
+  }
+  SUBCASE("min_attendees 2 holds a pair") {
+    CHECK(finalise_needing(2, pair).size() == 1);
+  }
+  SUBCASE("min_attendees 3 drops a pair before it is logged") {
+    CHECK(finalise_needing(3, pair).empty());
+  }
+}
+
 TEST_CASE("pipeline: a remote acceptor joins the local acceptors' meeting") {
   EncounterWorldOptions options;
   options.people = 4;
@@ -157,8 +183,9 @@ TEST_CASE(
   CHECK(group_largest >= 3);
   CHECK(group_injected >= 3);
 
+  // Pairs never reach min_attendees 3, so none is finalised.
   auto [pair_injected, pair_largest] = run(3, 1);
-  CHECK(pair_largest == 2);
+  CHECK(pair_largest == 0);
   CHECK(pair_injected == 0);
 }
 

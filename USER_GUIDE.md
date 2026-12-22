@@ -141,7 +141,10 @@ invitee (`person_b`). Rows of the same encounter share a `group_id`, which is
 the same at any rank count. Use it only to group rows, and do not decode it:
 its layout can change between versions, so ids from different versions are not
 comparable. The host, `slot`, `encounter_type_id` and day (`time`) are columns
-of their own.
+of their own. Rows are written when the day's encounters are agreed, so they
+record negotiated encounters: one cancelled at its slot (too few attendees
+left to reach `min_attendees`) keeps its rows, and a participant who drops out
+keeps theirs. A host who meets alone (`min_attendees: 1`) has no rows.
 
 Coordinated encounters support at most 64 slots per day and 255 encounter
 types; more stops the run at startup. Recording them also needs the simulation
@@ -544,6 +547,7 @@ Key fields:
 | `priority` | Optional, default `0`. Lower numbers go first; equal priorities go in the order listed in the file. An earlier encounter gets first use of a host's free slots and of a shared frequency group's daily budget. |
 | `trigger_slots` | Schedule slot names that activate this encounter. |
 | `proposal_probability` / `acceptance_probability` | Multipliers on the offer/accept stages. |
+| `min_attendees` | Optional, default `2`. Smallest meeting that is held, host included. Must be at least `1` (a value below 1 stops the run); `1` lets a host whose invitees all declined go alone. Applied when the day's encounters are agreed and again at the slot, after the dead, people away on a visit and people under policy suppression drop out: below it the encounter is cancelled. |
 | `allowed_venues` | Real venue names. Empty + `is_virtual: true` ⇒ encounter happens at a synthetic venue. |
 | `virtual_contact_matrix` | When `is_virtual: true`, which key in `contact_matrices.yaml` supplies the contact rates and β. |
 | `hop_schedule` | Optional temporary schedule that each invitee hops onto on going to the encounter. See below. |
