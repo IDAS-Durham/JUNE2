@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <map>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -75,6 +76,11 @@ TEST_CASE("pipeline: finalise applies the type's min_attendees") {
     REQUIRE(finalised.size() == 1);
     CHECK(finalised[0].participants == std::vector<PersonId>{0});
   }
+  SUBCASE("min_attendees 1 does not hold a withdrawn encounter") {
+    auto withdrawn = acceptedReply(0, 1);
+    withdrawn.status = ReplyStatus::WITHDRAWN;
+    CHECK(finalise_needing(1, {withdrawn}).empty());
+  }
   SUBCASE("min_attendees 2 holds a pair") {
     CHECK(finalise_needing(2, pair).size() == 1);
   }
@@ -92,8 +98,7 @@ TEST_CASE("pipeline: a remote acceptor joins the local acceptors' meeting") {
   CoordinatedEncounterManager cem(tw.world, tw.config, 0);
 
   const std::vector<EncounterProposal> proposals = {proposal(0, 1)};
-  std::vector<EncounterReply> replies;
-  Steps::processProposals(cem, proposals, proposals, replies, 0);
+  auto replies = Steps::answerProposals(cem, proposals, 0);
   replies.push_back(acceptedReply(0, 8888));
   std::vector<CoordinatedEncounter> finalised;
   Steps::finalizeEncounters(cem, replies, finalised);
@@ -187,6 +192,145 @@ TEST_CASE(
   auto [pair_injected, pair_largest] = run(3, 1);
   CHECK(pair_largest == 0);
   CHECK(pair_injected == 0);
+}
+
+TEST_CASE(
+    "pipeline: nobody is committed twice in a slot, and every accepted "
+    "invitation is kept") {
+  // Half the people host in each slot, so there are both mutual hosts and free
+  // guests.
+  auto check_promise = [](EncounterWorldOptions options, int invites,
+                          int min_attendees, double acceptance_probability) {
+    CAPTURE(options.is_virtual);
+    CAPTURE(invites);
+    CAPTURE(min_attendees);
+    CAPTURE(acceptance_probability);
+    options.people = 4;
+    options.invites =
+        InviteDistribution{DistributionType::FIXED, 1.0, 0.5, invites};
+    options.proposal_probability = 0.5;
+    options.acceptance_probability = acceptance_probability;
+    auto tw = buildEncounterWorld(options);
+    tw.config.coordinated_encounters.encounters[0].min_attendees =
+        min_attendees;
+    scheduleAll(tw, "open", kTwoOpenSlots);
+
+    using PersonSlot = std::pair<PersonId, int>;
+    int accepted_invitations = 0;
+    int withdrawn = 0;
+    int committed_twice = 0;
+    int invitations_lost = 0;
+    int attendees_elsewhere = 0;
+    for (int seed = 0; seed < 300; ++seed) {
+      tw.config.simulation.random_seed = seed;
+      CoordinatedEncounterManager cem(tw.world, tw.config, 0);
+      const auto day = runDay(cem);
+      withdrawn += statusOf(day.replies).withdrawn;
+
+      // A host is committed to their own encounter unless it was withdrawn,
+      // whether or not it is finalised.
+      std::set<PersonSlot> hosting;
+      std::set<PersonSlot> hosting_withdrawn;
+      for (const auto& reply : day.replies)
+        (reply.status == ReplyStatus::WITHDRAWN ? hosting_withdrawn : hosting)
+            .insert({reply.host_id, reply.slot});
+      std::map<PersonSlot, int> commitments;
+      for (const auto& host : hosting)
+        if (!hosting_withdrawn.count(host)) ++commitments[host];
+
+      std::map<PersonSlot, const CoordinatedEncounter*> finalised_by_host;
+      for (const auto& encounter : day.finalised)
+        finalised_by_host[{encounter.host_id, encounter.slot}] = &encounter;
+
+      // An accepted invitation makes a meeting of at least two, which is
+      // enough for every min_attendees here.
+      for (const auto& reply : day.replies) {
+        if (reply.status != ReplyStatus::ACCEPTED) continue;
+        ++accepted_invitations;
+        ++commitments[{reply.invitee_id, reply.slot}];
+        const auto held = finalised_by_host.find({reply.host_id, reply.slot});
+        if (held == finalised_by_host.end() ||
+            !std::binary_search(held->second->participants.begin(),
+                                held->second->participants.end(),
+                                reply.invitee_id))
+          ++invitations_lost;
+      }
+      for (const auto& [person_slot, count] : commitments)
+        if (count > 1) ++committed_twice;
+
+      for (int slot = 0; slot < 2; ++slot) {
+        auto locations = initLocations(tw.world);
+        simulateEncounterInjection(day.finalised, slot, locations, tw.world,
+                                   tw.config, nullptr, 5.0);
+        for (const auto& encounter : day.finalised) {
+          if (encounter.slot != slot) continue;
+          // People 0..N-1 sit at their own index.
+          for (PersonId person_id : encounter.participants)
+            if (locations[person_id].venue_id != encounter.venue_id)
+              ++attendees_elsewhere;
+        }
+      }
+    }
+    CHECK(accepted_invitations > 0);
+    // Only one-invite virtual types settle mutual hosts as a pair.
+    CHECK((withdrawn > 0) == (options.is_virtual && invites == 1));
+    CHECK(committed_twice == 0);
+    CHECK(invitations_lost == 0);
+    CHECK(attendees_elsewhere == 0);
+  };
+
+  for (const auto& options : {EncounterWorldOptions{}, virtualOptions()})
+    for (int invites : {1, 2})
+      for (int min_attendees : {1, 2})
+        for (double acceptance_probability : {0.5, 1.0})
+          check_promise(options, invites, min_attendees,
+                        acceptance_probability);
+}
+
+TEST_CASE(
+    "pipeline: two hosts who invite each other meet at most once, and "
+    "together if either is willing") {
+  // Both always host, so every day is one mutual pair.
+  auto options = virtualOptions();
+  options.acceptance_probability = 0.5;
+  auto tw = buildEncounterWorld(options);
+  scheduleAll(tw, "open", {{"all_day", {"leisure", "residence"}}});
+  int min_attendees = 0;
+  SUBCASE("min_attendees 1") { min_attendees = 1; }
+  SUBCASE("min_attendees 2") { min_attendees = 2; }
+  tw.config.coordinated_encounters.encounters[0].min_attendees = min_attendees;
+  resolveEncounters(tw);
+
+  const std::vector<PersonId> both = {0, 1};
+  int together = 0;
+  int apart = 0;
+  for (int seed = 0; seed < 200; ++seed) {
+    CAPTURE(seed);
+    tw.config.simulation.random_seed = seed;
+    CoordinatedEncounterManager cem(tw.world, tw.config, 0);
+    const auto day = runDay(cem);
+    REQUIRE(day.proposals.size() == 2);
+
+    if (statusOf(day.replies).accepted == 0) {
+      // Both declined: each host is alone, if that is enough to meet.
+      ++apart;
+      CHECK(day.finalised.size() == (min_attendees == 1 ? 2 : 0));
+      for (const auto& encounter : day.finalised)
+        CHECK(encounter.participants ==
+              std::vector<PersonId>{encounter.host_id});
+      continue;
+    }
+    ++together;
+    REQUIRE(day.finalised.size() == 1);
+    CHECK(day.finalised[0].participants == both);
+    auto locations = initLocations(tw.world);
+    simulateEncounterInjection(day.finalised, 0, locations, tw.world,
+                               tw.config, nullptr, 5.0);
+    for (PersonId person_id : both)
+      CHECK(locations[person_id].venue_id == day.finalised[0].venue_id);
+  }
+  CHECK(together > 0);
+  CHECK(apart > 0);
 }
 
 TEST_CASE("pipeline: negotiateDay on one rank matches the steps run by hand") {

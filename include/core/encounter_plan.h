@@ -84,6 +84,10 @@ struct EncounterType {
   ProposalRateSource rate_source = ProposalRateSource::Probability;
   double proposal_probability = 0.0;  // read only for Probability
   InviteDistribution invite_distribution;
+  // Every host invites one person, by config: a fixed count of 1, or of 0,
+  // which is raised to 1. A random count never qualifies, even when it draws
+  // 1, as the invitee's rank cannot see the draw.
+  bool invites_exactly_one = false;
   InviteDistribution daily_max_distribution;
 
   int group = -1;  // index into EncounterPlan::groups(), or -1

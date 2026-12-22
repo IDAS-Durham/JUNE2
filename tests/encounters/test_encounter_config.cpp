@@ -520,6 +520,24 @@ TEST_CASE("config: the plan holds each type and group resolved") {
   CHECK_FALSE(plan.isVisitSchedule(0));
 }
 
+TEST_CASE("config: only a fixed count of 1 or less invites exactly one") {
+  auto invites_exactly_one = [](const InviteDistribution& invites) {
+    EncounterWorldOptions options;
+    options.invites = invites;
+    auto tw = buildEncounterWorld(options);
+    return tw.config.coordinated_encounters.plan()
+        .types()
+        .at(0)
+        .invites_exactly_one;
+  };
+  CHECK(invites_exactly_one({DistributionType::FIXED, 1.0, 0.5, 1}));
+  CHECK(invites_exactly_one({DistributionType::FIXED, 1.0, 0.5, 0}));
+  CHECK_FALSE(invites_exactly_one({DistributionType::FIXED, 1.0, 0.5, 2}));
+  // The unread count is 1 here: it must not make a random type qualify.
+  CHECK_FALSE(invites_exactly_one({DistributionType::POISSON, 1.0, 0.5, 1}));
+  CHECK_FALSE(invites_exactly_one({DistributionType::BINOMIAL, 1.0, 0.5, 1}));
+}
+
 // ---- Startup log ----
 
 TEST_CASE("config: the manager logs each running type once, on rank 0") {

@@ -20,17 +20,18 @@ TEST_CASE("daily stats: count by type id and print the summary") {
 
   EncounterProposal prop{};
   prop.encounter_type_id = 3;
-  std::vector<EncounterProposal> props(5, prop);
-  props[4].encounter_type_id = 9;
+  std::vector<EncounterProposal> props(6, prop);
+  props[5].encounter_type_id = 9;
   stats.countProposals(props);
 
   EncounterReply reply{};
   reply.encounter_type_id = 3;
-  std::vector<EncounterReply> replies(4, reply);
+  std::vector<EncounterReply> replies(5, reply);
   replies[0].status = ReplyStatus::ACCEPTED;
   replies[1].status = ReplyStatus::ACCEPTED;
   replies[2].status = ReplyStatus::REJECTED_DECLINED;
   replies[3].status = ReplyStatus::REJECTED_DEAD;
+  replies[4].status = ReplyStatus::WITHDRAWN;
   stats.countReplies(replies);
 
   CoordinatedEncounter enc{};
@@ -45,7 +46,7 @@ TEST_CASE("daily stats: count by type id and print the summary") {
   stats.countGroupRoll(0, 0.5, false);
   stats.countGroupEmit(0);
 
-  CHECK(stats.byType(3)[EncounterDailyStats::kProposals] == 4);
+  CHECK(stats.byType(3)[EncounterDailyStats::kProposals] == 5);
   CHECK(stats.byType(3)[EncounterDailyStats::kAccepted] == 2);
   CHECK(stats.byType(9)[EncounterDailyStats::kParticipants] == 2);
   CHECK(stats.group(0).budget_hits == 1);
@@ -65,14 +66,15 @@ TEST_CASE("daily stats: count by type id and print the summary") {
       "        Finalized:  0 encounters, 0 participants\n";
 
   const std::string type_3_block =
-      "        Proposals:  4\n"
-      "        Accepted:   2 / 4 (50.0%)\n"
+      "        Proposals:  5\n"
+      "        Accepted:   2 / 5 (40.0%)\n"
       "        Rej(declined):  1\n"
       "        Rej(dead):      1\n"
+      "        Withdrawn:      1\n"
       "        Finalized:  1 encounters, 3 participants\n";
   const std::string expected =
       "\n      ========== [ENCOUNTER DAILY SUMMARY] Day 4 ==========\n"
-      "      Total proposals: 5  Total finalized: 2\n"
+      "      Total proposals: 6  Total finalized: 2\n"
       "      --- a ---\n" +
       type_3_block + "      --- b ---\n" + empty_block + "      --- c ---\n" +
       empty_block +

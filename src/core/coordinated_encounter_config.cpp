@@ -386,6 +386,9 @@ EncounterType resolveType(
   type.min_attendees = enc.min_attendees;
   type.priority = enc.priority;
   type.invite_distribution = enc.invite_distribution;
+  type.invites_exactly_one =
+      enc.invite_distribution.type == DistributionType::FIXED &&
+      enc.invite_distribution.count <= 1;
   type.daily_max_distribution = enc.daily_max_distribution;
   if (enc.frequency_group.has_value()) {
     for (size_t g = 0; g < groups.size(); ++g)

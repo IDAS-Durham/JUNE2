@@ -2,10 +2,7 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <unordered_set>
 #include <utility>
-
-#include "utils/deterministic_rng.h"
 
 namespace june {
 namespace encounters {
@@ -18,35 +15,12 @@ DailyAgenda DailyAgenda::build(std::vector<CoordinatedEncounter> encounters,
               return clash_order(encounterKey(a), encounterKey(b));
             });
 
-  // Walking in that order, the first encounter seen with a given
-  // (slot, participants) is the one kept. The set holds
-  // indices of kept encounters, hashed and compared on (slot, participants).
-  auto hash = [&](size_t i) {
-    const CoordinatedEncounter& e = encounters[i];
-    uint64_t h = mix_seed(static_cast<uint64_t>(e.slot), e.participants.size());
-    for (PersonId pid : e.participants)
-      h = mix_seed(h, static_cast<uint64_t>(pid));
-    return static_cast<size_t>(h);
-  };
-  auto same = [&](size_t i, size_t j) {
-    return encounters[i].slot == encounters[j].slot &&
-           encounters[i].participants == encounters[j].participants;
-  };
-  std::unordered_set<size_t, decltype(hash), decltype(same)> kept(
-      encounters.size(), hash, same);
-
-  std::vector<char> keep(encounters.size(), 0);
-  for (size_t i = 0; i < encounters.size(); ++i)
-    keep[i] = kept.insert(i).second ? 1 : 0;
-  kept.clear();  // its keys read encounters, which are moved out below
-
   DailyAgenda agenda;
-  for (size_t i = 0; i < encounters.size(); ++i) {
-    if (!keep[i]) continue;
-    const int s = encounters[i].slot;
-    if (static_cast<size_t>(s) >= agenda.by_slot_.size())
-      agenda.by_slot_.resize(static_cast<size_t>(s) + 1);
-    agenda.by_slot_[static_cast<size_t>(s)].push_back(std::move(encounters[i]));
+  for (auto& encounter : encounters) {
+    const auto slot_index = static_cast<size_t>(encounter.slot);
+    if (slot_index >= agenda.by_slot_.size())
+      agenda.by_slot_.resize(slot_index + 1);
+    agenda.by_slot_[slot_index].push_back(std::move(encounter));
   }
   return agenda;
 }

@@ -8,8 +8,10 @@
 #include "core/config.h"
 #include "core/world_state.h"
 #include "simulation/encounters/coordinated_encounter_types.h"
+#include "simulation/encounters/day_slots.h"
 #include "simulation/encounters/encounter_daily_stats.h"
 #include "simulation/encounters/encounter_exchange.h"
+#include "simulation/encounters/proposal_answers.h"
 #include "utils/deterministic_rng.h"
 
 namespace june {
@@ -53,28 +55,12 @@ class CoordinatedEncounterManager {
                          std::vector<EncounterProposal>& out_proposals,
                          int day_type_idx);
 
-  // Process incoming proposals and decide whether to accept.
-  // host_proposals: proposals generated locally (where local people are hosts),
-  //   needed for detecting mutual proposals across MPI ranks.
-  void processProposals(const std::vector<EncounterProposal>& in_proposals,
-                        const std::vector<EncounterProposal>& host_proposals,
-                        std::vector<EncounterReply>& out_replies,
-                        int day_type_idx);
-
   // Turn the replies to this rank's hosts into encounters: one per encounter
   // key whose host plus acceptances reach its type's min_attendees, appended
-  // to out_finalized in key order.
+  // to out_finalized in key order. An encounter with a withdrawn reply is
+  // dropped.
   void finalizeEncounters(const std::vector<EncounterReply>& replies,
                           std::vector<CoordinatedEncounter>& out_finalized);
-
-  // (host, invitee, slot, type) keys of today's proposals, for the
-  // mutual-proposal check. Defined in the .cpp.
-  struct ProposalSet;
-
-  // Bit s set = slot s of today's day type; kMaxSlotsPerDay bits, checked
-  // when the config resolves.
-  using SlotMask = uint64_t;
-  static_assert(kMaxSlotsPerDay == 64, "SlotMask holds one day's slots");
 
   // Per-run state of one plan group (same index as EncounterPlan::groups()).
   struct GroupRows {
@@ -107,12 +93,12 @@ class CoordinatedEncounterManager {
 
   // --- built once, in the constructor ---
   const EncounterPlan& plan_;
+  const ProposalAnswers answers_;
   std::vector<GroupRows> groups_;  // indexed like plan_.groups()
 
   // --- daily state, cleared by resetDaily ---
   // Per person_idx: slots committed today, as host (set while generating)
-  // or as invitee (set on accepting). Replies read it to reject an invitee
-  // already committed in the slot.
+  // or as invitee (set by answers_ on accepting).
   std::vector<SlotMask> committed_slots_;
   // Today's counts for the daily summary; its group counts are indexed like
   // groups_.
@@ -129,10 +115,6 @@ class CoordinatedEncounterManager {
   bool isFrequencyGroupBudgetAvailable(const Person& person, size_t person_idx,
                                        int group, int current_day,
                                        HostDay& host_day);
-
-  // How many of today's slots, from the first, the person's current visit
-  // covers. 0 when not on a visit.
-  int visitSlotsLeft(const Person& person) const;
 
   // rate_source: participation. One roll per (host, day, encounter) against
   // the host schedule's participation rate for the trigger activity on
@@ -176,15 +158,6 @@ class CoordinatedEncounterManager {
       const Person& person, size_t person_idx, const EncounterType& type,
       int current_day, int day_type_idx, HostDay& host_day,
       std::vector<EncounterProposal>& out_proposals);
-
-  // --- processProposals helpers ---
-
-  // Per-proposal decision: produces the reply (status filled in), and
-  // side-effects committed_slots_ on accept. Caller appends the result to
-  // out_replies.
-  EncounterReply replyForOneProposal(const EncounterProposal& prop,
-                                     int day_type_idx,
-                                     const ProposalSet& proposal_set);
 };
 
 }  // namespace june

@@ -145,6 +145,8 @@ of their own. Rows are written when the day's encounters are agreed, so they
 record negotiated encounters: one cancelled at its slot (too few attendees
 left to reach `min_attendees`) keeps its rows, and a participant who drops out
 keeps theirs. A host who meets alone (`min_attendees: 1`) has no rows.
+Two people who invite each other to a virtual encounter and agree to meet have
+one set of rows, for the one meeting held.
 
 Coordinated encounters support at most 64 slots per day and 255 encounter
 types; more stops the run at startup. Recording them also needs the simulation
@@ -591,6 +593,23 @@ overnight_visit:
 Encounter names must be unique. An invitee judges each proposal against
 the encounter that made it (its acceptance probability and trigger slots),
 so several encounters may share venue types.
+
+**Hosts who invite each other.** Proposing takes the host's slot, so two
+hosts who invite each other in the same slot normally both reject. The
+exception is an encounter that
+
+- is virtual (`is_virtual: true`),
+- invites exactly one person: `invite_distribution: {type: fixed, count: 1}`
+  (`count: 0` is raised to 1). A `poisson` or `binomial` count does not
+  qualify, even when it draws 1, and
+- has no `hop_schedule`.
+
+There, each still answers the other's invitation with
+`acceptance_probability`, and the two are settled as one: if either accepts,
+they meet once and the other encounter is withdrawn (the `Withdrawn` line of
+the daily summary). If both decline they do not meet, though with
+`min_attendees: 1` each host then goes alone. With any other setting, a high
+proposal rate means more hosts lose their slot to each other.
 
 ### Proposal rate
 

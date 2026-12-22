@@ -1,5 +1,5 @@
-// Daily agenda: the day's finalised encounters, deduplicated, split by slot
-// and ordered for clash resolution.
+// Daily agenda: the day's finalised encounters, split by slot and put in clash
+// order.
 
 #include <algorithm>
 #include <cstdint>
@@ -63,27 +63,6 @@ TEST_CASE("agenda: each slot is in clash order") {
   CHECK(agenda.slot(3).empty());
   CHECK(agenda.slot(-1).empty());
   CHECK(agenda.size() == 6);
-}
-
-TEST_CASE(
-    "agenda: one participant list in one slot keeps the first in clash order") {
-  // A mutual pair: A->B and B->A both accepted in slot 1. Only the first in
-  // clash order survives; the same pair in another slot, or a different list
-  // in the same slot, is a different encounter.
-  const auto agenda = june::encounters::DailyAgenda::build(
-      {
-          agendaEncounter(2, 0, 1, {1, 2}),
-          agendaEncounter(1, 0, 1, {1, 2}),
-          agendaEncounter(1, 0, 0, {1, 2}),
-          agendaEncounter(1, 1, 1, {1, 2, 3}),
-      },
-      kAgendaSeed);
-  const uint64_t mutual_kept =
-      inClashOrder({encounterKey(2, 1, 0), encounterKey(1, 1, 0)}).front();
-  CHECK(agendaKeys(agenda.slot(0)) == std::vector{encounterKey(1, 0, 0)});
-  CHECK(agendaKeys(agenda.slot(1)) ==
-        inClashOrder({mutual_kept, encounterKey(1, 1, 1)}));
-  CHECK(agenda.size() == 3);
 }
 
 TEST_CASE("agenda: an empty agenda has no encounters in any slot") {

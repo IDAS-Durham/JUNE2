@@ -31,6 +31,8 @@ EncounterDailyStats::TypeField replyField(ReplyStatus status) {
       return S::kRejectedSchedule;
     case ReplyStatus::REJECTED_DECLINED:
       return S::kRejectedDeclined;
+    case ReplyStatus::WITHDRAWN:
+      return S::kWithdrawn;
   }
   return S::kNumTypeFields;
 }
@@ -51,7 +53,7 @@ void printTypeBlock(const EncounterType& type,
   using S = EncounterDailyStats;
   const int accepted = c[S::kAccepted];
   int total_replies = 0;
-  for (int f = S::kAccepted; f <= S::kRejectedDeclined; ++f)
+  for (int f = S::kAccepted; f <= S::kWithdrawn; ++f)
     total_replies += c[f];
   double accept_rate =
       total_replies > 0 ? 100.0 * accepted / total_replies : 0.0;
@@ -70,6 +72,8 @@ void printTypeBlock(const EncounterType& type,
     out << "        Rej(not_found): " << c[S::kRejectedNotFound] << std::endl;
   if (c[S::kRejectedDead] > 0)
     out << "        Rej(dead):      " << c[S::kRejectedDead] << std::endl;
+  if (c[S::kWithdrawn] > 0)
+    out << "        Withdrawn:      " << c[S::kWithdrawn] << std::endl;
   out << "        Finalized:  " << c[S::kFinalized] << " encounters, "
       << c[S::kParticipants] << " participants" << std::endl;
 }

@@ -7,7 +7,6 @@
 #include <random>
 #include <utility>
 
-#include "simulation/encounters/visit_hop.h"
 #include "utils/filtering.h"
 
 namespace june {
@@ -29,56 +28,6 @@ int sampleCount(const InviteDistribution& dist, int n_for_binomial,
   __builtin_unreachable();  // every DistributionType is handled above
 }
 
-// Sorts proposals by (invitee, slot, clash order) so that an invitee weighs
-// one slot's proposals in the same order whichever rank generated them.
-// Required for MPI-determinism of the committed_slots_ decisions.
-std::vector<EncounterProposal> buildSortedProposals(
-    const std::vector<EncounterProposal>& in_proposals, uint64_t random_seed) {
-  std::vector<EncounterProposal> sorted(in_proposals.begin(),
-                                        in_proposals.end());
-  const EncounterClashOrder clash_order{random_seed};
-  std::sort(sorted.begin(), sorted.end(),
-            [&](const EncounterProposal& a, const EncounterProposal& b) {
-              if (a.invitee_id != b.invitee_id)
-                return a.invitee_id < b.invitee_id;
-              if (a.slot != b.slot) return a.slot < b.slot;
-              return clash_order(encounterKey(a), encounterKey(b));
-            });
-  return sorted;
-}
-
-// Slots first .. first+count-1 as a 64-bit slot mask, clipped to 0..63.
-uint64_t slotRange(int first, int count) {
-  const int begin = std::max(first, 0);
-  const int end = std::min(first + count, 64);
-  if (begin >= end) return 0;
-  const uint64_t upto_end = end == 64 ? ~uint64_t{0} : (uint64_t{1} << end) - 1;
-  return upto_end & ~((uint64_t{1} << begin) - 1);
-}
-
-// The person's slots on today's day type. Resolve has proved this exists:
-// every non-temporary schedule has every day type of the reference schedule,
-// with the same slot count (config_checks), cached_schedule_type_ never
-// points at a temporary schedule, and day_type_idx comes from
-// getDayTypeIndex. No code rechecks that (docs/adr/0015).
-const std::vector<TimeSlot>& todaysSlots(const Person& person,
-                                         int day_type_idx) {
-  return *person.cached_schedule_type_->slots_by_day_type_idx[day_type_idx];
-}
-
-// Activities a host may propose an encounter on in the slot: its ordinary
-// ones and its Coordinated-only Activities.
-ActivityMask activitiesToPropose(const TimeSlot& slot) {
-  return slot.allowed_activity_mask | slot.coordinated_only_activity_mask;
-}
-
-// Activities an invitee may accept an encounter on in the slot: whatever a
-// host could propose on, and the invitee-only ones besides.
-ActivityMask activitiesToAccept(const TimeSlot& slot) {
-  return activitiesToPropose(slot) |
-         slot.coordinated_invitee_only_activity_mask;
-}
-
 // Evaluate a person against a frequency group's rows (first-match wins).
 // Returns the row's position, or `no_row` if none matches (person not
 // eligible for this group).
@@ -92,37 +41,6 @@ uint32_t firstMatchingRow(const Person& person, const WorldState& world,
 }
 
 }  // namespace
-
-// A proposal (host=A, invitee=B, slot=S, type=T) is mutual iff the reverse
-// (B->A, S, T) is also in the set. Holds incoming and local-host proposals
-// alike, so the check works across MPI ranks. Only virtual encounters ever
-// ask it (the bypass is for them alone), and a proposal's reverse has the
-// same type, so only proposals of a virtual type go in.
-struct CoordinatedEncounterManager::ProposalSet {
-  template <typename IsVirtual>
-  ProposalSet(const std::vector<EncounterProposal>& incoming,
-              const std::vector<EncounterProposal>& host_proposals,
-              IsVirtual is_virtual) {
-    for (const auto* list : {&incoming, &host_proposals}) {
-      for (const auto& p : *list) {
-        if (is_virtual(p.encounter_type_id))
-          keys.emplace_back(encounterKey(p), p.invitee_id);
-      }
-    }
-    std::sort(keys.begin(), keys.end());
-  }
-
-  bool hasMutual(const EncounterProposal& prop) const {
-    const std::pair<uint64_t, PersonId> reverse{
-        encounterKey(prop.invitee_id, prop.slot, prop.encounter_type_id),
-        prop.host_id};
-    return std::binary_search(keys.begin(), keys.end(), reverse);
-  }
-
-  // A proposal is exactly its encounter's key plus its invitee; sorted for
-  // binary_search.
-  std::vector<std::pair<uint64_t, PersonId>> keys;
-};
 
 // Everything generateProposals knows about the host it is on: written by
 // one helper, read by the next, and reset in one place, begin. Built once
@@ -173,7 +91,8 @@ CoordinatedEncounterManager::CoordinatedEncounterManager(
       random_seed_(config.simulation.random_seed),
       schedule_(config.schedule),
       mpi_rank_(mpi_rank),
-      plan_(config.coordinated_encounters.plan()) {
+      plan_(config.coordinated_encounters.plan()),
+      answers_(world_, plan_, schedule_, random_seed_) {
   groups_.resize(plan_.groups().size());
   std::vector<bool> used(groups_.size(), false);
   for (const EncounterType& type : plan_.types())
@@ -254,12 +173,6 @@ bool CoordinatedEncounterManager::isFrequencyGroupBudgetAvailable(
     stats_.countGroupRoll(group, daily_p, hit);
   }
   return today == GroupToday::Available;
-}
-
-int CoordinatedEncounterManager::visitSlotsLeft(const Person& person) const {
-  if (!encounters::onVisit(plan_, person)) return 0;
-  const ScheduleHop& hop = person.schedule_hop;
-  return hop.slotsLeft(schedule_.tripLength(hop.hopped_schedule_id));
 }
 
 bool CoordinatedEncounterManager::rollParticipationRate(
@@ -402,7 +315,8 @@ void CoordinatedEncounterManager::generateProposals(
   // host's proposals depend only on its own state and on the (read-only)
   // world: every stream is keyed on the host, and the only state written is
   // the host's. So the decisions and draws are those of a type-by-type pass;
-  // only the order of out_proposals differs, and processProposals sorts it.
+  // only the order of out_proposals differs, and the answers do not depend on
+  // it.
   HostDay host_day(groups_.size());
   for (size_t person_idx = 0; person_idx < world_.people.size(); ++person_idx) {
     const Person& person = world_.people[person_idx];
@@ -442,8 +356,8 @@ void CoordinatedEncounterManager::proposeForOnePersonOneEncounter(
   std::array<int, kMaxSlotsPerDay> valid_slots;
   int num_valid = 0;
   // A host still on a visit is away for the slots it covers.
-  for (int s = visitSlotsLeft(person); s < static_cast<int>(slots.size());
-       ++s) {
+  for (int s = visitSlotsLeft(person, plan_, schedule_);
+       s < static_cast<int>(slots.size()); ++s) {
     if (host_day.slots & (SlotMask(1) << s)) continue;
     if (activitiesToPropose(slots[s]) & type.trigger_mask)
       valid_slots[num_valid++] = s;
@@ -470,81 +384,6 @@ void CoordinatedEncounterManager::proposeForOnePersonOneEncounter(
   }
 }
 
-void CoordinatedEncounterManager::processProposals(
-    const std::vector<EncounterProposal>& in_proposals,
-    const std::vector<EncounterProposal>& host_proposals,
-    std::vector<EncounterReply>& out_replies, int day_type_idx) {
-  std::vector<EncounterProposal> sorted_proposals =
-      buildSortedProposals(in_proposals, random_seed_);
-  const ProposalSet proposal_set(
-      sorted_proposals, host_proposals,
-      [this](uint8_t type_id) { return plan_.find(type_id)->is_virtual; });
-
-  out_replies.reserve(out_replies.size() + sorted_proposals.size());
-  for (const auto& prop : sorted_proposals) {
-    out_replies.push_back(
-        replyForOneProposal(prop, day_type_idx, proposal_set));
-  }
-}
-
-EncounterReply CoordinatedEncounterManager::replyForOneProposal(
-    const EncounterProposal& prop, int day_type_idx,
-    const ProposalSet& proposal_set) {
-  EncounterReply reply{prop, {}};
-
-  auto it = world_.person_index.find(prop.invitee_id);
-  if (it == world_.person_index.end()) {
-    reply.status = ReplyStatus::REJECTED_NOT_FOUND;
-    return reply;
-  }
-  const size_t invitee_idx = it->second;
-  const Person& invitee = world_.people[invitee_idx];
-  if (invitee.is_dead) {
-    reply.status = ReplyStatus::REJECTED_DEAD;
-    return reply;
-  }
-
-  // The type that made the proposal, by its id. Several types may share a
-  // venue type, so the venue type cannot identify one. Needed for the
-  // mutual-proposal bypass decision below.
-  const EncounterType& matched = *plan_.find(prop.encounter_type_id);
-
-  // A visit takes the invitee away for its whole length, so it cannot overlap
-  // anything else they have agreed to host or attend. An invitee on some other
-  // hop only gets this slot, but that hop may be over by then, so it is blocked
-  // the same way. A committed slot rejects, unless the mutual-proposal bypass
-  // applies: mutual proposals on 1:1 virtual encounters bypass commitment to
-  // avoid the deadlock where both partners commit the slot as hosts and then
-  // reject each other as invitees.
-  const int slots_taken =
-      matched.visit_hop ? matched.visit_hop->trip_length : 1;
-  const SlotMask taken = slotRange(prop.slot, slots_taken);
-  const bool committed = (committed_slots_[invitee_idx] & taken) != 0;
-  if (prop.slot < visitSlotsLeft(invitee) ||
-      (committed && !(matched.is_virtual && proposal_set.hasMutual(prop)))) {
-    reply.status = ReplyStatus::REJECTED_ALREADY_COMMITTED;
-    return reply;
-  }
-
-  const TimeSlot& slot = todaysSlots(invitee, day_type_idx)[prop.slot];
-  if ((activitiesToAccept(slot) & matched.trigger_mask) == 0) {
-    reply.status = ReplyStatus::REJECTED_SCHEDULE_CONFLICT;
-    return reply;
-  }
-
-  // Per-invitee deterministic RNG (no mpi_rank): each invitee of one
-  // encounter gets an independent draw.
-  SplitMix64 gen(mix_seed(random_seed_, encounterKey(prop),
-                          prop.invitee_id, 0xACCE97ULL));
-  if (uniform01(gen) > matched.acceptance_probability) {
-    reply.status = ReplyStatus::REJECTED_DECLINED;
-  } else {
-    reply.status = ReplyStatus::ACCEPTED;
-    committed_slots_[invitee_idx] |= taken;
-  }
-  return reply;
-}
-
 void CoordinatedEncounterManager::finalizeEncounters(
     const std::vector<EncounterReply>& replies,
     std::vector<CoordinatedEncounter>& out_finalized) {
@@ -565,12 +404,16 @@ void CoordinatedEncounterManager::finalizeEncounters(
     size_t end = begin + 1;
     while (end < order.size() && keys[order[end]] == keys[order[begin]]) ++end;
 
+    bool withdrawn = false;
     attendees.assign(1, first.host_id);
     for (size_t k = begin; k < end; ++k) {
       const EncounterReply& r = replies[order[k]];
       if (r.status == ReplyStatus::ACCEPTED) attendees.push_back(r.invitee_id);
+      if (r.status == ReplyStatus::WITHDRAWN) withdrawn = true;
     }
     begin = end;
+    // Not even the host alone: they are elsewhere.
+    if (withdrawn) continue;
     std::sort(attendees.begin(), attendees.end());
     attendees.erase(std::unique(attendees.begin(), attendees.end()),
                     attendees.end());
@@ -618,12 +461,11 @@ CoordinatedEncounterManager::negotiateDay(int current_day, int day_type_idx,
   generateProposals(current_day, local_proposals, day_type_idx);
   stats_.countProposals(local_proposals);
 
-  // The local proposals stay, for the mutual-proposal check.
+  // The local proposals stay: the answers need them too.
   const std::vector<EncounterProposal> proposals_here =
       exchange.proposals(local_proposals);
-  std::vector<EncounterReply> local_replies;
-  processProposals(proposals_here, local_proposals, local_replies,
-                   day_type_idx);
+  std::vector<EncounterReply> local_replies = answers_.answer(
+      proposals_here, local_proposals, committed_slots_, day_type_idx);
 
   const std::vector<EncounterReply> replies_here =
       exchange.replies(std::move(local_replies));

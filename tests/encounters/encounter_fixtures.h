@@ -29,12 +29,12 @@ struct CoordinatedEncounterManagerTestAccess {
                                 int day_type_idx) {
     cem.generateProposals(day, out, day_type_idx);
   }
-  static void processProposals(
+  // One rank: every proposal is both received here and made here.
+  static std::vector<EncounterReply> answerProposals(
       CoordinatedEncounterManager& cem,
-      const std::vector<EncounterProposal>& in_proposals,
-      const std::vector<EncounterProposal>& host_proposals,
-      std::vector<EncounterReply>& out, int day_type_idx) {
-    cem.processProposals(in_proposals, host_proposals, out, day_type_idx);
+      const std::vector<EncounterProposal>& proposals, int day_type_idx) {
+    return cem.answers_.answer(proposals, proposals, cem.committed_slots_,
+                               day_type_idx);
   }
   static void finalizeEncounters(CoordinatedEncounterManager& cem,
                                  const std::vector<EncounterReply>& replies,
@@ -384,13 +384,11 @@ struct DayResult {
   std::vector<CoordinatedEncounter> finalised;
 };
 
-// One rank: every proposal is both incoming and the host's own.
 inline DayResult runDay(CoordinatedEncounterManager& cem, int day = 0,
                         int day_type_idx = 0) {
   DayResult result;
   Steps::generateProposals(cem, day, result.proposals, day_type_idx);
-  Steps::processProposals(cem, result.proposals, result.proposals,
-                          result.replies, day_type_idx);
+  result.replies = Steps::answerProposals(cem, result.proposals, day_type_idx);
   Steps::finalizeEncounters(cem, result.replies, result.finalised);
   return result;
 }
@@ -402,6 +400,7 @@ struct ReplyCounts {
   int already_committed = 0;
   int schedule_conflict = 0;
   int declined = 0;
+  int withdrawn = 0;
 };
 
 inline ReplyCounts statusOf(const std::vector<EncounterReply>& replies) {
@@ -418,6 +417,7 @@ inline ReplyCounts statusOf(const std::vector<EncounterReply>& replies) {
         ++counts.schedule_conflict;
         break;
       case ReplyStatus::REJECTED_DECLINED: ++counts.declined; break;
+      case ReplyStatus::WITHDRAWN: ++counts.withdrawn; break;
     }
   }
   return counts;

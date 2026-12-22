@@ -193,7 +193,7 @@ std::vector<EncounterReply> repliesFrom(int sender, int round, int num_ranks) {
     reply.slot = origin.word(4);
     reply.encounter_type_id = origin.byte(5);
     reply.status = static_cast<ReplyStatus>(
-        origin.below(6, static_cast<int>(ReplyStatus::REJECTED_DECLINED) + 1));
+        origin.below(6, static_cast<int>(ReplyStatus::WITHDRAWN) + 1));
     replies.push_back(reply);
   }
   return replies;

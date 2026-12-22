@@ -17,15 +17,9 @@ class DailyAgenda {
 
   // From every finalised encounter this rank takes part in today: those its
   // own hosts finalised and, under MPI, those from other ranks that have a
-  // participant here. The order they come in does not matter.
-  //
-  // - Dedup: of the encounters with the same participants in the same slot
-  //   (both halves of a mutual A->B, B->A pair), only the first in clash
-  //   order (EncounterClashOrder for random_seed) is kept.
-  // - Order: each slot's encounters are in clash order, a total order on the
-  //   encounter key, so it is the same at any rank count. Injection order is
-  //   behaviour: a person in two encounters of one slot ends up at the later
-  //   one.
+  // participant here. The order they come in does not matter: each slot's
+  // encounters are put in clash order (EncounterClashOrder for random_seed), a
+  // total order on the encounter key, so it is the same at any rank count.
   static DailyAgenda build(std::vector<CoordinatedEncounter> encounters,
                            uint64_t random_seed);
 

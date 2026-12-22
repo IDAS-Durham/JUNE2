@@ -1,10 +1,15 @@
-// processProposals: how an invitee answers, and the slots an answer takes.
+// ProposalAnswers: how an invitee answers, and the slots an answer takes.
 
+#include <algorithm>
+#include <map>
+#include <random>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "doctest.h"
 #include "encounters/encounter_fixtures.h"
+#include "simulation/encounters/proposal_answers.h"
 
 using namespace june;
 using namespace june::encounter_fixtures;
@@ -13,14 +18,16 @@ namespace {
 
 const SlotList kOneOpenSlot = {{"all_day", {"leisure", "residence"}}};
 
+// Answers on a single rank, nobody having committed a slot beforehand.
 std::vector<EncounterReply> repliesTo(
     EncounterTestWorld& tw, const std::vector<EncounterProposal>& proposals,
     int day_type_idx = 0) {
   resolveEncounters(tw);
-  CoordinatedEncounterManager cem(tw.world, tw.config, 0);
-  std::vector<EncounterReply> replies;
-  Steps::processProposals(cem, proposals, proposals, replies, day_type_idx);
-  return replies;
+  const ProposalAnswers answers(
+      tw.world, tw.config.coordinated_encounters.plan(), tw.config.schedule,
+      tw.config.simulation.random_seed);
+  std::vector<SlotMask> committed_slots(tw.world.people.size(), 0);
+  return answers.answer(proposals, proposals, committed_slots, day_type_idx);
 }
 
 ReplyStatus replyTo(EncounterTestWorld& tw, const EncounterProposal& message,
@@ -156,11 +163,8 @@ TEST_CASE("replies: an accepted slot is taken until the day resets") {
   scheduleAll(tw, "open",
               {{"s0", {"leisure", "residence"}},
                {"s1", {"leisure", "residence"}}});
-  resolveEncounters(tw);
-  CoordinatedEncounterManager cem(tw.world, tw.config, 0);
   auto answer = [&](const std::vector<EncounterProposal>& proposals) {
-    std::vector<EncounterReply> replies;
-    Steps::processProposals(cem, proposals, proposals, replies, 0);
+    auto replies = repliesTo(tw, proposals);
     REQUIRE(replies.size() == proposals.size());
     return replies;
   };
@@ -178,9 +182,15 @@ TEST_CASE("replies: an accepted slot is taken until the day resets") {
     CHECK(replies[1].status == ReplyStatus::ACCEPTED);
   }
   SUBCASE("a new day frees the slot") {
-    CHECK(answer({proposal(0, 1)})[0].status == ReplyStatus::ACCEPTED);
+    resolveEncounters(tw);
+    CoordinatedEncounterManager cem(tw.world, tw.config, 0);
+    auto status = [&] {
+      return Steps::answerProposals(cem, {proposal(0, 1)}, 0).at(0).status;
+    };
+    CHECK(status() == ReplyStatus::ACCEPTED);
+    CHECK(status() == ReplyStatus::REJECTED_ALREADY_COMMITTED);
     Steps::resetDaily(cem);
-    CHECK(answer({proposal(0, 1)})[0].status == ReplyStatus::ACCEPTED);
+    CHECK(status() == ReplyStatus::ACCEPTED);
   }
 }
 
@@ -193,6 +203,85 @@ TEST_CASE("replies: the invitee's schedule is today's day type") {
         ReplyStatus::ACCEPTED);
   CHECK(replyTo(tw, proposal(0, 1), /*day_type_idx=*/0) ==
         ReplyStatus::REJECTED_SCHEDULE_CONFLICT);
+}
+
+// ---- A crowd of competing proposals ----
+
+namespace {
+
+using Answer = std::tuple<PersonId, PersonId, int, ReplyStatus>;
+
+// Each reply as (host, invitee, slot, status), in a fixed order.
+std::vector<Answer> sortedAnswers(const std::vector<EncounterReply>& replies) {
+  std::vector<Answer> answers;
+  for (const auto& reply : replies)
+    answers.emplace_back(reply.host_id, reply.invitee_id, reply.slot,
+                         reply.status);
+  std::sort(answers.begin(), answers.end());
+  return answers;
+}
+
+// Hosts 0 to 3 invite everyone to a virtual encounter in both slots, so they
+// invite each other mutually and compete for 4 to 6. Half the answers are
+// willing. Also invited: 7, who is dead, and 9999, who is not on this rank.
+EncounterTestWorld crowdWorld() {
+  auto options = virtualOptions();
+  options.people = 8;
+  options.acceptance_probability = 0.5;
+  auto tw = buildEncounterWorld(options);
+  scheduleAll(tw, "open", {{"s0", {"leisure"}}, {"s1", {"leisure"}}});
+  tw.world.people[7].is_dead = true;
+  return tw;
+}
+
+std::vector<EncounterProposal> crowdProposals() {
+  std::vector<EncounterProposal> proposals;
+  for (PersonId host = 0; host < 4; ++host)
+    for (PersonId invitee : {0, 1, 2, 3, 4, 5, 6, 7, 9999})
+      for (int slot : {0, 1})
+        if (invitee != host)
+          proposals.push_back(proposal(host, invitee, makeVirtualVenueId(host),
+                                       kUnknownVenueTypeId, slot));
+  return proposals;
+}
+
+}  // namespace
+
+TEST_CASE("replies: the order proposals arrive in changes no answer") {
+  auto tw = crowdWorld();
+  auto proposals = crowdProposals();
+  const auto expected = sortedAnswers(repliesTo(tw, proposals));
+
+  std::mt19937 shuffler(1);
+  for (int round = 0; round < 20; ++round) {
+    CAPTURE(round);
+    std::shuffle(proposals.begin(), proposals.end(), shuffler);
+    CHECK(sortedAnswers(repliesTo(tw, proposals)) == expected);
+  }
+}
+
+TEST_CASE("replies: every proposal gets exactly one reply") {
+  auto tw = crowdWorld();
+  const auto proposals = crowdProposals();
+  const auto replies = repliesTo(tw, proposals);
+
+  auto keysOf = [](const auto& messages) {
+    std::vector<std::pair<uint64_t, PersonId>> keys;
+    for (const auto& message : messages)
+      keys.emplace_back(encounterKey(message), message.invitee_id);
+    std::sort(keys.begin(), keys.end());
+    return keys;
+  };
+  CHECK(keysOf(replies) == keysOf(proposals));
+
+  // The crowd draws every kind of answer its proposals can get.
+  const auto counts = statusOf(replies);
+  CHECK(counts.accepted > 0);
+  CHECK(counts.already_committed > 0);
+  CHECK(counts.declined > 0);
+  CHECK(counts.withdrawn > 0);
+  CHECK(counts.dead > 0);
+  CHECK(counts.not_found > 0);
 }
 
 // ---- Invitee-only activities: accept an encounter, never propose one ----
@@ -291,12 +380,8 @@ TEST_CASE("replies: someone still visiting neither proposes nor accepts") {
   for (const auto& message : proposals)
     if (message.host_id == 1) CHECK(message.slot != 0);
 
-  Steps::resetDaily(cem);
-  auto invite = visitInvite(tw, 0);
-  std::vector<EncounterReply> replies;
-  Steps::processProposals(cem, {invite}, {invite}, replies, 0);
-  REQUIRE(replies.size() == 1);
-  CHECK(replies[0].status == ReplyStatus::REJECTED_ALREADY_COMMITTED);
+  CHECK(replyTo(tw, visitInvite(tw, 0)) ==
+        ReplyStatus::REJECTED_ALREADY_COMMITTED);
 }
 
 TEST_CASE("replies: a repeated or swapped visit blocks the slots it has left") {
@@ -357,4 +442,135 @@ TEST_CASE("replies: a visit after the current one ends is blocked in full") {
   REQUIRE(replies.size() == 2);
   CHECK(replies[0].status == ReplyStatus::ACCEPTED);
   CHECK(replies[1].status == ReplyStatus::REJECTED_ALREADY_COMMITTED);
+}
+
+// ---- Hosts who invite each other ----
+
+namespace {
+
+// Two friends free in two slots, and a two-slot trip for a type to hop onto.
+EncounterTestWorld mutualWorld(const EncounterWorldOptions& options) {
+  auto tw = buildEncounterWorld(options);
+  scheduleAll(tw, "open", {{"early", {"leisure"}}, {"late", {"leisure"}}});
+  ScheduleType trip;
+  trip.name = "trip";
+  trip.is_temporary = true;
+  trip.flat_slots.resize(2);
+  tw.config.schedule.schedule_types = {trip};
+  resolveEncounters(tw);
+  return tw;
+}
+
+// How 1 answers 0's invite and 0 answers 1's, both with every slot already
+// committed: only a mutual pair is let past that.
+ReplyCounts answersWhenCommitted(EncounterTestWorld& tw, int second_slot = 0,
+                                 uint8_t second_type_id = 0) {
+  resolveEncounters(tw);
+  const ProposalAnswers answers(
+      tw.world, tw.config.coordinated_encounters.plan(), tw.config.schedule,
+      tw.config.simulation.random_seed);
+  const std::vector<EncounterProposal> proposals = {
+      proposal(0, 1),
+      proposal(1, 0, kFirstEncounterVenueId, kEncounterVenueTypeId,
+               second_slot, second_type_id)};
+  std::vector<SlotMask> committed_slots(tw.world.people.size(), 0b11);
+  return statusOf(answers.answer(proposals, proposals, committed_slots, 0));
+}
+
+}  // namespace
+
+TEST_CASE("replies: hosts of a one-invite virtual type can still meet") {
+  auto tw = mutualWorld(virtualOptions());
+  CHECK(answersWhenCommitted(tw).accepted > 0);
+}
+
+TEST_CASE(
+    "replies: a mutual pair gets one verdict from its two draws, the same on "
+    "each partner's rank") {
+  auto options = virtualOptions();
+  options.acceptance_probability = 0.5;
+  auto tw = mutualWorld(options);
+  const EncounterProposal forward = proposal(0, 1);
+  const EncounterProposal reverse = proposal(1, 0);
+
+  // One partner's rank: receives the other's proposal, made its own.
+  auto reply_on_own_rank = [&](const EncounterProposal& received,
+                               const EncounterProposal& made_here) {
+    const ProposalAnswers answers(
+        tw.world, tw.config.coordinated_encounters.plan(), tw.config.schedule,
+        tw.config.simulation.random_seed);
+    std::vector<SlotMask> committed_slots(tw.world.people.size(), 0b01);
+    const auto replies =
+        answers.answer({received}, {made_here}, committed_slots, 0);
+    REQUIRE(replies.size() == 1);
+    return replies[0].status;
+  };
+
+  std::map<std::pair<bool, bool>, int> outcomes;
+  for (int seed = 0; seed < 100; ++seed) {
+    CAPTURE(seed);
+    tw.config.simulation.random_seed = seed;
+    // Sent alone, a proposal is answered by its draw.
+    const bool forward_accepts =
+        replyTo(tw, forward) == ReplyStatus::ACCEPTED;
+    const bool reverse_accepts =
+        replyTo(tw, reverse) == ReplyStatus::ACCEPTED;
+    ++outcomes[{forward_accepts, reverse_accepts}];
+
+    ReplyStatus expected_forward = ReplyStatus::REJECTED_DECLINED;
+    ReplyStatus expected_reverse = ReplyStatus::REJECTED_DECLINED;
+    if (forward_accepts || reverse_accepts) {
+      const EncounterClashOrder clash_order{static_cast<uint64_t>(seed)};
+      const bool forward_held =
+          forward_accepts &&
+          (!reverse_accepts ||
+           clash_order(encounterKey(forward), encounterKey(reverse)));
+      expected_forward =
+          forward_held ? ReplyStatus::ACCEPTED : ReplyStatus::WITHDRAWN;
+      expected_reverse =
+          forward_held ? ReplyStatus::WITHDRAWN : ReplyStatus::ACCEPTED;
+    }
+    CHECK(reply_on_own_rank(forward, reverse) == expected_forward);
+    CHECK(reply_on_own_rank(reverse, forward) == expected_reverse);
+  }
+  CHECK(outcomes.size() == 4);  // every pair of draws came up
+}
+
+TEST_CASE("replies: hosts who invite each other otherwise both reject") {
+  auto options = virtualOptions();
+  SUBCASE("physical") {
+    auto tw = mutualWorld({});
+    CHECK(answersWhenCommitted(tw).already_committed == 2);
+  }
+  SUBCASE("several invites") {
+    options.invites = InviteDistribution{DistributionType::FIXED, 1.0, 0.5, 2};
+    auto tw = mutualWorld(options);
+    CHECK(answersWhenCommitted(tw).already_committed == 2);
+  }
+  SUBCASE("a random number of invites") {
+    options.invites = InviteDistribution{DistributionType::POISSON, 1.0};
+    auto tw = mutualWorld(options);
+    CHECK(answersWhenCommitted(tw).already_committed == 2);
+  }
+  SUBCASE("a hop schedule") {
+    auto tw = mutualWorld(options);
+    tw.config.coordinated_encounters.encounters[0].hop_schedule = "trip";
+    CHECK(answersWhenCommitted(tw).already_committed == 2);
+  }
+  SUBCASE("different slots") {
+    auto tw = mutualWorld(options);
+    CHECK(answersWhenCommitted(tw, /*second_slot=*/1).already_committed == 2);
+  }
+  SUBCASE("different types") {
+    auto tw = mutualWorld(options);
+    auto& defs = tw.config.coordinated_encounters.encounters;
+    CoordinatedEncounterDef other = defs.front();
+    other.name = "other_encounters";
+    defs.push_back(other);
+    resolveEncounters(tw);
+    const uint8_t other_id =
+        tw.config.coordinated_encounters.plan().types()[1].type_id;
+    REQUIRE(other_id != 0);
+    CHECK(answersWhenCommitted(tw, 0, other_id).already_committed == 2);
+  }
 }

@@ -29,6 +29,7 @@ class EncounterDailyStats {
     kRejectedCommitted,
     kRejectedSchedule,
     kRejectedDeclined,
+    kWithdrawn,
     kFinalized,
     kParticipants,
     kNumTypeFields

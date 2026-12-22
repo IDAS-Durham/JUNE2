@@ -22,7 +22,10 @@ enum class ReplyStatus : uint8_t {
   REJECTED_DEAD,
   REJECTED_ALREADY_COMMITTED,
   REJECTED_SCHEDULE_CONFLICT,
-  REJECTED_DECLINED
+  REJECTED_DECLINED,
+  // The encounter is off, whatever its min_attendees: its host and invitee
+  // are not to meet in it. Not a refusal, so not a rejection.
+  WITHDRAWN
 };
 
 struct EncounterProposal {
@@ -58,7 +61,7 @@ struct CoordinatedEncounter {
   SubsetIndex host_subset_index = -1;
 
   // Host and accepted invitees, sorted by id with no repeats. Callers rely on
-  // the order: log rows follow it, and dedup compares whole lists.
+  // the order: log rows follow it.
   std::vector<PersonId> participants;
 };
 
@@ -122,10 +125,10 @@ inline EncounterKeyParts unpackEncounterKey(uint64_t key) {
 }
 
 // Clash order: the order an invitee weighs one slot's proposals in (the first
-// accepted takes the slot) and the order one slot's encounters are injected in
-// (a person in two ends up at the later). Ordering by the key alone would
-// settle every clash by host id, so this orders by a seeded hash of the key,
-// ties broken by the key: a total order, the same at any rank count, and
+// accepted takes the slot), which of a mutual pair is held if both accept, and
+// the order one slot's encounters are injected in. Ordering by the key alone
+// would settle every clash by host id, so this orders by a seeded hash of the
+// key, ties broken by the key: a total order, the same at any rank count, and
 // different for each random seed.
 struct EncounterClashOrder {
   uint64_t random_seed;

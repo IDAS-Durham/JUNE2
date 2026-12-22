@@ -120,7 +120,7 @@ class Simulator {
   std::unique_ptr<CoordinatedEncounterManager> coordinated_encounter_manager_;
   // How the negotiation crosses ranks; set with the manager.
   std::unique_ptr<EncounterExchange> encounter_exchange_;
-  // Today's encounters on this rank, deduped and split by slot. Built once by
+  // Today's encounters on this rank, split by slot. Built once by
   // negotiateAndLogDailyEncounters; injection only reads it.
   encounters::DailyAgenda encounter_agenda_;
 
