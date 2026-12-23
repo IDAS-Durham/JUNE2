@@ -90,8 +90,7 @@ std::vector<GoingAheadEncounter> goingAhead(
 //
 // Trigger activities and min_attendees come from the plan's type owning the
 // encounter's type id (EncounterPlan::find). Every encounter must have an
-// owner; that is not checked, and one without is undefined behaviour
-// (docs/adr/0015).
+// owner; that is not checked, and one without is undefined behaviour.
 //
 // A virtual encounter is at no Venue at all, so its Slot Venue Type is absent
 // and enc.venue_type_id is not read. Whether it is virtual is answered by

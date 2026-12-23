@@ -21,7 +21,7 @@ static_assert(kMaxSlotsPerDay == 64, "SlotMask holds one day's slots");
 // every non-temporary schedule has slots for every day type in the cycle, the
 // same number as the reference schedule, and no trip returns to a temporary
 // schedule (config_checks). day_type_idx comes from getDayTypeIndex. No code
-// rechecks that (docs/adr/0015).
+// rechecks that.
 inline const std::vector<TimeSlot>& todaysSlots(const Person& person,
                                                 int day_type_idx) {
   return *person.cached_schedule_type_->slots_by_day_type_idx[day_type_idx];
