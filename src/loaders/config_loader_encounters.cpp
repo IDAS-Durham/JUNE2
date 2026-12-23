@@ -32,6 +32,35 @@ double rateUnitDivisor(const std::string& rate_unit,
                            "' has unknown rate_unit '" + rate_unit + "'");
 }
 
+// Turn one rate cell into a daily probability. Rows are first-match-wins, so a
+// row skipped for a bad cell would hand its people to a later row's rate: every
+// bad cell throws instead. `where` names the group, file, row and column.
+double parseDailyProbability(const std::string& cell, double divisor,
+                             const std::string& rate_unit,
+                             const std::string& where) {
+  if (cell.empty())
+    throw std::runtime_error(where +
+                             " is blank or missing. Write 0 for no encounters, "
+                             "or remove the row.");
+  size_t characters_read = 0;
+  double raw_rate = 0.0;
+  try {
+    raw_rate = std::stod(cell, &characters_read);
+  } catch (const std::exception&) {
+    characters_read = 0;
+  }
+  if (characters_read != cell.size())
+    throw std::runtime_error(where + " is not a valid number: '" + cell + "'");
+  const double daily_probability = raw_rate / divisor;
+  // Written so that NaN fails too.
+  if (!(daily_probability >= 0.0 && daily_probability <= 1.0))
+    throw std::runtime_error(where + " is '" + cell + "' " + rate_unit +
+                             ", a daily probability of " +
+                             std::to_string(daily_probability) +
+                             "; it must be in [0, 1]");
+  return daily_probability;
+}
+
 // Parse a single `frequency_groups:` entry (one named CSV-backed rate source).
 // Reads the CSV via csv::loadFilteredCSV, converts the per-person rate to a
 // daily probability using the configured rate_unit, and populates the
@@ -79,17 +108,17 @@ FrequencyGroup parseFrequencyGroup(const std::string& name,
                              fg.csv_path + "' missing rate_column '" +
                              fg.rate_column + "'");
 
+  int row_num = 0;
   for (const auto& row : table.rows) {
+    ++row_num;
     FrequencyRow fr;
     fr.criteria = row.criteria;
     auto it = row.values.find(fg.rate_column);
-    if (it == row.values.end() || it->second.empty()) continue;
-    try {
-      double raw = std::stod(it->second);
-      fr.daily_probability = raw / divisor;
-    } catch (...) {
-      continue;
-    }
+    const std::string cell = it == row.values.end() ? "" : it->second;
+    fr.daily_probability = parseDailyProbability(
+        cell, divisor, fg.rate_unit,
+        "frequency_group '" + fg.name + "' CSV '" + fg.csv_path +
+            "' data row " + std::to_string(row_num) + ": " + fg.rate_column);
     fg.rows.push_back(std::move(fr));
   }
 
@@ -309,9 +338,9 @@ CoordinatedEncounterConfig ConfigLoader::loadCoordinatedEncounters(
   if (ce_node["enabled"]) {
     config.enabled = ce_node["enabled"].as<bool>();
   }
-  // Optional: frequency_groups block. Each group specifies a CSV whose
-  // per-person rate overrides the scalar proposal_probability for any
-  // encounter that declares `frequency_group: "<name>"`.
+  // Optional: frequency_groups block. A group with a CSV is the rate
+  // source of every encounter that declares `frequency_group: "<name>"`; such
+  // an encounter may not also set proposal_probability.
   if (ce_node["frequency_groups"]) {
     for (const auto& kv : ce_node["frequency_groups"]) {
       std::string name = kv.first.as<std::string>();

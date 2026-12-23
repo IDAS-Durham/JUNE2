@@ -136,11 +136,33 @@ std::vector<const CoordinatedEncounterDef*> inPriorityOrder(
   return ordered;
 }
 
-// Checks that need nothing but the defs, so they hold whether or not the
-// feature is switched on.
+// The loader checks the cells it reads; this holds groups built in code to the
+// same range. Sorted, so the first error reported is the same on every build.
+void checkGroupRates(
+    const std::unordered_map<std::string, FrequencyGroup>& frequency_groups) {
+  std::vector<std::string> names;
+  for (const auto& [name, group] : frequency_groups) names.push_back(name);
+  std::sort(names.begin(), names.end());
+  for (const std::string& name : names) {
+    int row_num = 0;
+    for (const FrequencyRow& row : frequency_groups.at(name).rows) {
+      ++row_num;
+      // Written so that NaN fails too.
+      if (!(row.daily_probability >= 0.0 && row.daily_probability <= 1.0))
+        throw std::runtime_error("frequency_group '" + name + "' row " +
+                                 std::to_string(row_num) +
+                                 " daily probability must be in [0, 1], got " +
+                                 std::to_string(row.daily_probability));
+    }
+  }
+}
+
+// Checks that need nothing but the defs and groups, so they hold whether or not
+// the feature is switched on.
 void checkDefs(
     const std::vector<const CoordinatedEncounterDef*>& ordered_defs,
     const std::unordered_map<std::string, FrequencyGroup>& frequency_groups) {
+  checkGroupRates(frequency_groups);
   // The name keys the encounter type id an invitee uses to find the def a
   // proposal came from, so two defs sharing a name would be indistinguishable.
   std::unordered_set<std::string> seen_names;
