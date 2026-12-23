@@ -4,6 +4,7 @@
 #include <cassert>
 #include <cmath>
 #include <iostream>
+#include <map>
 #include <random>
 #include <stdexcept>
 #include <unordered_set>
@@ -1109,6 +1110,26 @@ static ActivityMask computeActivityMaskFromNames(
   return mask;
 }
 
+// Every participation rate is a probability, whether or not anyone uses the
+// schedule. Sorted, so the first error reported is the same on every build.
+static void checkParticipationRates(const ScheduleType& sched_type) {
+  std::map<std::pair<std::string, std::string>, double> rates;
+  for (const auto& [day_type, rate_by_activity] :
+       sched_type.participation_by_day_type) {
+    for (const auto& [activity, rate] : rate_by_activity)
+      rates[{day_type, activity}] = rate;
+  }
+  for (const auto& [day_type_and_activity, rate] : rates) {
+    // Written so that NaN fails too.
+    if (!(rate >= 0.0 && rate <= 1.0))
+      throw std::runtime_error(
+          "schedule type '" + sched_type.name + "' participation of '" +
+          day_type_and_activity.second + "' on day type '" +
+          day_type_and_activity.first + "' must be in [0, 1], got " +
+          std::to_string(rate));
+  }
+}
+
 void ScheduleConfig::resolveSlots(const WorldState& world) {
   // Build cycle_to_type_idx: cycle position -> index into day_type_names
   cycle_to_type_idx.resize(day_type_cycle.size());
@@ -1230,6 +1251,8 @@ void ScheduleConfig::resolveSlots(const WorldState& world) {
       sched_type.linked_activities_mask |= bit;
       sched_type.force_hybrid_mask |= bit;  // implies force_hybrid
     }
+
+    checkParticipationRates(sched_type);
 
     // Build participation_by_day_type_id[dt_idx][act_idx]
     sched_type.participation_by_day_type_id.assign(

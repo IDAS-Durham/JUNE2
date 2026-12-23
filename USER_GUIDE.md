@@ -454,6 +454,7 @@ schedule_types:
 - `participation` is the per-day probability the person engages in
   that activity at all. `0.3` weekday leisure ⇒ 30% chance to leave
   the house for leisure on a weekday.
+  Each value must be in [0, 1], or the run fails at start-up.
 - `remain_at_previous_venue` is a built-in activity with no venues of its
   own: the person stays at the venue (and subset) they were at the timestep
   before. It falls back to their residence when they were at no venue (dead,
