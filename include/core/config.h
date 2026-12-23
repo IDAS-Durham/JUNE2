@@ -576,9 +576,8 @@ struct ContactMatrixConfig {
   bool allow_default_matrix = false;
 
   /// Whether finalizeResolvedMatrices has run. Anything that computes
-  /// transmission checks this up front: an unresolved lookup would otherwise
-  /// throw partway through a slot, and under MPI a single rank throwing
-  /// inside a collective hangs the whole job instead of failing it.
+  /// transmission checks this up front, so a missed resolve is reported clearly
+  /// at startup rather than by a lookup throwing partway through a slot.
   bool isResolved() const { return resolved_finalized_; }
 
  private:

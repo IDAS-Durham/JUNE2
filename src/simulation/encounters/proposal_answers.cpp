@@ -26,12 +26,13 @@ std::vector<EncounterProposal> buildSortedProposals(
   return sorted;
 }
 
-// Slots first .. first+count-1 as a 64-bit slot mask, clipped to 0..63.
+// Slots first .. first+count-1 as a slot mask, clipped to 0..kMaxSlotsPerDay-1.
 SlotMask slotRange(int first, int count) {
   const int begin = std::max(first, 0);
-  const int end = std::min(first + count, 64);
+  const int end = std::min(first + count, kMaxSlotsPerDay);
   if (begin >= end) return 0;
-  const uint64_t upto_end = end == 64 ? ~uint64_t{0} : (uint64_t{1} << end) - 1;
+  const uint64_t upto_end =
+      end == kMaxSlotsPerDay ? ~uint64_t{0} : (uint64_t{1} << end) - 1;
   return upto_end & ~((uint64_t{1} << begin) - 1);
 }
 

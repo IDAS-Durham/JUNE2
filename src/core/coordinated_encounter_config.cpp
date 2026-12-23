@@ -270,7 +270,7 @@ void registerTypeNames(
 // matching row is worked out once and kept (ProposalGenerator),
 // so a filter whose answer changes with the day is refused.
 std::vector<PlannedGroup> planGroups(
-    std::unordered_map<std::string, FrequencyGroup>& frequency_groups,
+    const std::unordered_map<std::string, FrequencyGroup>& frequency_groups,
     const WorldState& world) {
   std::vector<PlannedGroup> groups;
   for (const auto& [name, group] : frequency_groups)
@@ -280,16 +280,15 @@ std::vector<PlannedGroup> planGroups(
               return a.name < b.name;
             });
   for (PlannedGroup& planned : groups) {
-    std::vector<FrequencyRow>& rows = frequency_groups.at(planned.name).rows;
+    planned.rows = frequency_groups.at(planned.name).rows;
     int row_num = 0;
-    for (FrequencyRow& row : rows) {
+    for (FrequencyRow& row : planned.rows) {
       ++row_num;
       for (SelectionCriterion& c : row.criteria) {
         c.resolveFixedOrThrow(world, "frequency_group '" + planned.name +
                                          "' row " + std::to_string(row_num));
       }
     }
-    planned.rows = rows;
   }
   return groups;
 }
