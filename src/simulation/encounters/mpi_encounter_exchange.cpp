@@ -98,8 +98,8 @@ const char* unpackReply(const char* ptr, june::EncounterReply& r) {
 }
 
 // Checks that per-rank byte counts fit in int (MPI_Alltoallv uses int counts).
-// Returns true on success; on failure prints context and calls MPI_Abort.
-bool checkByteOverflow(const std::vector<int>& counts, int wire_size, int rank,
+// On failure prints context and calls MPI_Abort.
+void checkByteOverflow(const std::vector<int>& counts, int wire_size, int rank,
                        const char* tag) {
   const int64_t int_max = std::numeric_limits<int>::max();
   int64_t running = 0;
@@ -111,7 +111,6 @@ bool checkByteOverflow(const std::vector<int>& counts, int wire_size, int rank,
                 << " * wire_size=" << wire_size << " = " << bytes
                 << " (int max " << int_max << ")" << std::endl;
       MPI_Abort(MPI_COMM_WORLD, 101);
-      return false;
     }
     running += bytes;
     if (running > int_max) {
@@ -119,10 +118,8 @@ bool checkByteOverflow(const std::vector<int>& counts, int wire_size, int rank,
                 << " cumulative byte total overflows int at rank " << r
                 << " (running=" << running << ")" << std::endl;
       MPI_Abort(MPI_COMM_WORLD, 102);
-      return false;
     }
   }
-  return true;
 }
 
 // Checks that a finalised-encounter buffer size fits in int (MPI_Allgatherv
@@ -140,11 +137,11 @@ void checkFinalisedBytesFitInt(int64_t bytes, int rank, const char* what) {
 // =============================================================================
 // Templated route-and-Alltoallv exchange shared by encounter proposals and
 // replies. The call sites differ only in the record type, wire size, pack and
-// unpack functions, routing field, abort code, and the name used in error
-// messages ("proposal" / "reply"). All of those are passed in; the byte-level
-// wire format is the caller's responsibility (delegated to pack_fn /
-// unpack_fn). Received records are not checked here: test_mpi_encounter_wire
-// guards the wire.
+// unpack functions, routing field, and the name used in error messages
+// ("proposal" / "reply"). All of those are passed in; the byte-level wire
+// format is the caller's responsibility (delegated to pack_fn / unpack_fn).
+// Received records are not checked here: test_mpi_encounter_wire guards the
+// wire.
 //
 // Template parameters are deduced; pack_fn / unpack_fn / etc. are passed as
 // free functions or lambdas: no std::function, no heap, no vtable dispatch.
@@ -153,8 +150,7 @@ template <typename T, typename Pack, typename Unpack, typename Route>
 void exchangeRoutedRecords(const std::vector<T>& local_records,
                            std::vector<T>& records_for_this_rank, int rank,
                            int num_ranks, int wire_size, const char* kind,
-                           int total_neg_abort, Pack pack_fn, Unpack unpack_fn,
-                           Route route_fn) {
+                           Pack pack_fn, Unpack unpack_fn, Route route_fn) {
   // Route each record to its target rank. A record for a person no rank holds
   // stays here, where it is rejected as not found and counted, as at 1 rank.
   std::vector<std::vector<T>> per_rank(num_ranks);
@@ -176,31 +172,19 @@ void exchangeRoutedRecords(const std::vector<T>& local_records,
   send_counts[rank] = 0;  // Don't send to self
 
   std::string send_tag = std::string(kind) + " send";
-  if (!checkByteOverflow(send_counts, wire_size, rank, send_tag.c_str())) {
-    return;
-  }
+  checkByteOverflow(send_counts, wire_size, rank, send_tag.c_str());
 
   std::vector<int> recv_counts(num_ranks, 0);
   MPI_Alltoall(send_counts.data(), 1, MPI_INT, recv_counts.data(), 1, MPI_INT,
                MPI_COMM_WORLD);
 
   std::string recv_tag = std::string(kind) + " recv";
-  if (!checkByteOverflow(recv_counts, wire_size, rank, recv_tag.c_str())) {
-    return;
-  }
+  checkByteOverflow(recv_counts, wire_size, rank, recv_tag.c_str());
 
   std::vector<int> sd, rd;
   int total_send, total_recv;
   june::mpi_utils::computeDisplacements(send_counts, sd, total_send, wire_size);
   june::mpi_utils::computeDisplacements(recv_counts, rd, total_recv, wire_size);
-
-  if (total_send < 0 || total_recv < 0) {
-    std::cerr << "[Rank " << rank << "] FATAL: " << kind
-              << " byte totals negative after "
-                 "scaled displacement calculation: total_send="
-              << total_send << " total_recv=" << total_recv << std::endl;
-    MPI_Abort(MPI_COMM_WORLD, total_neg_abort);
-  }
 
   std::vector<char> sbuf(total_send);
   std::vector<char> rbuf(total_recv);
@@ -298,8 +282,7 @@ class MpiEncounterExchange : public EncounterExchange {
     std::vector<EncounterProposal> for_this_rank;
     exchangeRoutedRecords<EncounterProposal>(
         local, for_this_rank, domain_mgr_.getRank(), domain_mgr_.getNumRanks(),
-        PROPOSAL_WIRE_SIZE, "proposal",
-        /*total_neg_abort=*/103, packProposal, unpackProposal,
+        PROPOSAL_WIRE_SIZE, "proposal", packProposal, unpackProposal,
         [this](const EncounterProposal& p) {
           return domain_mgr_.getPersonRank(p.invitee_id);
         });
@@ -311,8 +294,7 @@ class MpiEncounterExchange : public EncounterExchange {
     std::vector<EncounterReply> for_this_rank;
     exchangeRoutedRecords<EncounterReply>(
         local, for_this_rank, domain_mgr_.getRank(), domain_mgr_.getNumRanks(),
-        REPLY_WIRE_SIZE, "reply",
-        /*total_neg_abort=*/104, packReply, unpackReply,
+        REPLY_WIRE_SIZE, "reply", packReply, unpackReply,
         [this](const EncounterReply& r) {
           return domain_mgr_.getPersonRank(r.host_id);
         });
