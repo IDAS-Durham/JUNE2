@@ -441,9 +441,10 @@ void InteractionManager::resolveVenueTypeAndMatrix(
   if (is_virtual_encounter &&
       encounter_type_id < world_.encounter_type_names.size()) {
     venue_type_id_out = encounter_type_id;
-    auto vm_it = contact_matrices_.virtual_matrix_names.find(encounter_type_id);
-    if (vm_it != contact_matrices_.virtual_matrix_names.end()) {
-      venue_type_out = vm_it->second;
+    const std::string& matrix_name =
+        contact_matrices_.virtualMatrixName(encounter_type_id);
+    if (!matrix_name.empty()) {
+      venue_type_out = matrix_name;
     } else {
       venue_type_out = world_.encounter_type_names[encounter_type_id];
     }

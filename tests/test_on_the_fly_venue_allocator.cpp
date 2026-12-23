@@ -279,6 +279,7 @@ TEST_CASE(
   // Temporary hop schedule with a single fair_attendance slot.
   ScheduleType regular;
   regular.name = "regular";
+  regular.slots_by_day_type["day"] = {TimeSlot{}};
   ScheduleType fair_hop;
   fair_hop.name = "fair_hop";
   fair_hop.is_temporary = true;

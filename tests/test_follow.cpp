@@ -3,8 +3,8 @@
 // Two layers, both on synthetic worlds with anonymous ids (physics/contract,
 // never named after real places — see
 // feedback_tests_name_physics_not_scenarios):
-//   1. Config contract: the follows: list, the follow: sugar, and the schema
-//      guards that keep a scenario honest.
+//   1. Config contract: the follows: list and the schema guards that keep a
+//      scenario honest.
 //   2. Binding behaviour: the committed-set exclusion that makes several rules
 //      coexist — a follower belongs to one rule, a host may recur, no chains.
 #include <string>
@@ -18,7 +18,7 @@
 #include "epidemiology/disease.h"
 #include "loaders/config_loader.h"
 #include "policy_test_helpers.h"
-#include "simulation/follow_bindings.h"
+#include "simulation/follow_rules/bindings.h"
 #include "test_utils.h"
 #include "transmission_fixtures.h"
 
@@ -54,15 +54,18 @@ static void enrolFollowHosts(
 // Config contract
 // ===========================================================================
 
-// Write a coordinated_encounters YAML body to a temp file and parse it.
-static CoordinatedEncounterConfig parseCE(const std::string& body) {
+// Write a coordinated_encounters YAML body to a temp file and parse its follow
+// rules. The encounters loader runs too, as loadAll does: it owns the file's
+// top-level key check.
+static FollowRulesConfig parseCE(const std::string& body) {
   ScopedTestFiles files{"follow_test_ce"};
   const auto path = files.write("config.yaml",
                                 "coordinated_encounters:\n"
                                 "  enabled: false\n"
                                 "  encounters: []\n" +
                                     body);
-  return ConfigLoader::loadCoordinatedEncounters(path.string());
+  ConfigLoader::loadCoordinatedEncounters(path.string());
+  return ConfigLoader::loadFollowRules(path.string());
 }
 
 TEST_CASE("a one-rule follows list parses its fields") {
@@ -73,15 +76,15 @@ TEST_CASE("a one-rule follows list parses its fields") {
       "        venue_types: [household]\n"
       "      establishment: stochastic\n"
       "      probability: 0.5\n");
-  REQUIRE(cfg.follows.size() == 1);
-  CHECK(cfg.follows[0].enabled);
-  CHECK(cfg.follows[0].pool.venue_types ==
+  REQUIRE(cfg.rules.size() == 1);
+  CHECK(cfg.rules[0].enabled);
+  CHECK(cfg.rules[0].pool.venue_types ==
         std::vector<std::string>{"household"});
-  CHECK(cfg.follows[0].establishment ==
+  CHECK(cfg.rules[0].establishment ==
         FollowConfig::Establishment::Stochastic);
-  CHECK(cfg.follows[0].probability == doctest::Approx(0.5));
+  CHECK(cfg.rules[0].probability == doctest::Approx(0.5));
   // An un-named rule takes its list position as its name.
-  CHECK(cfg.follows[0].name == "0");
+  CHECK(cfg.rules[0].name == "0");
 }
 
 TEST_CASE("follows: parses a list of rules in order with their fields") {
@@ -103,17 +106,17 @@ TEST_CASE("follows: parses a list of rules in order with their fields") {
       "        network: friendships\n"
       "      establishment: stochastic\n"
       "      span: hop\n");
-  REQUIRE(cfg.follows.size() == 2);
-  CHECK(cfg.follows[0].name == "infants");
-  CHECK(cfg.follows[0].usesCriteria());
-  CHECK(cfg.follows[0].span == FollowConfig::Span::Standing);
-  REQUIRE(cfg.follows[0].follower.size() == 1);
-  CHECK(cfg.follows[0].follower[0].property_path == "age");
-  CHECK(cfg.follows[0].follower[0].operator_type == "<");
-  CHECK(std::get<int>(cfg.follows[0].follower[0].value) == 5);
-  CHECK(cfg.follows[1].name == "friends");
-  CHECK(cfg.follows[1].usesNetwork());
-  CHECK(cfg.follows[1].span == FollowConfig::Span::Hop);
+  REQUIRE(cfg.rules.size() == 2);
+  CHECK(cfg.rules[0].name == "infants");
+  CHECK(cfg.rules[0].usesCriteria());
+  CHECK(cfg.rules[0].span == FollowConfig::Span::Standing);
+  REQUIRE(cfg.rules[0].follower.size() == 1);
+  CHECK(cfg.rules[0].follower[0].property_path == "age");
+  CHECK(cfg.rules[0].follower[0].operator_type == "<");
+  CHECK(std::get<int>(cfg.rules[0].follower[0].value) == 5);
+  CHECK(cfg.rules[1].name == "friends");
+  CHECK(cfg.rules[1].usesNetwork());
+  CHECK(cfg.rules[1].span == FollowConfig::Span::Hop);
 }
 
 TEST_CASE("eligibility written as a mapping is rejected, not read as empty") {
@@ -139,9 +142,9 @@ TEST_CASE("an un-named rule defaults its name to its list index") {
       "    - enabled: true\n"
       "      pool:\n"
       "        network: friendships\n");
-  REQUIRE(cfg.follows.size() == 2);
-  CHECK(cfg.follows[0].name == "0");
-  CHECK(cfg.follows[1].name == "1");
+  REQUIRE(cfg.rules.size() == 2);
+  CHECK(cfg.rules[0].name == "0");
+  CHECK(cfg.rules[1].name == "1");
 }
 
 TEST_CASE("the singular follow key is rejected, follows is the only spelling") {
@@ -356,15 +359,52 @@ TEST_CASE("several criteria on one side are ANDed") {
 // Resolve one follow rule against a world and return the error it raised, or
 // an empty string when it resolved cleanly.
 static std::string resolveError(WorldState& world, const FollowConfig& fc) {
-  CoordinatedEncounterConfig cfg;
-  cfg.follows.push_back(fc);
-  ContactMatrixConfig matrices;
+  FollowRulesConfig cfg;
+  cfg.rules.push_back(fc);
   try {
-    cfg.resolve(world, matrices);
+    cfg.resolve(world);
   } catch (const std::exception& e) {
     return e.what();
   }
   return "";
+}
+
+TEST_CASE("a follow rule resolves with coordinated encounters switched off") {
+  // Follows stand apart from encounters, so Config::resolve fills in a rule's
+  // world ids even when coordinated_encounters.enabled is false.
+  WorldState world = buildHouseholds({{40.f, 3.f}});
+  Config config;
+  REQUIRE_FALSE(config.coordinated_encounters.enabled);
+  FollowConfig rule = criteriaRule(5, 18);
+  rule.pool_venue_type_ids.clear();
+  config.follows.rules.push_back(rule);
+  config.resolve(world);
+  CHECK(config.follows.rules[0].pool_venue_type_ids == std::vector<int>{0});
+}
+
+TEST_CASE("a follow's encounter_type may name an encounter that is off") {
+  // The tag names a config encounter. With encounters switched off its name
+  // still enters the registry, so the tag is that encounter's id, not 255.
+  WorldState world = buildHouseholds({{40.f, 3.f}});
+  Config config;
+  REQUIRE_FALSE(config.coordinated_encounters.enabled);
+  CoordinatedEncounterDef def;
+  def.name = "visits";
+  def.proposal_probability = 0.1;
+  config.coordinated_encounters.encounters.push_back(def);
+  FollowConfig rule = criteriaRule(5, 18);
+  rule.encounter_type = "visits";
+  config.follows.rules.push_back(rule);
+  config.resolve(world);
+  CHECK(config.follows.rules[0].encounter_type_id ==
+        world.getEncounterTypeIndex("visits"));
+}
+
+TEST_CASE("a follow's encounter_type naming no encounter type is rejected") {
+  WorldState world = buildHouseholds({{40.f, 3.f}});
+  FollowConfig rule = criteriaRule(5, 18);
+  rule.encounter_type = "nonesuch";
+  CHECK(resolveError(world, rule).find("'nonesuch'") != std::string::npos);
 }
 
 TEST_CASE("a criterion this world cannot answer is rejected at resolve") {
@@ -855,10 +895,15 @@ static void loadWithInviteDistribution(const std::string& distribution) {
                                 "      proposal_probability: 0.5\n"
                                 "      invite_distribution: " +
                                     distribution + "\n");
-  ConfigLoader::loadCoordinatedEncounters(path.string());
+  auto config = ConfigLoader::loadCoordinatedEncounters(path.string());
+  // Switched off, resolve runs only the checks that need no world.
+  config.enabled = false;
+  WorldState world;
+  ContactMatrixConfig matrices;
+  config.resolve(world, matrices, ScheduleConfig{});
 }
 
-TEST_CASE("invite distribution parameters are checked when the file loads") {
+TEST_CASE("invite distribution parameters are checked when encounters resolve") {
   CHECK_NOTHROW(loadWithInviteDistribution("{type: poisson, mean: 1.5}"));
   CHECK_NOTHROW(loadWithInviteDistribution("{type: binomial, p: 1.0}"));
   CHECK_NOTHROW(loadWithInviteDistribution("{type: fixed, count: 0}"));
@@ -1114,8 +1159,8 @@ TEST_CASE("the pool block rejects keys it does not know and bad venue_choice") {
       "        venue_types: [household]\n"
       "        venue_choice: lowest_id\n"
       "      max_followers: 3\n");
-  CHECK(cfg.follows[0].pool.venue_choice == FollowPool::VenueChoice::LowestId);
-  CHECK(cfg.follows[0].max_followers.value() == 3);
+  CHECK(cfg.rules[0].pool.venue_choice == FollowPool::VenueChoice::LowestId);
+  CHECK(cfg.rules[0].max_followers.value() == 3);
 }
 
 // ===========================================================================

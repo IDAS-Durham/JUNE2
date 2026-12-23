@@ -5,12 +5,17 @@
 
 #include <algorithm>
 #include <set>
+#include <utility>
 #include <vector>
 
 #include "core/world_state.h"
 #include "doctest.h"
+#include "encounters/encounter_fixtures.h"
 #include "epidemiology/contact_window.h"
+#include "simulation/encounters/daily_agenda.h"
 #include "simulation/encounters/eligibility.h"
+#include "simulation/encounters/encounter_exchange.h"
+#include "simulation/encounters/injection.h"
 
 using namespace june;
 
@@ -26,10 +31,10 @@ WorldState worldOf(PersonId first, PersonId last) {
   return w;
 }
 
-InjectedEncounter encounter(int id, uint8_t type, uint8_t slot,
+InjectedEncounter encounter(PersonId host, uint8_t type, uint8_t slot,
                             std::vector<PersonId> eligible) {
   std::sort(eligible.begin(), eligible.end());
-  return {id, type, slot, std::move(eligible)};
+  return {host, type, slot, std::move(eligible)};
 }
 
 using Ids = std::vector<PersonId>;
@@ -113,27 +118,27 @@ TEST_CASE("Attendance - a follower placed under a moved attendee is not in") {
 }
 
 TEST_CASE("Attendance - someone asked by two encounters is in the later one") {
-  const auto records = attendanceRecords(
-      0, {encounter(1, 0, 0, {1, 2, 3}), encounter(2, 1, 0, {3, 4})}, {});
-  REQUIRE(records.size() == 2);
-  CHECK(records[0].attendees == Ids{1, 2});
-  CHECK(records[1].attendees == Ids{3, 4});
+  const InjectedEncounter one = encounter(1, 0, 0, {1, 2, 3});
+  const InjectedEncounter other = encounter(2, 1, 0, {3, 4, 5});
+  const auto other_later = attendanceRecords(0, {one, other}, {});
+  REQUIRE(other_later.size() == 2);
+  CHECK(other_later[0].attendees == Ids{1, 2});
+  CHECK(other_later[1].attendees == Ids{3, 4, 5});
+  const auto one_later = attendanceRecords(0, {other, one}, {});
+  REQUIRE(one_later.size() == 2);
+  CHECK(one_later[0].attendees == Ids{1, 2, 3});
+  CHECK(one_later[1].attendees == Ids{4, 5});
 }
 
-TEST_CASE("Attendance - an encounter left with one person records nothing") {
-  CHECK(attendanceRecords(0, {encounter(1, 0, 0, {1, 2})}, {{2, 40}}).empty());
-  CHECK(attendanceRecords(0, {encounter(1, 0, 0, {1})}, {}).empty());
-}
-
-TEST_CASE("Attendance - the order the inputs arrive in changes nothing") {
-  const std::vector<InjectedEncounter> a = {encounter(1, 0, 0, {1, 2, 3}),
-                                            encounter(2, 1, 1, {6, 7})};
-  const std::vector<InjectedEncounter> b = {a[1], a[0]};
+TEST_CASE("Attendance - the order the placements arrive in changes nothing") {
+  const std::vector<InjectedEncounter> injected = {
+      encounter(1, 0, 0, {1, 2, 3}), encounter(2, 1, 1, {6, 7})};
   const std::vector<FollowerPlacement> p = {{70, 1}, {71, 6}, {3, 40}};
   const std::vector<FollowerPlacement> q = {p[2], p[0], p[1]};
-  const auto x = attendanceRecords(4, a, p);
-  const auto y = attendanceRecords(4, b, q);
-  REQUIRE(x.size() == y.size());
+  const auto x = attendanceRecords(4, injected, p);
+  const auto y = attendanceRecords(4, injected, q);
+  REQUIRE(x.size() == 2);
+  REQUIRE(y.size() == 2);
   for (size_t i = 0; i < x.size(); ++i) {
     CHECK(x[i].attendees == y[i].attendees);
     CHECK(x[i].slot == y[i].slot);
@@ -147,23 +152,52 @@ TEST_CASE("Attendance - the order the inputs arrive in changes nothing") {
 namespace {
 
 // An encounter of the given people, of which `local` are on this rank and
-// eligible, held by a rank whose world is `w`
+// eligible, held by a rank whose world is `w`. ee points at enc and type, so
+// a Held is never copied.
 struct Held {
+  Held(const WorldState& w, Ids participants, Ids eligible_local,
+       int min_attendees)
+      : type(encounter_fixtures::encounterTypeNeeding(min_attendees)) {
+    enc.participants.assign(participants.begin(), participants.end());
+    std::sort(enc.participants.begin(), enc.participants.end());
+    ee.encounter = &enc;
+    ee.type = &type;
+    for (PersonId id : eligible_local)
+      ee.eligible_indices.push_back(w.person_index.at(id));
+  }
+  Held(const Held&) = delete;
+  Held& operator=(const Held&) = delete;
+
   CoordinatedEncounter enc{};
+  EncounterType type;
   encounters::EncounterEligibility ee;
 };
 
-Held held(const WorldState& w, Ids participants, Ids eligible_local,
-          int min_required) {
-  Held h;
-  h.enc.encounter_id = 11;
-  h.enc.participants.insert(participants.begin(), participants.end());
-  h.ee.encounter_idx = 0;
-  for (PersonId id : eligible_local)
-    h.ee.eligible_indices.push_back(w.person_index.at(id));
-  h.ee.local_eligible = static_cast<int>(eligible_local.size());
-  h.ee.min_required = min_required;
-  return h;
+// The exchange's answer for an encounter, as exchangeGlobalEligibility gives
+// it when it carries ids
+encounters::GlobalEligibility idsFor(const Held& h, Ids ids) {
+  encounters::GlobalEligibility global;
+  global.carries_ids = true;
+  global.counts[encounterKey(h.enc)] = static_cast<int>(ids.size());
+  global.ids[encounterKey(h.enc)] = std::move(ids);
+  return global;
+}
+
+encounters::GlobalEligibility idsCarried() {
+  encounters::GlobalEligibility global;
+  global.carries_ids = true;
+  return global;
+}
+
+// What the simulator hands the Contact window
+std::vector<InjectedEncounter> injected(
+    const std::vector<encounters::GoingAheadEncounter>& going) {
+  std::vector<InjectedEncounter> out;
+  for (const auto& g : going)
+    out.push_back({g.encounter->host_id, g.encounter->encounter_type_id,
+                   static_cast<uint8_t>(g.encounter->slot),
+                   g.eligible_on_every_rank});
+  return out;
 }
 
 }  // namespace
@@ -171,32 +205,54 @@ Held held(const WorldState& w, Ids participants, Ids eligible_local,
 TEST_CASE(
     "Encounters - one below its threshold is cancelled and recorded nowhere") {
   const WorldState w = worldOf(0, 9);
-  const Held h = held(w, {1, 2, 3}, {1, 2}, 3);
-  const auto out = encounters::goingAhead({h.ee}, {h.enc}, w, {});
+  const Held h(w, {1, 2, 3}, {1, 2}, 3);
+  const auto out = encounters::goingAhead({h.ee}, idsCarried(), w);
   CHECK(out.empty());
 }
 
 TEST_CASE("Encounters - one that meets its threshold lists who was eligible") {
   const WorldState w = worldOf(0, 9);
-  const Held h = held(w, {1, 2, 3}, {1, 2, 3}, 3);
-  const auto out = encounters::goingAhead({h.ee}, {h.enc}, w, {});
+  const Held h(w, {1, 2, 3}, {1, 2, 3}, 3);
+  const auto out = encounters::goingAhead({h.ee}, idsCarried(), w);
   REQUIRE(out.size() == 1);
-  CHECK(out[0].eligible == Ids{1, 2, 3});
+  CHECK(out[0].encounter == &h.enc);
+  CHECK(out[0].type == &h.type);
+  CHECK(out[0].eligible_on_every_rank == Ids{1, 2, 3});
+  CHECK(out[0].local_attendees == h.ee.eligible_indices);
 }
 
 TEST_CASE("Encounters - the threshold counts the people on every rank") {
   // This rank holds 1 and 2. Person 5 is on another rank, and the ids that rank
   // reported come with the exchange. Two local people alone would fall short.
   const WorldState w = worldOf(0, 3);
-  const Held h = held(w, {1, 2, 5}, {1, 2}, 3);
-  encounters::GlobalEligibleIds remote;
-  remote[11] = {1, 2, 5};
-  const auto out = encounters::goingAhead({h.ee}, {h.enc}, w, remote);
+  const Held h(w, {1, 2, 5}, {1, 2}, 3);
+  const auto out = encounters::goingAhead({h.ee}, idsFor(h, {1, 2, 5}), w);
   REQUIRE(out.size() == 1);
-  CHECK(out[0].eligible == Ids{1, 2, 5});
+  CHECK(out[0].eligible_on_every_rank == Ids{1, 2, 5});
   // And the same encounter when the other rank's person is not eligible
-  remote[11] = {1, 2};
-  CHECK(encounters::goingAhead({h.ee}, {h.enc}, w, remote).empty());
+  CHECK(encounters::goingAhead({h.ee}, idsFor(h, {1, 2}), w).empty());
+}
+
+TEST_CASE("Encounters - one exchanged goes ahead with no one eligible here") {
+  // Every eligible person is on another rank. This rank still learns the
+  // encounter goes ahead, with no local attendee, so it can host it.
+  const WorldState w = worldOf(0, 3);
+  const Held h(w, {1, 5, 6}, {}, 2);
+  encounters::GlobalEligibility global;
+  global.counts[encounterKey(h.enc)] = 2;
+  const auto out = encounters::goingAhead({h.ee}, global, w);
+  REQUIRE(out.size() == 1);
+  CHECK(out[0].encounter == &h.enc);
+  CHECK(out[0].local_attendees.empty());
+}
+
+TEST_CASE("Encounters - without ids carried, who was eligible is left empty") {
+  const WorldState w = worldOf(0, 9);
+  const Held h(w, {1, 2, 3}, {1, 2, 3}, 3);
+  const auto out = encounters::goingAhead({h.ee}, {}, w);
+  REQUIRE(out.size() == 1);
+  CHECK(out[0].local_attendees.size() == 3);
+  CHECK(out[0].eligible_on_every_rank.empty());
 }
 
 TEST_CASE("Encounters - a person who stayed home is not an attendee") {
@@ -204,18 +260,58 @@ TEST_CASE("Encounters - a person who stayed home is not an attendee") {
   WorldState w = worldOf(0, 9);
   w.people[2].is_dead = true;
   CoordinatedEncounter enc{};
-  enc.encounter_id = 11;
   enc.slot = 0;
   enc.participants = {1, 2, 3};
-  std::vector<PersonLocation> locations(w.people.size());
-  const auto slot = encounters::computeLocalEligibility(
-      {enc}, 0, 0.0, encounters::EncounterLookups{}, w, locations, nullptr);
-  const auto out = encounters::goingAhead(slot, {enc}, w, {});
+  EncounterType type;
+  type.type_id = enc.encounter_type_id;
+  // The eligibility points into the agenda and plan, so both are named
+  const std::vector<CoordinatedEncounter> agenda = {enc};
+  const EncounterPlan plan({type}, {});
+  auto slot =
+      encounters::computeLocalEligibility(agenda, 0.0, plan, w, nullptr);
+  const auto out = encounters::goingAhead(std::move(slot), idsCarried(), w);
   REQUIRE(out.size() == 1);
-  CHECK(out[0].eligible == Ids{1, 3});
-  const auto records = attendanceRecords(0, out, {});
+  CHECK(out[0].eligible_on_every_rank == Ids{1, 3});
+  const auto records = attendanceRecords(0, injected(out), {});
   REQUIRE(records.size() == 1);
   CHECK(records[0].attendees == Ids{1, 3});
+}
+
+TEST_CASE(
+    "Encounters - someone asked by two is recorded where the injection left "
+    "them") {
+  // Person 3 is asked by both. Which encounter is later depends on the seed.
+  WorldState w = worldOf(0, 9);
+  EncounterType type;
+  type.min_attendees = 2;
+  const EncounterPlan plan({type}, {});
+  CoordinatedEncounter low{}, high{};
+  low.host_id = 1;
+  low.venue_id = 11;
+  low.encounter_type_id = type.type_id;
+  low.participants = {1, 2, 3};
+  high = low;
+  high.host_id = 4;
+  high.venue_id = 12;
+  high.participants = {3, 4, 5};
+  SerialEncounterExchange exchange;
+  std::set<VenueId> left_at;
+  for (uint64_t seed = 0; seed < 16; ++seed) {
+    const auto agenda = encounters::DailyAgenda::build({low, high}, seed);
+    std::vector<PersonLocation> locations(w.people.size());
+    const auto going =
+        encounters::goingAhead(encounters::computeLocalEligibility(
+                                   agenda.slot(0), 0.0, plan, w, nullptr),
+                               idsCarried(), w);
+    encounters::injectGoingAhead(going, w, locations, exchange);
+    const VenueId venue = locations[w.person_index.at(3)].venue_id;
+    left_at.insert(venue);
+    const auto records = attendanceRecords(0, injected(going), {});
+    REQUIRE(records.size() == 2);
+    CHECK(records[0].attendees == (venue == 11 ? Ids{1, 2, 3} : Ids{1, 2}));
+    CHECK(records[1].attendees == (venue == 11 ? Ids{4, 5} : Ids{3, 4, 5}));
+  }
+  CHECK(left_at == std::set<VenueId>{11, 12});  // both orders came up
 }
 
 // ---------------------------------------------------------------------------

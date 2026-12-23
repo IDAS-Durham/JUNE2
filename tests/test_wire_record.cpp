@@ -1,4 +1,4 @@
-// Unit tests for WireRecord (include/parallel/domain_communicator_detail.h):
+// Unit tests for WireRecord (include/parallel/wire_record.h):
 // the shared seam that derives wire size, pack, and unpack from a single
 // field list per record type. No MPI runtime involved (pure memcpy), so this
 // runs as a plain ctest binary, not under mpirun.
@@ -9,12 +9,12 @@
 #include <cstdint>
 #include <vector>
 
-#include "activity/coordinated_encounter_types.h"
-#include "parallel/domain_communicator_detail.h"
+#include "parallel/wire_record.h"
+#include "simulation/encounters/coordinated_encounter_types.h"
 
-using june::domain_comm_detail::makeWireRecord;
-using june::domain_comm_detail::packField;
-using june::domain_comm_detail::unpackField;
+using june::wire_record::makeWireRecord;
+using june::wire_record::packField;
+using june::wire_record::unpackField;
 
 namespace {
 
@@ -110,13 +110,15 @@ TEST_CASE(
 TEST_CASE(
     "CoordinatedEncounter: participants offset matches kFinalizedWire's "
     "header (regression tripwire)") {
-  // CoordinatedEncounter (include/activity/coordinated_encounter_types.h)
-  // packs a fixed header via WireRecord (kFinalizedWire in
-  // domain_communicator_encounters.cpp) then appends its std::set<PersonId>
-  // participants manually as a count-prefixed tail. That std::set member
-  // makes CoordinatedEncounter non-standard-layout, so offsetof(...) on it
-  // is only conditionally-supported (compiler/stdlib-dependent) rather than
-  // a portable guarantee - not safe to use in a static_assert. This test
+  // CoordinatedEncounter
+  // (include/simulation/encounters/coordinated_encounter_types.h) packs a fixed
+  // header via WireRecord (kFinalizedWire in
+  // mpi_encounter_exchange.cpp) then appends its
+  // std::vector<PersonId> participants manually as a count-prefixed tail.
+  // That member is not guaranteed to keep CoordinatedEncounter
+  // standard-layout, so offsetof(...) on it is only conditionally-supported
+  // (compiler/stdlib-dependent) rather than a portable guarantee - not safe
+  // to use in a static_assert. This test
   // computes the same offset via well-defined pointer subtraction on a real
   // object instead, so it still catches a field added/removed/resized in
   // the header without kFinalizedWire being updated to match.
@@ -126,7 +128,7 @@ TEST_CASE(
       reinterpret_cast<const char*>(&encounter.participants);
   const auto header_size = participants_field - base;
 
-  CHECK(header_size == 32);
+  CHECK(header_size == 24);
 }
 
 #else

@@ -27,6 +27,11 @@ find_package(yaml-cpp CONFIG REQUIRED)
 # The event merge compresses chunks itself, on several threads
 find_package(ZLIB REQUIRED)
 find_package(Threads REQUIRED)
+# yaml-cpp < 0.7 exports a plain "yaml-cpp" target with no namespace
+if(TARGET yaml-cpp AND NOT TARGET yaml-cpp::yaml-cpp)
+  add_library(yaml-cpp::yaml-cpp INTERFACE IMPORTED)
+  set_target_properties(yaml-cpp::yaml-cpp PROPERTIES INTERFACE_LINK_LIBRARIES yaml-cpp)
+endif()
 
 # Optional: Find MPI for parallel execution
 option(USE_MPI "Enable MPI parallel execution" ON)
@@ -159,9 +164,10 @@ set(JUNE_CORE_SOURCES
     src/activity/on_the_fly_venue_allocator.cpp
     src/core/config.cpp
     src/core/config_checks.cpp
+    src/core/coordinated_encounter_config.cpp
+    src/core/encounter_plan.cpp
+    src/core/follow_rules_config.cpp
     src/core/world_state.cpp
-    src/activity/coordinated_encounter_manager.cpp
-    src/activity/coordinated_encounter_manager_stats.cpp
     src/activity/runtime_group_allocator.cpp
     src/activity/presence_window.cpp
     src/utils/event_logging/event_logger.cpp
@@ -181,13 +187,23 @@ set(JUNE_CORE_SOURCES
     src/loaders/calendar_event_loader.cpp
     src/loaders/catchment_rule_loader.cpp
     src/simulation/simulator.cpp
+    src/simulation/encounters/coordinated_encounter_manager.cpp
+    src/simulation/encounters/daily_agenda.cpp
+    src/simulation/encounters/encounter_daily_stats.cpp
+    src/simulation/encounters/encounter_exchange.cpp
     src/simulation/encounters/eligibility.cpp
+    src/simulation/encounters/finalise_encounters.cpp
+    src/simulation/encounters/injection.cpp
+    src/simulation/encounters/proposal_answers.cpp
+    src/simulation/encounters/proposal_generator.cpp
     src/simulation/encounters/visit_hop.cpp
     src/simulation/checkpoint_manifest/checkpoint_manifest.cpp
     src/simulation/checkpoint_datasets/chunked_dataset.cpp
     src/simulation/checkpoint_masks/policy_mask_io.cpp
     src/simulation/simulator_checkpoint.cpp
     src/simulation/simulator_encounters.cpp
+    src/simulation/follow_rules/bindings.cpp
+    src/simulation/simulator_follows.cpp
     src/simulation/simulator_reporting.cpp
     src/simulation/simulator_restore.cpp
     src/simulation/simulator_timeslot.cpp
@@ -208,9 +224,10 @@ if(MPI_FOUND)
        src/parallel/domain_manager.cpp
        src/parallel/geography_partitioner.cpp
        src/parallel/domain_communicator.cpp
-       src/parallel/domain_communicator_encounters.cpp
+       src/parallel/domain_communicator_infections.cpp
        src/parallel/visitor_wire.cpp
-       src/parallel/visitor_payload.cpp)
+       src/parallel/visitor_payload.cpp
+       src/simulation/encounters/mpi_encounter_exchange.cpp)
 endif()
 
 # Create the library
@@ -328,7 +345,7 @@ if(BUILD_TESTING)
   endmacro()
 
   set(JUNE_STANDARD_TESTS
-      test_domain_communicator_detail
+      test_wire_record
       test_run_dir
       test_world_state
       test_selection_criterion_geography
@@ -336,7 +353,6 @@ if(BUILD_TESTING)
       test_infection
       test_disease_loader
       test_transmission_lookups
-      test_coordinated_encounters
 
       test_fomite_transmission
       test_vaccines
@@ -414,7 +430,17 @@ if(BUILD_TESTING)
       test_drug_course
       test_response_runner
       test_contact_window
-      test_visit_hop)
+      test_visit_hop
+      test_encounter_plan
+      encounters/test_encounter_proposals
+      encounters/test_encounter_replies
+      encounters/test_encounter_pipeline
+      encounters/test_encounter_eligibility
+      encounters/test_encounter_injection
+      encounters/test_encounter_rates
+      encounters/test_encounter_config
+      encounters/test_daily_agenda
+      encounters/test_encounter_daily_stats)
   add_executable(june_tests tests/june_tests_main.cpp)
   set(JUNE_STANDARD_TEST_SOURCES)
   foreach(test_name IN LISTS JUNE_STANDARD_TESTS)
@@ -466,6 +492,11 @@ if(BUILD_TESTING)
     add_june_test(test_mpi_transmission_modes "tests/test_mpi_transmission_modes.cpp" "${MPIEXEC_EXECUTABLE}")
     add_june_test(test_mpi_visitor_exchange_paths "tests/test_mpi_visitor_exchange_paths.cpp" "${MPIEXEC_EXECUTABLE}" 4)
     add_june_test(test_mpi_case_response "tests/test_mpi_case_response.cpp" "${MPIEXEC_EXECUTABLE}" 3)
+    add_june_test(test_mpi_encounter_wire "tests/test_mpi_encounter_wire.cpp" "${MPIEXEC_EXECUTABLE}" 4)
+    add_test(NAME test_mpi_encounter_wire_np2
+             COMMAND ${MPIEXEC_EXECUTABLE} -np 2 --oversubscribe
+                     ${CMAKE_CURRENT_BINARY_DIR}/test_mpi_encounter_wire
+             WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
     foreach(_np 1 2)
       add_test(NAME test_mpi_case_response_np${_np}
                COMMAND ${MPIEXEC_EXECUTABLE} -np ${_np} --oversubscribe

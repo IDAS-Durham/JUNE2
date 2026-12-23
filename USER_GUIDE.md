@@ -136,13 +136,22 @@ output:
     save_population_summary: false
 ```
 
-Every row of `/events/coordinated_encounters` carries a `group_id` that is
-shared by the rows of one encounter. It is built from the encounter itself, so
-it is the same at any rank count: the simulation day in bits 62 to 51 (up to
-4095), the host's running number for that day in bits 50 to 36 (up to 32767),
-and the host's person id in bits 35 to 0. The value is always positive as a
-signed 64 bit integer. A day, a count or a person id that does not fit stops
-the run with an error that names the value and the limit.
+Every row of `/events/coordinated_encounters` is one host (`person_a`) and one
+invitee (`person_b`). Rows of the same encounter share a `group_id`, which is
+the same at any rank count. Use it only to group rows, and do not decode it:
+its layout can change between versions, so ids from different versions are not
+comparable. The host, `slot`, `encounter_type_id` and day (`time`) are columns
+of their own. Rows are written when the day's encounters are agreed, so they
+record negotiated encounters: one cancelled at its slot (too few attendees
+left to reach `min_attendees`) keeps its rows, and a participant who drops out
+keeps theirs. A host who meets alone (`min_attendees: 1`) has no rows.
+Two people who invite each other to a virtual encounter and agree to meet have
+one set of rows, for the one meeting held.
+
+Coordinated encounters support at most 64 slots per day and 255 encounter
+types; more stops the run at startup. Recording them also needs the simulation
+day to be at most 4095; a later day stops the run. Each error names the value
+that does not fit.
 
 > **Paths** are resolved relative to the working directory you launched
 > from (typically the repo root). All sample configs assume that.
@@ -445,6 +454,7 @@ schedule_types:
 - `participation` is the per-day probability the person engages in
   that activity at all. `0.3` weekday leisure ⇒ 30% chance to leave
   the house for leisure on a weekday.
+  Each value must be in [0, 1], or the run fails at start-up.
 - `remain_at_previous_venue` is a built-in activity with no venues of its
   own: the person stays at the venue (and subset) they were at the timestep
   before. It falls back to their residence when they were at no venue (dead,
@@ -537,8 +547,10 @@ Key fields:
 | Field | Purpose |
 |---|---|
 | `network` | The network in the world HDF5 whose ties supply partner candidates. |
+| `priority` | Optional, default `0`. Lower numbers go first; equal priorities go in the order listed in the file. An earlier encounter gets first use of a host's free slots and of a shared frequency group's daily budget. |
 | `trigger_slots` | Schedule slot names that activate this encounter. |
 | `proposal_probability` / `acceptance_probability` | Multipliers on the offer/accept stages. |
+| `min_attendees` | Optional, default `2`. Smallest meeting that is held, host included. Must be at least `1` (a value below 1 stops the run); `1` lets a host whose invitees all declined go alone. Applied when the day's encounters are agreed and again at the slot, after the dead, people away on a visit and people under policy suppression drop out: below it the encounter is cancelled. |
 | `allowed_venues` | Real venue names. Empty + `is_virtual: true` ⇒ encounter happens at a synthetic venue. |
 | `virtual_contact_matrix` | When `is_virtual: true`, which key in `contact_matrices.yaml` supplies the contact rates and β. |
 | `hop_schedule` | Optional temporary schedule that each invitee hops onto on going to the encounter. See below. |
@@ -583,55 +595,22 @@ Encounter names must be unique. An invitee judges each proposal against
 the encounter that made it (its acceptance probability and trigger slots),
 so several encounters may share venue types.
 
-### Proposal rate
+**Hosts who invite each other.** Proposing takes the host's slot, so two
+hosts who invite each other in the same slot normally both reject. The
+exception is an encounter that
 
-Each encounter takes its host's proposal rate from exactly one source:
+- is virtual (`is_virtual: true`),
+- invites exactly one person: `invite_distribution: {type: fixed, count: 1}`
+  (`count: 0` is raised to 1). A `poisson` or `binomial` count does not
+  qualify, even when it draws 1, and
+- has no `hop_schedule`.
 
-| Source | Unit | Rate |
-|---|---|---|
-| `proposal_probability: p` | per valid slot | Scalar chance, rolled again in each valid trigger slot. |
-| `frequency_group: <csv group>` | per day | Group CSV row matched on person properties; one roll per person, group and day. |
-| `rate_source: participation` | per day | Host's current schedule `participation[day_type][trigger]`; one roll per host, encounter and day. |
-
-`proposal_probability` is per slot, so more valid slots give more
-chances. The other two are per day: extra valid slots do not raise them.
-
-`rate_source: participation` lets the schedule set the rate, so it can
-differ by schedule type and day type (e.g. merchants vs standard
-workers). Rules:
-
-- exactly one `trigger_slots` entry, whose `participation` rate is read;
-- every schedule day type whose slots offer the trigger (allowed or
-  coordinated-only) needs a `participation` entry for it, or the run
-  fails at start-up. `0.0` is allowed;
-- if the trigger is also a regular allowed activity (e.g. `leisure`),
-  the same number drives both;
-- invitee acceptance is unchanged (`acceptance_probability`).
-
-```yaml
-coordinated_encounters:
-  frequency_groups:
-    social_med: {}                     # budget-only: no csv
-  encounters:
-    - name: social_day
-      trigger_slots: [social]
-      rate_source: participation
-      frequency_group: social_med
-      # ...
-    - name: social_overnight
-      trigger_slots: [social_overnight]
-      rate_source: participation
-      frequency_group: social_med
-      # ...
-```
-
-A frequency group without `csv` is **budget-only**: no roll of its own,
-just a shared once-a-day budget across its members (`rate_column` /
-`rate_unit` are rejected). It is not a rate source, so each member still
-needs `proposal_probability` or `rate_source: participation`.
-`rate_source: participation` encounters may only join budget-only
-groups. Members go in priority order, so a later member's effective rate
-is (1 − p_earlier)·p_later.
+There, each still answers the other's invitation with
+`acceptance_probability`, and the two are settled as one: if either accepts,
+they meet once and the other encounter is withdrawn (the `Withdrawn` line of
+the daily summary). If both decline they do not meet, though with
+`min_attendees: 1` each host then goes alone. With any other setting, a high
+proposal rate means more hosts lose their slot to each other.
 
 ### Proposal rate
 
@@ -645,6 +624,15 @@ Each encounter takes its host's proposal rate from exactly one source:
 
 `proposal_probability` is per slot, so more valid slots give more
 chances. The other two are per day: extra valid slots do not raise them.
+
+A group CSV has `filter.*` columns and a rate column (`rate_column`,
+default `events_per_month`; `rate_unit` is `per_day`, `per_week`,
+`per_month` (default) or `per_year`). Rows are tried in order and the
+first match wins; a person matching no row has a rate of 0. The rate is
+divided by the days in its unit (7, 30 or 365) to give a daily
+probability, which must be in [0, 1]. Every row needs a rate: a blank,
+non-numeric or out-of-range cell fails the run at start-up. Write `0` for
+no encounters, or remove a row to let its people match a later one.
 
 `rate_source: participation` lets the schedule set the rate, so it can
 differ by schedule type and day type (e.g. merchants vs standard
@@ -684,11 +672,11 @@ groups. Members go in priority order, so a later member's effective rate
 is (1 − p_earlier)·p_later.
 
 Enabling or disabling an encounter changes the random draws of every
-encounter listed after it, because the draw key counts the enabled
-encounters in order. Expect different (but still reproducible) results
-for those encounters after such an edit. The daily roll of
-`rate_source: participation` is keyed by encounter name, so it is not
-affected.
+encounter after it in priority order, because the draw key counts the
+enabled encounters in that order. Expect different (but still
+reproducible) results for those encounters after such an edit. The daily
+roll of `rate_source: participation` is keyed by encounter name, so it is
+not affected.
 
 ---
 

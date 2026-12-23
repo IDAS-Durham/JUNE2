@@ -7,7 +7,6 @@
 #include <optional>
 #include <vector>
 
-#include "activity/coordinated_encounter_types.h"
 #include "activity/runtime_group_allocator.h"
 #include "core/config.h"
 #include "core/world_state.h"
@@ -44,19 +43,6 @@ class DomainCommunicator {
   std::vector<PendingInfection> receivePendingInfections(
       const std::vector<PendingInfection>& pending_infections,
       const Disease& disease);
-
-  // Cross-rank coordinated encounter exchange
-  void exchangeEncounterProposals(
-      const std::vector<EncounterProposal>& local_proposals,
-      const DomainManager& dm,
-      std::vector<EncounterProposal>& proposals_for_this_rank);
-  void exchangeEncounterReplies(
-      const std::vector<EncounterReply>& local_replies, const DomainManager& dm,
-      std::vector<EncounterReply>& replies_for_this_rank);
-  void exchangeFinalizedEncounters(
-      const std::vector<CoordinatedEncounter>& local_finalized,
-      const DomainManager& dm,
-      std::vector<CoordinatedEncounter>& finalized_for_this_rank);
 
  private:
   using VisitorTailCounts = visitor_wire::TailCounts;

@@ -10,7 +10,6 @@
 #include <unordered_set>
 #include <vector>
 
-#include "activity/coordinated_encounter_manager.h"
 #include "activity/on_the_fly_venue_allocator.h"
 #include "activity/runtime_group_allocator.h"
 #include "core/config.h"
@@ -27,6 +26,9 @@
 #include "loaders/disease_loader.h"
 #include "loaders/policy_loader.h"
 #include "simulation/compartmental_model_manager.h"
+#include "simulation/encounters/coordinated_encounter_manager.h"
+#include "simulation/encounters/daily_agenda.h"
+#include "simulation/encounters/eligibility.h"
 #include "utils/event_logging/event_logger.h"
 #include "utils/memory_utils.h"
 #include "utils/random.h"
@@ -116,6 +118,11 @@ class Simulator {
   // Null unless the case response file has responses
   std::unique_ptr<ResponseRunner> response_runner_;
   std::unique_ptr<CoordinatedEncounterManager> coordinated_encounter_manager_;
+  // How the negotiation crosses ranks; set with the manager.
+  std::unique_ptr<EncounterExchange> encounter_exchange_;
+  // Today's encounters on this rank, split by slot. Built once by
+  // negotiateAndLogDailyEncounters; injection only reads it.
+  encounters::DailyAgenda encounter_agenda_;
 
   std::unique_ptr<CompartmentalModelManager> compartmental_model_manager_;
 
@@ -166,10 +173,9 @@ class Simulator {
   void simulateTimeSlot(const TimeSlot& slot, int time_slot_index,
                         int day_type_idx, double delta_hours);
 
-  // Coordinated-encounter daily negotiation: generate proposals locally,
-  // exchange across ranks, process, exchange replies, finalize, log locally,
-  // and broadcast finalized encounters back so remote participants pick them
-  // up. Runs the full Phases 1–4 when coordinated_encounter_manager_ is set.
+  // Negotiates the day's coordinated encounters, logs the ones this rank
+  // hosts, and builds the day's agenda from those and the remote ones with a
+  // participant here. No-op without coordinated_encounter_manager_.
   void negotiateAndLogDailyEncounters(int day);
 
   // Log this rank's finalized encounters, each with its group_id. Called
@@ -177,10 +183,10 @@ class Simulator {
   void logFinalizedEncountersLocally(
       const std::vector<CoordinatedEncounter>& finalized, int day);
 
-  // Two-pass coordinated-encounter injection for this slot: build per-slot
-  // lookups, dedup + sort daily_encounters, compute local eligibility,
-  // Allgatherv global eligibility, then stamp venue_id / encounter_type_id
-  // onto every eligible participant's PersonLocation.
+  // Two-pass coordinated-encounter injection for this slot, from the slot's
+  // part of the agenda: compute local eligibility, Allgatherv global
+  // eligibility, then stamp venue_id / encounter_type_id onto every eligible
+  // participant's PersonLocation.
   void injectCoordinatedEncountersIntoSlot(int time_slot_index);
 
   // Follow: each slot, every follower is placed at the venue its host resolved
@@ -206,8 +212,9 @@ class Simulator {
     int follow_day = -1;
   };
   std::vector<FollowRuntime> follow_state_;
-  // This slot's encounters that went ahead and the followers a rule placed,
-  // for the Contact window. Empty unless some response reads the window.
+  // This slot's encounters that went ahead, in injection order, and the
+  // followers a rule placed, for the Contact window. Empty unless some response
+  // reads the window.
   std::vector<InjectedEncounter> slot_injected_;
   std::vector<FollowerPlacement> follow_placed_;
 

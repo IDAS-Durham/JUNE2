@@ -77,10 +77,8 @@ InteractionManager::InteractionManager(
       disease_(disease),
       event_logger_(event_logger),
       base_seed_(simulation_config.random_seed) {
-  // Resolve this at construction time. If a rank discovered the unresolved
-  // matrix during a collective, that rank could throw while other ranks
-  // waited indefinitely. All ranks construct this manager before transmission,
-  // so they reject the invalid configuration before entering that path.
+  // Checked at construction, so a missed resolve is reported clearly at startup
+  // rather than by a lookup throwing partway through a slot.
   if (!contact_matrices_.isResolved()) {
     throw std::runtime_error(
         "InteractionManager: contact matrices have not been resolved. Call "

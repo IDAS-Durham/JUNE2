@@ -1,12 +1,15 @@
 #pragma once
 
-#include <map>
+#include <array>
 #include <optional>
 #include <ranges>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
+#include "core/coordinated_encounter_config.h"
+#include "core/follow_rules_config.h"
+#include "core/selection_criterion.h"
 #include "types.h"
 #include "utils/deterministic_rng.h"
 #include "utils/event_logging/event_type_names.h"
@@ -16,169 +19,6 @@ namespace june {
 // Forward declarations
 struct Person;
 struct WorldState;
-
-/// Context passed to SelectionCriterion::evaluate (via matchesCriteria) for
-/// infection-specific filter columns.
-///
-/// Carries per-infection metadata that cannot be derived from the Person struct
-/// alone, specifically information about the transmission event that created
-/// the infection. Used when evaluating `filter.infector_symptom`,
-/// `filter.transmission_mode` and `filter.infection_source` CSV columns.
-struct InfectionContext {
-  std::string
-      infector_symptom;  ///< Symptom-tag name of the infector at the moment of
-                         ///< transmission (e.g. "primary_pneumonic"). Empty
-                         ///< when there is no explicit infector (e.g. seeded
-                         ///< infections).
-  std::string transmission_mode;  ///< Name of the transmission mode that caused
-                                  ///< the infection (e.g. "animal_bite",
-                                  ///< "respiratory"). Empty for seeds.
-  std::string infection_source;   ///< What infected the Person: "person",
-                                  ///< "fomite", "compartmental" or "seed".
-                                  ///< Empty only in a default-built context.
-};
-
-// =============================================================================
-// Schedule Selection Criteria
-// =============================================================================
-
-struct SelectionCriterion {
-  std::string
-      property_path;  // e.g., "age", "activities.primary_activity.length"
-  std::string
-      operator_type;    // ">", "<", "==", "!=", ">=", "<=", "in", "contains"
-  PropertyValue value;  // Can be int, double, string, or vector
-
-  // Evaluate this criterion against a person. `infection_context` answers
-  // infector_symptom, transmission_mode and infection_source; without one,
-  // those match nobody.
-  bool evaluate(const Person& person, const WorldState* world = nullptr,
-                const Person* partner = nullptr,
-                const InfectionContext* infection_context = nullptr) const;
-  bool evaluate(const Venue& venue, const WorldState* world) const;
-
-  // Resolve string values to codes for early interning
-  void resolve(const WorldState& world);
-
-  // Resolve, and refuse anything this world cannot answer: a property path the
-  // engine does not recognise, a properties.* name the world does not carry, or
-  // an operator that is not implemented. Any of those would otherwise evaluate
-  // false for every person, so a misspelt filter reads as "nobody qualifies"
-  // instead of as the config error it is. `context` names the offending config
-  // block in the error message.
-  void resolveOrThrow(const WorldState& world, const std::string& context);
-  // The same, for a filter that is worked out once, at startup or at a few
-  // moments of the run, and not each time something is decided. A property
-  // whose answer changes with the day is refused, since the filter would stay
-  // as it was when it was worked out.
-  void resolveFixedOrThrow(const WorldState& world, const std::string& context);
-  void resolveVenueOrThrow(const WorldState& world, const std::string& context);
-
-  // True for the property paths whose `value` is a geographical unit name (or
-  // a list of them) rather than a number: `geo_unit.<LEVEL>` and nothing else.
-  // Lexical, so config loaders can ask before a world exists. Kept beside the
-  // path dispatch in resolve() so the two cannot drift.
-  static bool comparesAgainstUnitNames(const std::string& property_path);
-
-  // Reference tables can name geographical units a given world does not have,
-  // e.g. a national table run on a regional world. With this set, a
-  // geo_unit.<LEVEL> name found at no level at all is recorded instead of being
-  // a resolve error, and matches nobody. A name that exists at a different
-  // level is still an error: that is a misspelt level, not a missing place.
-  bool allow_absent_geo_units = false;
-  const std::vector<std::string>& absentGeoUnitNames() const {
-    return absent_geo_unit_names;
-  }
-
- private:
-  mutable std::vector<std::string> absent_geo_unit_names;
-
-  enum class PropertyType {
-    UNKNOWN,
-    AGE,
-    SEX,
-    GEO_ID,
-    PERSON_ID,
-    ACTIVITY_LENGTH,
-    ACTIVITY_VENUE_TYPE,
-    CUSTOM_PROPERTY,
-    NETWORK_SIZE,
-    PARTNER_IN_NETWORK,
-    // is_alive: convenience for `!person.is_dead`. Path: "is_alive".
-    IS_ALIVE,
-    // geo_unit.<LEVEL>: the person's ancestor geographical unit at a named
-    // level, compared by unit name. Path: "geo_unit.XLGU".
-    GEO_ANCESTOR,
-    // Infection context, not the person: compared by string against
-    // InfectionContext. Paths: "infector_symptom", "transmission_mode".
-    INFECTOR_SYMPTOM,
-    TRANSMISSION_MODE,
-    // Days from the end of the person's last infection to the world's clock.
-    // A person who never recovered has no value and matches nothing.
-    // Path: "days_since_recovery".
-    DAYS_SINCE_RECOVERY,
-  };
-
-  // Ancestor-geography membership, one entry per geographical unit, built
-  // once at resolve time so evaluate is a single array read: 0 = under some
-  // other unit, 1 = under a target unit, 2 = no ancestor at this level
-  // (absent — false whichever way the criterion is written).
-  mutable std::vector<uint8_t> geo_ancestor_mask;
-  // Empty when the mask is keyed by geo_unit_id directly (ids dense enough to
-  // make that cheap). Otherwise holds the world's unit ids in sorted order and
-  // the mask is keyed by position in it, found by binary search. Both forms are
-  // self-contained: evaluate answers from the criterion alone, never from a
-  // WorldState it may not have been handed.
-  mutable std::vector<GeoUnitId> geo_mask_unit_ids;
-  // Recorded rather than thrown: evaluate resolves lazily and must not throw
-  // during criterion evaluation, so resolveOrThrow converts this state into an
-  // error.
-  mutable std::string geo_resolve_error;
-
-  void buildGeoAncestorMask(const WorldState& world) const;
-  // Position of `id` in geo_ancestor_mask, or geo_ancestor_mask.size() when the
-  // mask has no entry for it.
-  size_t geoMaskSlot(GeoUnitId id) const;
-  // Classify property_path into cached_type and its name parts. Needs no
-  // world, so evaluate can use it when handed none.
-  void resolveSyntax() const;
-  mutable bool syntax_resolved = false;
-
-  enum class Operator : uint8_t {
-    UNSUPPORTED,
-    EQUAL,
-    NOT_EQUAL,
-    GREATER,
-    LESS,
-    GREATER_EQUAL,
-    LESS_EQUAL,
-    IN,
-    CONTAINS,
-  };
-  static Operator parseOperator(const std::string& operator_type);
-  mutable Operator cached_operator = Operator::UNSUPPORTED;
-  // operator_type as it was when cached_operator was parsed, so evaluate can
-  // assert the public field has not been changed since. Kept in release builds
-  // too, so the struct layout does not depend on NDEBUG.
-  mutable std::string resolved_operator_type;
-  mutable bool world_resolved = false;
-  mutable PropertyType cached_type = PropertyType::UNKNOWN;
-  mutable std::string cached_activity_name;  // (also reused for facet name)
-  mutable std::string cached_sub_property;   // (also reused for facet field)
-  mutable int cached_prop_idx = -1;
-  mutable int cached_venue_prop_idx = -1;
-  mutable int32_t target_code = -1;  // Interned code for comparison
-};
-
-inline bool matchesAllCriteria(const Person& person,
-                               const std::vector<SelectionCriterion>& criteria,
-                               const WorldState* world = nullptr,
-                               const Person* partner = nullptr) {
-  return std::ranges::all_of(
-      criteria, [&](const SelectionCriterion& criterion) {
-        return criterion.evaluate(person, world, partner);
-      });
-}
 
 // =============================================================================
 // CSV-based schedule assignment
@@ -411,6 +251,16 @@ struct ScheduleConfig {
   /// Called from Config::resolve(world) after the world is loaded.
   void resolveCSV(const WorldState& world);
 
+  // How many slots a schedule runs for (a trip's length); 0 if there is no
+  // such schedule.
+  int tripLength(int16_t schedule_idx) const {
+    if (schedule_idx < 0 ||
+        static_cast<size_t>(schedule_idx) >= schedule_types.size())
+      return 0;
+    return static_cast<int>(
+        schedule_types[static_cast<size_t>(schedule_idx)].flat_slots.size());
+  }
+
   void resolve(const WorldState& world) {
     for (auto& sched_type : schedule_types) {
       sched_type.resolve(world);
@@ -587,23 +437,6 @@ struct ContactMatrixConfig {
   // Contact matrices per venue type
   std::unordered_map<std::string, ContactMatrix> matrices;
 
-  // Mapping from encounter_type_id -> virtual_contact_matrix name
-  // Populated during CoordinatedEncounterConfig::resolve()
-  std::unordered_map<uint8_t, std::string> virtual_matrix_names;
-
-  // Encounter type ids that take place at a virtual venue, sorted. Only these
-  // ever consult a virtual matrix: an encounter held at a physical venue mixes
-  // its participants with everyone else there, under that venue's own matrix,
-  // so it needs no matrix of its own. Populated during
-  // CoordinatedEncounterConfig::resolve() for every is_virtual encounter,
-  // including ones that named no matrix, since that omission is exactly what
-  // load-time resolution should catch.
-  std::vector<uint8_t> virtual_encounter_type_ids;
-
-  // Deterministic name→id mapping (sorted map ensures consistent IDs across
-  // ranks)
-  std::map<std::string, int> matrix_name_to_id;
-
   // Ordered mode names. Single-mode configs use {"default"}.
   std::vector<std::string> mode_names;
 
@@ -621,6 +454,12 @@ struct ContactMatrixConfig {
   std::unordered_map<std::string,
                      std::unordered_map<std::string, ContactMatrix>>
       mode_matrices;
+
+  /// Whether a virtual_contact_matrix may use this name: some matrix is keyed
+  /// by it, flat or per mode.
+  bool hasMatrixNamed(const std::string& name) const {
+    return matrices.count(name) > 0 || mode_matrices.count(name) > 0;
+  }
 
   /// The bin structure of a venue type: which strata its occupants are divided
   /// into for contact counting. Bins are a property of the venue type and are
@@ -703,9 +542,24 @@ struct ContactMatrixConfig {
   ///
   /// Keyed to the world's global registries, never to which venues happen to
   /// live on this rank, so a scenario loads everywhere or fails everywhere.
+  ///
+  /// `virtual_encounters` lists every encounter type held at a virtual venue
+  /// with the matrix it mixes under (EncounterPlan::virtualMatrices). Only
+  /// these get a virtual matrix: one held at a physical venue mixes under that
+  /// venue's own matrix.
   void finalizeResolvedMatrices(
       const WorldState& world,
-      const std::vector<std::string>& disease_mode_names);
+      const std::vector<std::string>& disease_mode_names,
+      const std::vector<VirtualEncounterMatrix>& virtual_encounters = {});
+
+  /// The matrix name a virtual encounter type mixes under, as passed to
+  /// finalizeResolvedMatrices; empty if it was not passed.
+  const std::string& virtualMatrixName(uint8_t encounter_type_id) const {
+    static const std::string kNone;
+    return encounter_type_id < virtual_matrix_name_by_id.size()
+               ? virtual_matrix_name_by_id[encounter_type_id]
+               : kNone;
+  }
 
   /// Validates the disease's mode list against this config's own: duplicate
   /// disease mode names throw, and a contact_matrices.yaml mode that no
@@ -722,9 +576,8 @@ struct ContactMatrixConfig {
   bool allow_default_matrix = false;
 
   /// Whether finalizeResolvedMatrices has run. Anything that computes
-  /// transmission checks this up front: an unresolved lookup would otherwise
-  /// throw partway through a slot, and under MPI a single rank throwing
-  /// inside a collective hangs the whole job instead of failing it.
+  /// transmission checks this up front, so a missed resolve is reported clearly
+  /// at startup rather than by a lookup throwing partway through a slot.
   bool isResolved() const { return resolved_finalized_; }
 
  private:
@@ -743,6 +596,8 @@ struct ContactMatrixConfig {
   // property and callers asking for them should not have to name a mode.
   std::vector<const ContactMatrix*> bin_structure_by_id;
   std::vector<const ContactMatrix*> virtual_bin_structure_by_id;
+  // [encounter_type_id] → its virtual matrix name; empty if not virtual.
+  std::vector<std::string> virtual_matrix_name_by_id;
 
   // [disease_mode_index] → the default matrix for that mode, or nullptr.
   // Rebuilt against the disease's own mode list by finalizeDefaultModeMatrices
@@ -896,213 +751,6 @@ struct SimulationConfig {
 };
 
 // =============================================================================
-// Coordinated Encounters Configuration
-// =============================================================================
-
-// Distribution type for invite counts and daily budgets (uint8_t for fast
-// comparison)
-enum class DistributionType : uint8_t { POISSON = 0, BINOMIAL, FIXED };
-
-DistributionType parseDistributionType(const std::string& s);
-struct InviteDistribution {
-  DistributionType type = DistributionType::FIXED;
-  double mean = 1.0;  // For poisson: λ (expected number of invites)
-  double p = 0.5;     // For binomial: per-friend invite probability
-  int count = 1;      // For fixed: exact number of invites
-};
-
-struct CoordinatedEncounterDef {
-  std::string name;
-  std::string network;
-  std::vector<std::string> trigger_slots;   // e.g., ["leisure", "social"]
-  std::vector<std::string> allowed_venues;  // e.g., ["pub", "restaurant"]
-
-  // General Settings
-  bool enabled = true;
-  int priority = 0;  // Lower = higher precedence (processed first)
-
-  // Per-type daily budget: max encounters of this type per person per day
-  // Sampled from distribution, clamped to [0, available_trigger_slots]
-  InviteDistribution daily_max_distribution;  // defaults: type="fixed", count=1
-
-  // Probabilities
-  double proposal_probability = 0.0;
-  InviteDistribution invite_distribution;
-  double acceptance_probability = 1.0;
-
-  // Optional: name of a frequency group. A csv group supplies this
-  // encounter's per-person daily proposal rate (in place of
-  // proposal_probability); encounters sharing it share ONE roll per person
-  // per day, so their total realised rate sums to the CSV value. A
-  // budget-only group (no csv) only caps its members at one encounter per
-  // person per day; the rate comes from elsewhere.
-  std::optional<std::string> frequency_group;
-
-  // `rate_source: participation`: the host's proposal rate is its current
-  // schedule's participation rate for the (single) trigger activity on
-  // today's day type, rolled once per host per day. Excludes
-  // proposal_probability and a rate-bearing frequency_group; a budget-only
-  // group is allowed.
-  bool rate_from_participation = false;
-
-  // Minimum attendees required at injection time (after policy filtering).
-  // If fewer than this many participants survive policy checks, the encounter
-  // is cancelled and all participants keep their original activity assignments.
-  // Default 2: an encounter with yourself is not an encounter.
-  int min_attendees = 2;
-
-  // Virtual Settings
-  bool is_virtual = false;
-  std::string virtual_contact_matrix = "";
-
-  // Optional temporary schedule an invitee hops onto on going to the
-  // encounter (e.g. an overnight stay). Empty = no hop. The host never hops.
-  std::string hop_schedule = "";
-
-  // Pre-resolved caches (populated by CoordinatedEncounterConfig::resolve)
-  ActivityMask trigger_mask = 0;  // Bitmask of trigger activity indices
-  int cached_network_idx = -1;    // Resolved network type index
-  uint8_t cached_encounter_type_id =
-      kDefaultEncounterTypeId;  // Resolved encounter type ID
-  int cached_virtual_venue_type_id =
-      kUnknownVenueTypeId;  // Resolved virtual venue type ID
-  int16_t cached_hop_schedule_idx = -1;         // hop_schedule; -1 = no hop
-  int16_t cached_hop_return_schedule_idx = -1;  // its return_schedule
-  int16_t cached_trigger_activity_idx = -1;     // trigger_slots[0]
-  // Resolved when rate_from_participation: the name-keyed stream of the
-  // daily participation roll.
-  uint64_t cached_participation_rng_key = 0;
-};
-
-// Raw row from a frequency-group CSV, resolved for fast per-person lookup.
-struct FrequencyRow {
-  std::vector<SelectionCriterion> criteria;  // matched against Person
-  double daily_probability = 0.0;            // rate normalized to per-day
-};
-
-// One named frequency domain (e.g. "sexual", "social"). Encounters reference
-// this by name via CoordinatedEncounterDef::frequency_group.
-struct FrequencyGroup {
-  std::string name;
-  std::string csv_path;
-  std::string rate_column;
-  std::string rate_unit;  // "per_day" | "per_week" | "per_month" | "per_year"
-  std::vector<FrequencyRow> rows;
-  // No csv: the group rolls nothing and only enforces the shared
-  // once-a-day budget. Its members take their rate from participation.
-  bool budget_only = false;
-};
-
-// A follower is placed wherever a host ends up, every slot they are bound. The
-// subsystem has three independent settings: which pool a host's followers come
-// from, how the binding forms (establishment), and how long it lasts (span).
-
-// Where a host's followers come from: the co-members of its venues of the named
-// types, or its partners in a network. Exactly one of the two is set. A person
-// can be assigned to several venues of a type (a child with two homes), and
-// venue_choice says which of them feed the pool.
-struct FollowPool {
-  std::vector<std::string> venue_types;
-  std::string network;
-  // All: the co-members of every such venue together, with no per-venue quota.
-  // LowestId: only the venue with the lowest id. Random: one venue, drawn once
-  // and then held (for the run on a standing rule, for the trip on a hop rule).
-  enum class VenueChoice { All, LowestId, Random };
-  std::optional<VenueChoice> venue_choice;  // unset means All
-};
-
-struct FollowConfig {
-  bool enabled = false;
-
-  // A short label for this rule, unique within the follows list. It defaults to
-  // the rule's position and names its checkpoint shard, so it must be a valid
-  // HDF5 group token (non-empty, no '/').
-  std::string name;
-
-  // Pool: who a host can draw followers from. See FollowPool.
-  FollowPool pool;
-
-  // Establishment: how a follower binds to a host. Stochastic rolls a per-host
-  // probability, keyed so the outcome is the same at any rank count. Criteria
-  // uses the two predicates below instead, with no randomness, so the binding
-  // can be recomputed from scratch and never needs to be saved in a checkpoint.
-  enum class Establishment { Stochastic, Criteria };
-  Establishment establishment = Establishment::Stochastic;
-  double probability = 1.0;  // stochastic only: per-host chance to enrol
-
-  // Optional limit on followers per host, for any establishment. A host with
-  // more eligible followers than this keeps the ones with the lowest hash of
-  // (seed, host, person); the rest stay unbound under this rule. Unset means
-  // everyone eligible follows.
-  std::optional<int> max_followers;
-
-  // Who becomes a follower, and who may host them, under either establishment
-  // mode. Each list is
-  // a conjunction, so every criterion must hold and an empty list matches
-  // everyone. These are the same person criteria policies and seeds take, which
-  // is why the engine knows nothing about age here: whether a follower is a
-  // toddler, a nurse or anyone at all is a sentence the scenario writes.
-  std::vector<SelectionCriterion> follower;
-  std::vector<SelectionCriterion> host;
-
-  // Span: how long a binding survives. Hop lasts one of the host's trips and
-  // ends when the host returns. Standing is re-checked each day and lasts until
-  // the follower or host stops qualifying (a death, say).
-  enum class Span { Hop, Standing };
-  Span span = Span::Hop;
-
-  // Three ways to stop mirroring for a slot, combined with OR, each meaning
-  // "the follower keeps its own schedule this slot".
-  //
-  // Two of them ask where the HOST is going. activity_exceptions lists host
-  // activities: an infant does not trail a parent to work (primary_activity) or
-  // onto a ward when the parent is a patient (medical_facility), while a parent
-  // sent home sick (residence) is still followed. venue_exceptions lists host
-  // venue types, the cut activity cannot make since one activity reaches many
-  // venues: leisure reaches a cinema, a gym and a grocery, so "follow to the
-  // cinema but not the gym" can only be said as a venue type.
-  //
-  // The third asks what the FOLLOWER would otherwise be doing.
-  // follower_activity_exceptions lists the follower's own activities, and it is
-  // how a follower with somewhere of its own to be keeps that appointment: a
-  // school-age child follows a parent around, but when the child's own day says
-  // school, school wins, whether the parent is at work, at home or out. Without
-  // it the host's location always overwrites the follower's, so a child bound
-  // to a parent who has no primary activity would overwrite the child's
-  // location and prevent the child from reaching school.
-  std::vector<std::string> activity_exceptions;
-  std::vector<std::string> venue_exceptions;
-  std::vector<std::string> follower_activity_exceptions;
-
-  std::string encounter_type;  // tag stamped on a follower's mirrored location
-  bool log = false;            // log each follow when it forms (can be many)
-
-  // Filled in by CoordinatedEncounterConfig::resolve against the world:
-  std::vector<int> pool_venue_type_ids;
-  int network_idx = -1;
-  uint8_t encounter_type_id = kDefaultEncounterTypeId;
-  std::vector<int16_t> activity_exception_ids;
-  std::vector<uint8_t> venue_exception_type_ids;
-  std::vector<int16_t> follower_activity_exception_ids;
-
-  bool usesNetwork() const { return !pool.network.empty(); }
-  bool usesCriteria() const { return establishment == Establishment::Criteria; }
-};
-
-struct CoordinatedEncounterConfig {
-  bool enabled = false;
-  std::vector<CoordinatedEncounterDef> encounters;
-  std::unordered_map<std::string, FrequencyGroup> frequency_groups;
-  // Follow rules, resolved in list order. A scenario writes either a single
-  // `follow:` block (sugar for a one-element list) or a `follows:` sequence.
-  std::vector<FollowConfig> follows;
-
-  // `schedule` resolves hop_schedule; a config with none may leave it out.
-  void resolve(WorldState& world, ContactMatrixConfig& contact_matrices,
-               const ScheduleConfig& schedule = ScheduleConfig{});
-};
-
-// =============================================================================
 // Social Preference Configuration
 // =============================================================================
 
@@ -1248,6 +896,7 @@ struct Config {
   PerformanceConfig performance;
   ParallelConfig parallel;
   VaccinationConfig vaccination;
+  FollowRulesConfig follows;
   CoordinatedEncounterConfig coordinated_encounters;
 
   void resolve(WorldState& world);

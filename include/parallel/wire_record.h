@@ -6,14 +6,11 @@
 #include <tuple>
 #include <type_traits>
 
-// Field-level pack/unpack used by both translation units of
-// DomainCommunicator (the visitor-phase exchanges in
-// src/parallel/domain_communicator.cpp and the post-interaction-phase
-// exchanges in src/parallel/domain_communicator_encounters.cpp). The
-// helpers copy sizeof(T) bytes and advance the cursor; sender and
-// receiver must agree on field order and types. The wire size of a
-// record is the sum of sizeof(field) across its packField calls.
-namespace june::domain_comm_detail {
+// Field-by-field serialisation of fixed-size MPI message records. packField
+// and unpackField copy sizeof(T) bytes and advance the cursor; sender and
+// receiver must agree on field order and types. WireRecord derives a record's
+// size, pack and unpack from one field list, so the three cannot disagree.
+namespace june::wire_record {
 
 template <typename T>
 inline char* packField(char* ptr, const T& v) {
@@ -73,6 +70,6 @@ constexpr auto makeWireRecord(Members T::*... members) {
   return WireRecord<T, Members...>(members...);
 }
 
-}  // namespace june::domain_comm_detail
+}  // namespace june::wire_record
 
 #endif  // USE_MPI

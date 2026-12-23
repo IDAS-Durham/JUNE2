@@ -44,6 +44,7 @@ CoordinatedEncounterConfig oneEncounter(const std::string& network,
   def.name = "social_encounters";
   def.network = network;
   def.trigger_slots = {trigger};
+  def.proposal_probability = 0.5;
   if (!venue.empty()) def.allowed_venues = {venue};
   config.encounters = {def};
   return config;
@@ -103,11 +104,12 @@ TEST_CASE("a multi bin contact matrix names its bins in this world") {
 TEST_CASE("a coordinated encounter names a network, activities and venues") {
   WorldState world = namedWorld();
   ContactMatrixConfig matrices;
+  const ScheduleConfig schedule;
 
   SUBCASE("a misspelt network") {
     auto config = oneEncounter("frendships", "leisure", "pub");
     CHECK_THROWS_WITH_AS(
-        config.resolve(world, matrices),
+        config.resolve(world, matrices, schedule),
         doctest::Contains("encounter 'social_encounters' network "
                           "'frendships' is not a network in this world. "
                           "Networks: friendships"),
@@ -116,7 +118,7 @@ TEST_CASE("a coordinated encounter names a network, activities and venues") {
   SUBCASE("a misspelt trigger slot") {
     auto config = oneEncounter("friendships", "leisur", "pub");
     CHECK_THROWS_WITH_AS(
-        config.resolve(world, matrices),
+        config.resolve(world, matrices, schedule),
         doctest::Contains("trigger_slots names 'leisur', which is not an "
                           "activity in this world. Activities: residence, "
                           "work, leisure"),
@@ -125,16 +127,16 @@ TEST_CASE("a coordinated encounter names a network, activities and venues") {
   SUBCASE("a misspelt allowed venue") {
     auto config = oneEncounter("friendships", "leisure", "pubb");
     CHECK_THROWS_WITH_AS(
-        config.resolve(world, matrices),
+        config.resolve(world, matrices, schedule),
         doctest::Contains("allowed_venues names 'pubb', which is not a venue "
                           "type in this world. Venue types: home, office, pub"),
         std::runtime_error);
   }
   SUBCASE("correct spelling loads, and no allowed venues is fine") {
     auto config = oneEncounter("friendships", "leisure", "pub");
-    CHECK_NOTHROW(config.resolve(world, matrices));
+    CHECK_NOTHROW(config.resolve(world, matrices, schedule));
     auto virtual_style = oneEncounter("friendships", "leisure", "");
-    CHECK_NOTHROW(virtual_style.resolve(world, matrices));
+    CHECK_NOTHROW(virtual_style.resolve(world, matrices, schedule));
   }
 }
 

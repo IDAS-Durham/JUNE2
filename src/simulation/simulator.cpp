@@ -466,8 +466,9 @@ Simulator::Simulator(WorldState& world, Config& config,
     // Resolve every (type, mode) the world can present, so transmission reads
     // a complete table instead of walking a fallback chain per lookup, and a
     // scenario leaning on the scenario-wide default says so here.
-    config_.contact_matrices.finalizeResolvedMatrices(world_,
-                                                      disease_mode_names);
+    config_.contact_matrices.finalizeResolvedMatrices(
+        world_, disease_mode_names,
+        config_.coordinated_encounters.plan().virtualMatrices());
   }
 
   // Initialize fomite state on venues before epidemiology
@@ -497,10 +498,15 @@ Simulator::Simulator(WorldState& world, Config& config,
   interaction_manager_->setRuntimeGroupAllocator(
       runtime_group_allocator_.get());
 
-  // Initialize coordinated encounter manager
   const int rank = getRank();
-  coordinated_encounter_manager_ =
-      std::make_unique<CoordinatedEncounterManager>(world_, config_, rank);
+  // Switched off, there is no manager, and every encounter step returns
+  // early. Every rank reads the same config, so all skip the collective
+  // exchanges together.
+  if (config_.coordinated_encounters.enabled) {
+    coordinated_encounter_manager_ =
+        std::make_unique<CoordinatedEncounterManager>(world_, config_, rank);
+    encounter_exchange_ = makeEncounterExchange(domain_mgr_);
+  }
 
   // Resolve infection seed selection criteria against the loaded world.
   infection_seeder_->resolveConfig(world_);
@@ -835,7 +841,8 @@ void Simulator::runOneDay(int day, int rank) {
 
   // Print daily encounter debug summary
   if (coordinated_encounter_manager_) {
-    coordinated_encounter_manager_->printDailyEncounterSummary(day);
+    coordinated_encounter_manager_->printDailyEncounterSummary(
+        day, *encounter_exchange_);
   }
 
   simulateDay(day);

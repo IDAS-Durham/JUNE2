@@ -138,16 +138,12 @@ TEST_CASE(
   world.people[1].geo_unit_id = -1;
   world.buildIndices();
 
-  // 3. Wire the virtual encounter → matrix mapping the same way
-  // CoordinatedEncounterConfig::resolve does in production. Runtime lookup
-  // uses encounter_type_id rather than the matrix name, so this map is the
-  // canonical entry point.
-  cm.virtual_matrix_names[0] = "romantic_encounter";
-  cm.virtual_encounter_type_ids = {0};
-
-  // 4. Resolve config
+  // 3. Resolve config, passing the virtual encounter → matrix mapping the
+  // encounter plan supplies in production. Runtime lookup uses
+  // encounter_type_id rather than the matrix name, so this is the canonical
+  // entry point.
   cm.allow_default_matrix = true;
-  finalizeContactMatrices(cm, world);
+  finalizeContactMatrices(cm, world, {}, {{0, "romantic_encounter"}});
 
   // The virtual lookup must use encounter_type_id independently of the
   // venue-type lookup. The colliding ids ensure the two tables cannot alias.
@@ -230,23 +226,24 @@ TEST_CASE(
   // contact structure of its own. Borrowing the scenario-wide default for it
   // has to be spelled out in the scenario, because the resulting physics is
   // not what the scenario says about that encounter type.
-  auto build = [](WorldState& world, ContactMatrixConfig& cm) {
+  auto build = [](WorldState& world) {
     world.venue_type_names = {"office"};
     world.encounter_type_names = {"unconfigured_encounter"};
     world.buildIndices();
-    // Held at a virtual venue, so it needs a matrix of its own; it just has
-    // not been given one. CoordinatedEncounterConfig::resolve records this
-    // in production.
-    cm.virtual_encounter_type_ids = {0};
   };
+  // Held at a virtual venue, so it needs a matrix of its own; it just has not
+  // been given one, so it mixes under its own name. The encounter plan lists
+  // it so in production.
+  const std::vector<VirtualEncounterMatrix> unconfigured = {
+      {0, "unconfigured_encounter"}};
 
   SUBCASE("strict by default: load refuses and names the encounter type") {
     ContactMatrixConfig cm = ConfigLoader::loadContactMatrices(
         "tests/configs/romantic_regression.yaml");
     WorldState world;
-    build(world, cm);
+    build(world);
     REQUIRE(cm.allow_default_matrix == false);
-    CHECK_THROWS_WITH_AS(finalizeContactMatrices(cm, world),
+    CHECK_THROWS_WITH_AS(finalizeContactMatrices(cm, world, {}, unconfigured),
                          doctest::Contains("unconfigured_encounter"),
                          std::runtime_error);
   }
@@ -255,9 +252,9 @@ TEST_CASE(
     ContactMatrixConfig cm = ConfigLoader::loadContactMatrices(
         "tests/configs/romantic_regression.yaml");
     WorldState world;
-    build(world, cm);
+    build(world);
     cm.allow_default_matrix = true;
-    finalizeContactMatrices(cm, world);
+    finalizeContactMatrices(cm, world, {}, unconfigured);
 
     const ContactMatrix& resolved = cm.getVirtualMatrix(0, 0);
     REQUIRE(!resolved.contacts.empty());

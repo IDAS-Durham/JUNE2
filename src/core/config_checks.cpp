@@ -1,6 +1,5 @@
 #include "utils/config_checks.h"
 
-#include <algorithm>
 #include <stdexcept>
 #include <string>
 
@@ -8,73 +7,6 @@
 #include "core/world_state.h"
 
 namespace june {
-
-namespace {
-
-// An encounter with rate_source: participation reads its host's
-// participation rate for the trigger activity. A day type whose slots offer
-// the trigger (allowed or coordinated-only) but which has no participation
-// row for it would silently read 0, so fail loud. An explicit 0.0 is fine.
-// Temporary schedules have no day types and are skipped, as are encounters
-// that are switched off (feature-wide or individually).
-void checkParticipationRowsForRateSources(
-    const ScheduleConfig& schedule,
-    const CoordinatedEncounterConfig& coordinated_encounters) {
-  if (!coordinated_encounters.enabled) return;
-  for (const auto& enc : coordinated_encounters.encounters) {
-    if (!enc.enabled || !enc.rate_from_participation) continue;
-    const std::string& trigger = enc.trigger_slots.front();
-    auto lists = [&](const std::vector<std::string>& names) {
-      return std::find(names.begin(), names.end(), trigger) != names.end();
-    };
-    auto offers = [&](const TimeSlot& slot) {
-      return lists(slot.allowed_activities) ||
-             lists(slot.coordinated_only_activities);
-    };
-    for (const auto& sched_type : schedule.schedule_types) {
-      if (sched_type.is_temporary) continue;
-      for (const auto& [day_type, slots] : sched_type.slots_by_day_type) {
-        if (std::none_of(slots.begin(), slots.end(), offers)) continue;
-        auto row = sched_type.participation_by_day_type.find(day_type);
-        if (row == sched_type.participation_by_day_type.end() ||
-            row->second.count(trigger) == 0) {
-          throw std::runtime_error(
-              "coordinated encounter '" + enc.name +
-              "' uses rate_source: participation, but schedule '" +
-              sched_type.name + "' offers '" + trigger + "' on day type '" +
-              day_type + "' with no participation rate for it. Add '" +
-              trigger +
-              "' to that day type's participation (0.0 is "
-              "allowed).");
-        }
-      }
-    }
-  }
-}
-
-// A hop_schedule that cannot be hopped onto would leave invitees at home after
-// the visit, silently, so it stops the load. (A temporary schedule with no
-// flat_slots is already rejected when schedules resolve.)
-void checkHopSchedules(
-    const ScheduleConfig& schedule,
-    const CoordinatedEncounterConfig& coordinated_encounters) {
-  if (!coordinated_encounters.enabled) return;
-  for (const auto& enc : coordinated_encounters.encounters) {
-    if (enc.hop_schedule.empty()) continue;
-    const std::string where = "coordinated_encounters.yaml: encounter '" +
-                              enc.name + "' hop_schedule '" + enc.hop_schedule +
-                              "'";
-    auto type = std::find_if(
-        schedule.schedule_types.begin(), schedule.schedule_types.end(),
-        [&](const ScheduleType& t) { return t.name == enc.hop_schedule; });
-    if (type == schedule.schedule_types.end())
-      throw std::runtime_error(where + " is not a schedule type");
-    if (!type->is_temporary)
-      throw std::runtime_error(where + " is not a temporary schedule");
-  }
-}
-
-}  // namespace
 
 void checkConfigConsistency(const Config& config, const WorldState& world) {
   // Activity bitmasks (e.g. allowed_activity_mask) are ActivityMask
@@ -104,11 +36,17 @@ void checkConfigConsistency(const Config& config, const WorldState& world) {
   // --- DESIGN-01: default_schedule_type must name a defined schedule type ---
   // If the name does not match any loaded schedule type, the simulator falls
   // back silently to schedule_types[0], which may be a different type entirely.
+  // It is people's everyday schedule, so it cannot be a temporary one.
   const auto& sched = config.schedule;
   if (!sched.schedule_types.empty()) {
     bool found = false;
     for (const auto& st : sched.schedule_types) {
       if (st.name == sched.default_schedule_type) {
+        if (st.is_temporary) {
+          throw std::runtime_error(
+              "Configuration error: default_schedule_type \"" + st.name +
+              "\" is temporary. Use a non-temporary schedule.");
+        }
         found = true;
         break;
       }
@@ -124,6 +62,43 @@ void checkConfigConsistency(const Config& config, const WorldState& world) {
           sched.default_schedule_type +
           "\" does not match any defined schedule type. Valid names: " + valid +
           ".");
+    }
+  }
+
+  // schedule_types[0] is the reference for slot boundaries, both below and at
+  // run time. A temporary schedule has no day-type slots to be compared with.
+  if (!sched.schedule_types.empty() && sched.schedule_types[0].is_temporary) {
+    const auto& reference = sched.schedule_types[0];
+    throw std::runtime_error(
+        "Configuration error: schedule type \"" + reference.name +
+        "\" is temporary but has the highest priority (" +
+        std::to_string(reference.priority) +
+        "), which would make it the reference for slot boundaries. Give it a "
+        "lower priority than a non-temporary schedule.");
+  }
+
+  // Everyone needs slots on every day of the cycle, and must come back from a
+  // trip to a schedule that has them. Later code reads those slots unchecked.
+  for (const auto& st : sched.schedule_types) {
+    if (st.is_temporary) continue;
+    for (const auto& day_type : sched.day_type_cycle) {
+      const auto slots = st.slots_by_day_type.find(day_type);
+      if (slots == st.slots_by_day_type.end() || slots->second.empty()) {
+        throw std::runtime_error("Configuration error: schedule type \"" +
+                                 st.name + "\" has no slots for day type \"" +
+                                 day_type + "\", which is in day_type_cycle.");
+      }
+    }
+  }
+  for (const auto& st : sched.schedule_types) {
+    if (st.return_schedule.empty()) continue;
+    for (const auto& target : sched.schedule_types) {
+      if (target.name == st.return_schedule && target.is_temporary) {
+        throw std::runtime_error(
+            "Configuration error: schedule type \"" + st.name +
+            "\" has return_schedule \"" + target.name +
+            "\", which is temporary. Return to a non-temporary schedule.");
+      }
     }
   }
 
@@ -175,10 +150,6 @@ void checkConfigConsistency(const Config& config, const WorldState& world) {
       }
     }
   }
-
-  checkParticipationRowsForRateSources(config.schedule,
-                                       config.coordinated_encounters);
-  checkHopSchedules(config.schedule, config.coordinated_encounters);
 }
 
 }  // namespace june

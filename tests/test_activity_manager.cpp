@@ -1,3 +1,6 @@
+#include <stdexcept>
+#include <string>
+
 #include "activity/activity_manager.h"
 #include "core/config.h"
 #include "doctest.h"
@@ -226,6 +229,52 @@ TEST_CASE("ActivityManager - Precompute Schedules") {
     CHECK(entry1.activity_index == 2);  // "leisure"
     CHECK(entry1.venue_id == -1);       // stochastic, venue selected at runtime
     CHECK(entry1.is_deterministic == false);
+  }
+}
+
+TEST_CASE("ActivityManager - a living person without a schedule is refused") {
+  WorldState world = TestWorldFactory::createMinimalWorld(3, 1);
+  world.activity_names = {"residence", "none", "dead"};
+  world.schedule_type_names = {"missing_schedule"};
+  for (Person& person : world.people) person.schedule_type_id = 0;
+
+  // The only schedule is temporary, so the criteria fallback gives nobody one.
+  Config config;
+  config.schedule.day_type_cycle = {"workday"};
+  config.schedule.day_type_names = {"workday"};
+  ScheduleType trip;
+  trip.name = "day_trip";
+  trip.is_temporary = true;
+  config.schedule.schedule_types.push_back(trip);
+
+  ActivityManager manager(world, config);
+  manager.assignScheduleTypes();
+  world.people[0].is_dead = true;
+
+  SUBCASE("names the first living person, their schedule and the count") {
+    std::string message;
+    try {
+      manager.precomputeSchedules();
+    } catch (const std::runtime_error& error) {
+      message = error.what();
+    }
+    CAPTURE(message);
+    CHECK(message.find("person " + std::to_string(world.people[1].id) + " ") !=
+          std::string::npos);
+    CHECK(message.find("'missing_schedule'") != std::string::npos);
+    CHECK(message.find("on this rank: 2") != std::string::npos);
+  }
+
+  SUBCASE("a person the world gave no schedule name") {
+    world.people[1].schedule_type_id = 0xFFFF;
+    CHECK_THROWS_WITH_AS(manager.precomputeSchedules(),
+                         doctest::Contains("schedule in the world: none"),
+                         std::runtime_error);
+  }
+
+  SUBCASE("the dead need no schedule") {
+    for (Person& person : world.people) person.is_dead = true;
+    CHECK_NOTHROW(manager.precomputeSchedules());
   }
 }
 

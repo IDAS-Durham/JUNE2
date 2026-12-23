@@ -510,27 +510,6 @@ std::vector<PendingInfection> DomainManager::receivePendingInfections(
   return communicator_->receivePendingInfections(pending, disease);
 }
 
-void DomainManager::exchangeEncounterProposals(
-    const std::vector<EncounterProposal>& local_proposals,
-    std::vector<EncounterProposal>& proposals_for_this_rank) {
-  communicator_->exchangeEncounterProposals(local_proposals, *this,
-                                            proposals_for_this_rank);
-}
-
-void DomainManager::exchangeEncounterReplies(
-    const std::vector<EncounterReply>& local_replies,
-    std::vector<EncounterReply>& replies_for_this_rank) {
-  communicator_->exchangeEncounterReplies(local_replies, *this,
-                                          replies_for_this_rank);
-}
-
-void DomainManager::exchangeFinalizedEncounters(
-    const std::vector<CoordinatedEncounter>& local_finalized,
-    std::vector<CoordinatedEncounter>& finalized_for_this_rank) {
-  communicator_->exchangeFinalizedEncounters(local_finalized, *this,
-                                             finalized_for_this_rank);
-}
-
 void DomainManager::setPersonRank(PersonId pid, int rank) {
   if (pid < 0) return;
   // Create a dummy geo unit that we map to the requested rank

@@ -785,7 +785,7 @@ TEST_CASE("ConfigLoader - Optional Files Handling") {
                     std::runtime_error);
   }
 
-  SUBCASE("duplicate coordinated encounter names throw instead of aliasing") {
+  SUBCASE("duplicate coordinated encounter names are refused on resolve") {
     // The name keys encounter_type_id, which an invitee uses to find the def
     // a proposal came from. Two defs sharing a name would share an id.
     const std::string encounter_body =
@@ -803,14 +803,42 @@ TEST_CASE("ConfigLoader - Optional Files Handling") {
                               encounter_body + "    - name: chat\n" +
                               encounter_body);
 
+    auto config =
+        ConfigLoader::loadCoordinatedEncounters(duplicate_file.string());
+    WorldState world;
+    ContactMatrixConfig matrices;
     bool threw = false;
     try {
-      ConfigLoader::loadCoordinatedEncounters(duplicate_file.string());
+      config.resolve(world, matrices, ScheduleConfig{});
     } catch (const std::runtime_error& error) {
       threw = true;
       CHECK(std::string(error.what()).find("'chat'") != std::string::npos);
     }
     CHECK(threw);
+  }
+
+  SUBCASE("equal priorities keep file order, however many there are") {
+    const std::string encounter_body =
+        "      network: friendships\n"
+        "      trigger_slots: [leisure]\n"
+        "      allowed_venues: [pub]\n"
+        "      proposal_probability: 0.5\n"
+        "      invite_distribution: {type: fixed, count: 1}\n";
+    std::string yaml = "coordinated_encounters:\n  encounters:\n";
+    std::vector<std::string> expected = {"urgent"};
+    for (int number = 0; number < 40; ++number) {
+      const std::string name = "tied_" + std::to_string(number);
+      yaml += "    - name: " + name + "\n" + encounter_body;
+      expected.push_back(name);
+    }
+    yaml += "    - name: urgent\n      priority: -1\n" + encounter_body;
+    ScopedTestFiles files("june_config_encounter_priority_test");
+    auto config = ConfigLoader::loadCoordinatedEncounters(
+        files.write("tied.yaml", yaml).string());
+    WorldState world;
+    ContactMatrixConfig matrices;
+    config.resolve(world, matrices, ScheduleConfig{});
+    CHECK(world.encounter_type_names == expected);
   }
 
   SUBCASE("hop_schedule is read, and absent means no hop") {
@@ -1521,15 +1549,41 @@ constexpr const char* kBudgetOnlyGroup =
 
 TEST_CASE("rate_source: participation and budget-only frequency groups load") {
   ScopedTestFiles files("june_ce_rate_source");
+  // Load, then run the checks that need no world: switched off, resolve does
+  // only those.
   auto load = [&](const std::string& yaml) {
-    return ConfigLoader::loadCoordinatedEncounters(
+    auto config = ConfigLoader::loadCoordinatedEncounters(
         files.write("ce.yaml", yaml).string());
+    config.enabled = false;
+    WorldState world;
+    ContactMatrixConfig matrices;
+    config.resolve(world, matrices, ScheduleConfig{});
+    return config;
   };
 
   SUBCASE("participation alone") {
     auto config =
         load(encountersYaml("", "      rate_source: participation\n"));
     CHECK(config.encounters[0].rate_from_participation);
+    CHECK(rateSourceOf(config.encounters[0], config.frequency_groups) ==
+          ProposalRateSource::Participation);
+  }
+
+  SUBCASE("proposal_probability alone") {
+    auto config = load(encountersYaml("", "      proposal_probability: 0.1\n"));
+    CHECK(rateSourceOf(config.encounters[0], config.frequency_groups) ==
+          ProposalRateSource::Probability);
+  }
+
+  SUBCASE("csv group alone") {
+    const auto csv = files.write("rates.csv", "events_per_month\n3\n");
+    const std::string group =
+        "  frequency_groups:\n"
+        "    rated: {csv: \"" +
+        csv.string() + "\"}\n";
+    auto config = load(encountersYaml(group, "      frequency_group: rated\n"));
+    CHECK(rateSourceOf(config.encounters[0], config.frequency_groups) ==
+          ProposalRateSource::FrequencyGroup);
   }
 
   SUBCASE("participation in a budget-only group") {
@@ -1538,12 +1592,16 @@ TEST_CASE("rate_source: participation and budget-only frequency groups load") {
                                       "      frequency_group: shared\n"));
     CHECK(config.frequency_groups.at("shared").budget_only);
     CHECK(config.encounters[0].frequency_group == "shared");
+    CHECK(rateSourceOf(config.encounters[0], config.frequency_groups) ==
+          ProposalRateSource::Participation);
   }
 
   SUBCASE("proposal_probability in a budget-only group") {
-    CHECK_NOTHROW(load(encountersYaml(kBudgetOnlyGroup,
+    auto config = load(encountersYaml(kBudgetOnlyGroup,
                                       "      proposal_probability: 0.1\n"
-                                      "      frequency_group: shared\n")));
+                                      "      frequency_group: shared\n"));
+    CHECK(rateSourceOf(config.encounters[0], config.frequency_groups) ==
+          ProposalRateSource::Probability);
   }
 
   SUBCASE("unknown rate_source value") {

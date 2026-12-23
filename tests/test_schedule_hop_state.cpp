@@ -40,6 +40,39 @@ TEST_CASE("single-slot zero-repeat hop completes on first advance") {
   CHECK(hop.repeats_remaining == 0);
 }
 
+TEST_CASE("slotsLeft counts the advances until the hop completes") {
+  // Checked against advanceAndCheckComplete itself, at every step.
+  auto checkUntilComplete = [](ScheduleHop hop, int16_t n, int expected) {
+    CHECK(hop.slotsLeft(n) == expected);
+    for (int left = expected; left > 0; --left) {
+      CAPTURE(left);
+      CHECK(hop.slotsLeft(n) == left);
+      CHECK(hop.advanceAndCheckComplete(n) == (left == 1));
+    }
+  };
+
+  SUBCASE("one cycle") { checkUntilComplete(ScheduleHop::begin(0, -1), 4, 4); }
+  SUBCASE("repeats, through each cycle boundary") {
+    checkUntilComplete(ScheduleHop::begin(0, -1, /*repeats=*/2), 4, 12);
+  }
+  SUBCASE("slot 0 already consumed") {
+    ScheduleHop hop = ScheduleHop::begin(0, -1);
+    hop.consumeSlot0();
+    checkUntilComplete(hop, 4, 3);
+  }
+  SUBCASE("one-slot schedule with slot 0 consumed still holds one more") {
+    ScheduleHop hop = ScheduleHop::begin(0, -1);
+    hop.consumeSlot0();
+    checkUntilComplete(hop, 1, 1);
+  }
+  SUBCASE("swapped to a shorter schedule") {
+    ScheduleHop hop = ScheduleHop::begin(0, -1);
+    for (int step = 0; step < 5; ++step) hop.advanceAndCheckComplete(8);
+    hop.swapTarget(1);
+    checkUntilComplete(hop, 4, 3);
+  }
+}
+
 TEST_CASE("effectiveReturnSchedule falls back to permanent when unset") {
   ScheduleHop implicit = ScheduleHop::begin(1, /*return_idx=*/-1);
   CHECK(implicit.effectiveReturnSchedule(/*permanent=*/7) == 7);

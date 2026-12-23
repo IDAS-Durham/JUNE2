@@ -179,8 +179,8 @@ void saveToHDF5WithLookups(
 
     // rule_id in /events/follows indexes this, in follows-list order.
     std::vector<std::string> follow_rule_names;
-    follow_rule_names.reserve(config.coordinated_encounters.follows.size());
-    for (const auto& f : config.coordinated_encounters.follows)
+    follow_rule_names.reserve(config.follows.rules.size());
+    for (const auto& f : config.follows.rules)
       follow_rule_names.push_back(f.name);
     event_writer_detail::writeStringDataset(registries_group, "follow_rules",
                                             follow_rule_names, false);

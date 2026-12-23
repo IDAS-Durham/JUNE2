@@ -23,6 +23,19 @@ static void resolveSlotIndices(TimeSlot& slot, const WorldState& world) {
 // Cycle 1: hop_on_activity config resolution
 // =============================================================================
 
+namespace {
+
+// The ordinary schedule a person hops from. Config needs one ahead of any
+// temporary schedule.
+ScheduleType everydaySchedule() {
+  ScheduleType everyday;
+  everyday.name = "everyday";
+  everyday.slots_by_day_type["workday"] = {TimeSlot{}};
+  return everyday;
+}
+
+}  // namespace
+
 TEST_CASE("hop_on_activity resolves to schedule index") {
   WorldState world = TestWorldFactory::createMinimalWorld(1, 1);
   world.activity_names = {"residence", "work", "none", "dead"};
@@ -241,17 +254,17 @@ TEST_CASE("person on temp schedule advances through flat_slots") {
   Config config;
   config.schedule.day_type_cycle = {"workday"};
   config.schedule.day_type_names = {"workday"};
-  config.schedule.schedule_types.push_back(temp_sched);
-  config.schedule.default_schedule_type = "temp_sched";
+  config.schedule.schedule_types = {everydaySchedule(), temp_sched};
+  config.schedule.default_schedule_type = "everyday";
   config.resolve(world);
 
   // Manually put the person in a hopped state at progress=0
-  world.people[0].schedule_hop.hopped_schedule_id = 0;   // temp_sched is index 0
+  world.people[0].schedule_hop.hopped_schedule_id = 1;   // temp_sched is index 1
   world.people[0].schedule_hop.return_schedule_id = -1;
   world.people[0].schedule_hop.temp_slot_progress = 0;
   world.people[0].schedule_computed = true;
   world.people[0].schedule_type_id = 0;
-  world.schedule_type_names = {"temp_sched"};
+  world.schedule_type_names = {"everyday", "temp_sched"};
   // Precomputed schedule must exist (but hopped path bypasses it)
   world.num_day_types = 1;
   world.precomputed_schedules.resize(1);
@@ -268,13 +281,13 @@ TEST_CASE("person on temp schedule advances through flat_slots") {
   manager.assignActivitiesFromSchedule(0, 0, locations);
   CHECK(locations[0].activity_index == 1);                      // task_a
   CHECK(world.people[0].schedule_hop.temp_slot_progress == 1);
-  CHECK(world.people[0].schedule_hop.hopped_schedule_id == 0);               // still hopped
+  CHECK(world.people[0].schedule_hop.hopped_schedule_id == 1);               // still hopped
 
   // Call 2: uses flat_slots[1] (task_b), still before end
   manager.assignActivitiesFromSchedule(0, 0, locations);
   CHECK(locations[0].activity_index == 2);                      // task_b
   CHECK(world.people[0].schedule_hop.temp_slot_progress == 2);
-  CHECK(world.people[0].schedule_hop.hopped_schedule_id == 0);               // still hopped (return happens at boundary)
+  CHECK(world.people[0].schedule_hop.hopped_schedule_id == 1);               // still hopped (return happens at boundary)
 }
 
 // =============================================================================
@@ -564,14 +577,14 @@ TEST_CASE("multi-day hop keeps monotonic temp_slot_progress across day-boundary 
   Config config;
   config.schedule.day_type_cycle = {"workday"};
   config.schedule.day_type_names = {"workday"};
-  config.schedule.schedule_types.push_back(temp_sched);
-  config.schedule.default_schedule_type = "temp_sched";
+  config.schedule.schedule_types = {everydaySchedule(), temp_sched};
+  config.schedule.default_schedule_type = "everyday";
   config.resolve(world);
 
-  world.schedule_type_names = {"temp_sched"};
+  world.schedule_type_names = {"everyday", "temp_sched"};
   world.num_day_types = 1;
 
-  world.people[0].schedule_hop.hopped_schedule_id = 0;
+  world.people[0].schedule_hop.hopped_schedule_id = 1;
   world.people[0].schedule_hop.return_schedule_id = -1;
   world.people[0].schedule_hop.temp_slot_progress = 0;
   world.people[0].schedule_hop.repeats_remaining = 1;  // 2 full day-cycles
@@ -591,7 +604,7 @@ TEST_CASE("multi-day hop keeps monotonic temp_slot_progress across day-boundary 
   manager.assignActivitiesFromSchedule(0, 0, locations);
   CHECK(locations[0].venue_id == 1);
   CHECK(world.people[0].schedule_hop.repeats_remaining == 0);
-  CHECK(world.people[0].schedule_hop.hopped_schedule_id == 0);
+  CHECK(world.people[0].schedule_hop.hopped_schedule_id == 1);
   // Monotonic: progress must be 2 so findLastNonNullVenueOnHop starts at
   // k = 2-2 = 0 → s = 0 % 2 = 0 (transit, skipped) → k = -1 stop; but the
   // key correctness is the Day 2 transit slot below.
@@ -603,7 +616,7 @@ TEST_CASE("multi-day hop keeps monotonic temp_slot_progress across day-boundary 
   manager.assignActivitiesFromSchedule(0, 0, locations);
   CHECK(locations[0].venue_id == -1);
   CHECK(world.people[0].schedule_hop.temp_slot_progress == 3);
-  CHECK(world.people[0].schedule_hop.hopped_schedule_id == 0);
+  CHECK(world.people[0].schedule_hop.hopped_schedule_id == 1);
 
   // Day 2 slot 1: lodging, then hop ends (repeats exhausted)
   manager.assignActivitiesFromSchedule(0, 0, locations);
@@ -670,19 +683,20 @@ TEST_CASE("back-scan pins the venue forward path assigned under per-day-type "
   // A second schedule the freeze policy hops the person into when it fires.
   ScheduleType freeze_sched;
   freeze_sched.name = "freeze_sched";
+  freeze_sched.slots_by_day_type["dtA"] = {TimeSlot{}};
+  freeze_sched.slots_by_day_type["dtB"] = {TimeSlot{}};
 
   Config config;
   config.schedule.day_type_cycle = {"dtA", "dtB"};
   config.schedule.day_type_names = {"dtA", "dtB"};
-  config.schedule.schedule_types.push_back(temp_sched);
-  config.schedule.schedule_types.push_back(freeze_sched);
-  config.schedule.default_schedule_type = "temp_sched";
+  config.schedule.schedule_types = {freeze_sched, temp_sched};
+  config.schedule.default_schedule_type = "freeze_sched";
   config.resolve(world);
 
-  world.schedule_type_names = {"temp_sched", "freeze_sched"};
+  world.schedule_type_names = {"freeze_sched", "temp_sched"};
   world.num_day_types = 2;
 
-  world.people[0].schedule_hop.hopped_schedule_id = 0;
+  world.people[0].schedule_hop.hopped_schedule_id = 1;
   world.people[0].schedule_hop.return_schedule_id = -1;
   world.people[0].schedule_hop.temp_slot_progress = 0;
   world.people[0].schedule_hop.repeats_remaining = 1;  // stay hopped across day boundary
@@ -798,19 +812,19 @@ Config makeHopEndConfig(WorldState& world,
   // Where the freeze moves the people it reaches.
   ScheduleType freeze_sched;
   freeze_sched.name = "freeze_sched";
+  freeze_sched.slots_by_day_type["workday"] = {TimeSlot{}};
 
   Config config;
   config.schedule.day_type_cycle = {"workday"};
   config.schedule.day_type_names = {"workday"};
-  config.schedule.schedule_types.push_back(temp_sched);
-  config.schedule.schedule_types.push_back(freeze_sched);
-  config.schedule.default_schedule_type = "temp_sched";
+  config.schedule.schedule_types = {freeze_sched, temp_sched};
+  config.schedule.default_schedule_type = "freeze_sched";
   config.resolve(world);
 
-  world.schedule_type_names = {"temp_sched", "freeze_sched"};
+  world.schedule_type_names = {"freeze_sched", "temp_sched"};
   world.num_day_types = 1;
   Person& person = world.people[0];
-  person.schedule_hop = ScheduleHop::begin(/*hop_idx=*/0, /*return_idx=*/-1);
+  person.schedule_hop = ScheduleHop::begin(/*hop_idx=*/1, /*return_idx=*/-1);
   person.schedule_computed = true;
   person.schedule_type_id = 0;
   return config;
@@ -818,7 +832,7 @@ Config makeHopEndConfig(WorldState& world,
 
 // The hop as it stands just before its final slot runs.
 ScheduleHop finalSlotHop(int16_t slot_count) {
-  ScheduleHop hop = ScheduleHop::begin(/*hop_idx=*/0, /*return_idx=*/-1);
+  ScheduleHop hop = ScheduleHop::begin(/*hop_idx=*/1, /*return_idx=*/-1);
   hop.temp_slot_progress = static_cast<int16_t>(slot_count - 1);
   return hop;
 }

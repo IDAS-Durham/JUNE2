@@ -376,10 +376,12 @@ inline std::vector<PersonLocation> makePartialPresenceLocations(
 // Simulator. Transmission reads a table resolved here, so a test that skips
 // this gets an unresolved-lookup throw rather than silently different physics.
 // `mode_names` defaults to a single unnamed mode, matching a disease that
-// declares none.
+// declares none. `virtual_encounters` stands in for the encounter plan's
+// virtual types (EncounterPlan::virtualMatrices).
 inline void finalizeContactMatrices(
     ContactMatrixConfig& cm, const WorldState& world,
-    const std::vector<std::string>& mode_names = {}) {
+    const std::vector<std::string>& mode_names = {},
+    const std::vector<VirtualEncounterMatrix>& virtual_encounters = {}) {
   // A test that declares no contact structure at all is testing something
   // other than direct contact (fomite deposition, compartmental uptake, the
   // partial-presence gate). Give it a matrix that transmits nothing, so
@@ -397,7 +399,7 @@ inline void finalizeContactMatrices(
   cm.resolve(world);
   cm.finalizeDefaultModeMatrices(world, mode_names);
   cm.finalizeDiseaseModeAlignment(mode_names);
-  cm.finalizeResolvedMatrices(world, mode_names);
+  cm.finalizeResolvedMatrices(world, mode_names, virtual_encounters);
 }
 
 // Same, taking the mode list from the disease that will drive transmission.
