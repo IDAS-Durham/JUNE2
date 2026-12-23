@@ -17,36 +17,12 @@
 #include "epidemiology/policy.h"
 #include "simulation/encounters/coordinated_encounter_manager.h"
 #include "simulation/encounters/eligibility.h"
+#include "simulation/encounters/finalise_encounters.h"
+#include "simulation/encounters/proposal_answers.h"
+#include "simulation/encounters/proposal_generator.h"
 #include "test_utils.h"
 
-// The manager's negotiation steps, one at a time; the simulator only ever
-// calls negotiateDay.
-namespace june {
-struct CoordinatedEncounterManagerTestAccess {
-  static void resetDaily(CoordinatedEncounterManager& cem) { cem.resetDaily(); }
-  static void generateProposals(CoordinatedEncounterManager& cem, int day,
-                                std::vector<EncounterProposal>& out,
-                                int day_type_idx) {
-    cem.generateProposals(day, out, day_type_idx);
-  }
-  // One rank: every proposal is both received here and made here.
-  static std::vector<EncounterReply> answerProposals(
-      CoordinatedEncounterManager& cem,
-      const std::vector<EncounterProposal>& proposals, int day_type_idx) {
-    return cem.answers_.answer(proposals, proposals, cem.committed_slots_,
-                               day_type_idx);
-  }
-  static void finalizeEncounters(CoordinatedEncounterManager& cem,
-                                 const std::vector<EncounterReply>& replies,
-                                 std::vector<CoordinatedEncounter>& out) {
-    cem.finalizeEncounters(replies, out);
-  }
-};
-}  // namespace june
-
 namespace june::encounter_fixtures {
-
-using Steps = CoordinatedEncounterManagerTestAccess;
 
 // Activities: residence 0, work 1, leisure 2. Venue types: home 0, office 1,
 // the encounter's venue type 2. Day types: workday 0, rest_day 1.
@@ -384,12 +360,27 @@ struct DayResult {
   std::vector<CoordinatedEncounter> finalised;
 };
 
-inline DayResult runDay(CoordinatedEncounterManager& cem, int day = 0,
+inline ProposalGenerator makeGenerator(const EncounterTestWorld& tw) {
+  return ProposalGenerator(tw.world, tw.config.coordinated_encounters.plan(),
+                           tw.config.schedule,
+                           tw.config.simulation.random_seed);
+}
+
+inline ProposalAnswers makeAnswers(const EncounterTestWorld& tw) {
+  return ProposalAnswers(tw.world, tw.config.coordinated_encounters.plan(),
+                         tw.config.schedule, tw.config.simulation.random_seed);
+}
+
+// The day's three steps on one rank, where every proposal is both received
+// and made.
+inline DayResult runDay(const EncounterTestWorld& tw, int day = 0,
                         int day_type_idx = 0) {
   DayResult result;
-  Steps::generateProposals(cem, day, result.proposals, day_type_idx);
-  result.replies = Steps::answerProposals(cem, result.proposals, day_type_idx);
-  Steps::finalizeEncounters(cem, result.replies, result.finalised);
+  result.proposals = makeGenerator(tw).generate(day, day_type_idx).proposals;
+  result.replies = makeAnswers(tw).answer(result.proposals, result.proposals,
+                                          day_type_idx);
+  result.finalised = finaliseEncounters(
+      result.replies, tw.config.coordinated_encounters.plan(), tw.world);
   return result;
 }
 

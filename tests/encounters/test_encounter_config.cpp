@@ -121,8 +121,7 @@ TEST_CASE("config: a virtual matrix that exists only per mode resolves") {
   CHECK(type.virtual_matrix_name == "romantic_encounter");
 
   resolveEncounters(tw);
-  CoordinatedEncounterManager cem(tw.world, tw.config, 0);
-  const auto day = runDay(cem);
+  const auto day = runDay(tw);
   REQUIRE_FALSE(day.proposals.empty());
   CHECK(statusOf(day.replies).accepted > 0);
 }

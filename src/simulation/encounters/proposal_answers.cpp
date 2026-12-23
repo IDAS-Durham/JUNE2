@@ -107,8 +107,12 @@ struct ProposalAnswers::ProposalSet {
 
 std::vector<EncounterReply> ProposalAnswers::answer(
     const std::vector<EncounterProposal>& received,
-    const std::vector<EncounterProposal>& made_here,
-    std::vector<SlotMask>& committed_slots, int day_type_idx) const {
+    const std::vector<EncounterProposal>& made_here, int day_type_idx) const {
+  std::vector<SlotMask> committed_slots(world_.people.size(), 0);
+  for (const auto& proposal : made_here)
+    committed_slots[world_.person_index.at(proposal.host_id)] |=
+        SlotMask(1) << proposal.slot;
+
   std::vector<EncounterProposal> sorted_proposals =
       buildSortedProposals(received, random_seed_);
   const ProposalSet proposal_set(

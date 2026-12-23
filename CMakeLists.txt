@@ -192,8 +192,10 @@ set(JUNE_CORE_SOURCES
     src/simulation/encounters/encounter_daily_stats.cpp
     src/simulation/encounters/encounter_exchange.cpp
     src/simulation/encounters/eligibility.cpp
+    src/simulation/encounters/finalise_encounters.cpp
     src/simulation/encounters/injection.cpp
     src/simulation/encounters/proposal_answers.cpp
+    src/simulation/encounters/proposal_generator.cpp
     src/simulation/encounters/visit_hop.cpp
     src/simulation/checkpoint_manifest/checkpoint_manifest.cpp
     src/simulation/checkpoint_datasets/chunked_dataset.cpp

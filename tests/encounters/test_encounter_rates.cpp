@@ -19,20 +19,15 @@ namespace {
 
 std::set<PersonId> hostsOnDay(const EncounterTestWorld& tw, int day,
                               int day_type_idx) {
-  CoordinatedEncounterManager cem(tw.world, tw.config, 0);
-  std::vector<EncounterProposal> proposals;
-  Steps::generateProposals(cem, day, proposals, day_type_idx);
+  const auto generated = makeGenerator(tw).generate(day, day_type_idx);
   std::set<PersonId> hosts;
-  for (const auto& p : proposals) hosts.insert(p.host_id);
+  for (const auto& p : generated.proposals) hosts.insert(p.host_id);
   return hosts;
 }
 
 std::vector<EncounterProposal> proposalsOnDayZero(EncounterTestWorld& tw) {
   resolveEncounters(tw);
-  CoordinatedEncounterManager cem(tw.world, tw.config, 0);
-  std::vector<EncounterProposal> proposals;
-  Steps::generateProposals(cem, 0, proposals, 0);
-  return proposals;
+  return makeGenerator(tw).generate(0, 0).proposals;
 }
 
 // Four people, one all-day leisure slot, encounter "type_a" in group "G".
@@ -111,18 +106,53 @@ TEST_CASE("rates: group budget resets across days") {
   auto tw = groupedWorld(1.0);
   tw.config.resolve(tw.world);
   resolveEncounters(tw);
-  CoordinatedEncounterManager cem(tw.world, tw.config, 0);
-  std::vector<EncounterProposal> day0, day1;
+  const ProposalGenerator generator = makeGenerator(tw);
 
-  Steps::generateProposals(cem, /*current_day=*/0, day0, 0);
-  Steps::resetDaily(cem);
-  Steps::generateProposals(cem, /*current_day=*/1, day1, 0);
+  const auto day0 = generator.generate(/*current_day=*/0, 0).proposals;
+  const auto day1 = generator.generate(/*current_day=*/1, 0).proposals;
 
   std::set<PersonId> hosts_day0, hosts_day1;
   for (const auto& p : day0) hosts_day0.insert(p.host_id);
   for (const auto& p : day1) hosts_day1.insert(p.host_id);
   REQUIRE_FALSE(hosts_day0.empty());
   CHECK(hosts_day0 == hosts_day1);
+}
+
+TEST_CASE("rates: group counts record each roll, hit and proposal block") {
+  // A daily rate of 1 for people 0 and 1; the rest match no row.
+  auto tw = groupedWorld(1.0);
+  SelectionCriterion under_27;
+  under_27.property_path = "age";
+  under_27.operator_type = "<";
+  under_27.value = 27;
+  tw.config.coordinated_encounters.frequency_groups["G"].rows[0].criteria = {
+      under_27};
+  // Both types share the group's one roll and one budget.
+  addSecondType(tw, "type_b");
+  tw.config.resolve(tw.world);
+  resolveEncounters(tw);
+
+  auto counts_on_day_zero = [&] {
+    const auto generated = makeGenerator(tw).generate(0, 0);
+    REQUIRE(generated.group_counts.size() == 1);
+    return generated.group_counts[0];
+  };
+
+  SUBCASE("hits emit, misses are still counted") {
+    const auto counts = counts_on_day_zero();
+    CHECK(counts.persons_evaluated == 4);
+    CHECK(counts.budget_hits == 2);
+    CHECK(counts.encounters_emitted == 2);
+    CHECK(counts.sum_daily_p == doctest::Approx(2.0));
+  }
+  SUBCASE("a hit without a free slot emits nothing") {
+    scheduleAll(tw, "busy", {{"all_day", {"work"}}});
+    resolveEncounters(tw);
+    const auto counts = counts_on_day_zero();
+    CHECK(counts.persons_evaluated == 4);
+    CHECK(counts.budget_hits == 2);
+    CHECK(counts.encounters_emitted == 0);
+  }
 }
 
 TEST_CASE("rates: an ungrouped type does not share the group budget") {

@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <iosfwd>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "core/config.h"
@@ -54,13 +55,10 @@ class EncounterDailyStats {
   void countProposals(const std::vector<EncounterProposal>& proposals);
   void countReplies(const std::vector<EncounterReply>& replies);
   void countFinalized(const std::vector<CoordinatedEncounter>& finalized);
-  void countGroupRoll(int group, double daily_p, bool hit) {
-    GroupCounts& g = groups_[group];
-    g.persons_evaluated++;
-    g.sum_daily_p += daily_p;
-    if (hit) g.budget_hits++;
+  // Takes the day's group counts whole, one per plan group.
+  void countGroups(std::vector<GroupCounts> counts) {
+    groups_ = std::move(counts);
   }
-  void countGroupEmit(int group) { groups_[group].encounters_emitted++; }
 
   const TypeCounts& byType(uint8_t type_id) const { return by_type_[type_id]; }
   const GroupCounts& group(int g) const { return groups_[g]; }

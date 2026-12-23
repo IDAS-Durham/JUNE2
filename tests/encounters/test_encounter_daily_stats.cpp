@@ -42,9 +42,12 @@ TEST_CASE("daily stats: count by type id and print the summary") {
   finalized[1].participants = {4, 5};
   stats.countFinalized(finalized);
 
-  stats.countGroupRoll(0, 0.25, true);
-  stats.countGroupRoll(0, 0.5, false);
-  stats.countGroupEmit(0);
+  std::vector<EncounterDailyStats::GroupCounts> group_counts(2);
+  group_counts[0].persons_evaluated = 2;
+  group_counts[0].budget_hits = 1;
+  group_counts[0].encounters_emitted = 1;
+  group_counts[0].sum_daily_p = 0.75;
+  stats.countGroups(group_counts);
 
   CHECK(stats.byType(3)[EncounterDailyStats::kProposals] == 5);
   CHECK(stats.byType(3)[EncounterDailyStats::kAccepted] == 2);

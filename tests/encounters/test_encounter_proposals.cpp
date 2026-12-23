@@ -1,4 +1,4 @@
-// generateProposals: who hosts, whom they invite, where and in which slot.
+// ProposalGenerator: who hosts, whom they invite, where and in which slot.
 
 #include <map>
 #include <set>
@@ -19,10 +19,7 @@ const SlotList kOneOpenSlot = {{"all_day", {"leisure", "residence"}}};
 std::vector<EncounterProposal> proposalsOf(EncounterTestWorld& tw, int day = 0,
                                            int day_type_idx = 0) {
   resolveEncounters(tw);
-  CoordinatedEncounterManager cem(tw.world, tw.config, 0);
-  std::vector<EncounterProposal> proposals;
-  Steps::generateProposals(cem, day, proposals, day_type_idx);
-  return proposals;
+  return makeGenerator(tw).generate(day, day_type_idx).proposals;
 }
 
 std::map<PersonId, int> countPerHost(
@@ -102,12 +99,11 @@ TEST_CASE("proposals: a virtual venue is its host's, the same every day") {
   auto tw = buildEncounterWorld(options);
   scheduleAll(tw, "open", kOneOpenSlot);
   resolveEncounters(tw);
-  CoordinatedEncounterManager cem(tw.world, tw.config, 0);
+  const ProposalGenerator generator = makeGenerator(tw);
 
   for (int day : {0, 1}) {
     CAPTURE(day);
-    std::vector<EncounterProposal> proposals;
-    Steps::generateProposals(cem, day, proposals, 0);
+    const auto proposals = generator.generate(day, 0).proposals;
     REQUIRE(proposals.size() == 20);
     std::set<VenueId> venue_ids;
     for (const auto& message : proposals) {
@@ -115,7 +111,6 @@ TEST_CASE("proposals: a virtual venue is its host's, the same every day") {
       venue_ids.insert(message.venue_id);
     }
     CHECK(venue_ids.size() == proposals.size());
-    Steps::resetDaily(cem);
   }
 }
 

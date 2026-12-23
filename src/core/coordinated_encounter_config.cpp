@@ -267,7 +267,7 @@ void registerTypeNames(
 // Frequency-group CSVs are read before the world exists, so their filter
 // rows are checked here. Sorted, so the first error reported is the same
 // on every build; the plan numbers groups in this order. A person's
-// matching row is worked out once and kept (CoordinatedEncounterManager),
+// matching row is worked out once and kept (ProposalGenerator),
 // so a filter whose answer changes with the day is refused.
 std::vector<PlannedGroup> planGroups(
     std::unordered_map<std::string, FrequencyGroup>& frequency_groups,

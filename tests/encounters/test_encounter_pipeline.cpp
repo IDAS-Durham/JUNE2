@@ -1,7 +1,8 @@
-// finalizeEncounters, and the three steps run together over a day.
+// finaliseEncounters, and the three steps run together over a day.
 
 #include <algorithm>
 #include <map>
+#include <random>
 #include <set>
 #include <utility>
 #include <vector>
@@ -20,10 +21,20 @@ const SlotList kTwoOpenSlots = {{"morning", {"leisure", "residence"}},
 std::vector<CoordinatedEncounter> finalise(
     EncounterTestWorld& tw, const std::vector<EncounterReply>& replies) {
   resolveEncounters(tw);
-  CoordinatedEncounterManager cem(tw.world, tw.config, 0);
-  std::vector<CoordinatedEncounter> finalised;
-  Steps::finalizeEncounters(cem, replies, finalised);
-  return finalised;
+  return finaliseEncounters(replies, tw.config.coordinated_encounters.plan(),
+                            tw.world);
+}
+
+void checkSameEncounters(const std::vector<CoordinatedEncounter>& actual,
+                         const std::vector<CoordinatedEncounter>& expected) {
+  REQUIRE(actual.size() == expected.size());
+  for (size_t index = 0; index < expected.size(); ++index) {
+    CHECK(actual[index].encounter_type_id == expected[index].encounter_type_id);
+    CHECK(actual[index].host_id == expected[index].host_id);
+    CHECK(actual[index].venue_id == expected[index].venue_id);
+    CHECK(actual[index].slot == expected[index].slot);
+    CHECK(actual[index].participants == expected[index].participants);
+  }
 }
 
 }  // namespace
@@ -89,19 +100,44 @@ TEST_CASE("pipeline: finalise applies the type's min_attendees") {
   }
 }
 
+TEST_CASE(
+    "pipeline: encounters come out in key order whatever order replies arrive "
+    "in") {
+  EncounterWorldOptions options;
+  options.people = 6;
+  auto tw = buildEncounterWorld(options);
+  std::vector<EncounterReply> replies;
+  for (PersonId host : {0, 1, 2})
+    for (int slot : {0, 1})
+      for (PersonId invitee : {3, 4, 5})
+        replies.push_back(acceptedReply(host, invitee, makeVirtualVenueId(host),
+                                        kUnknownVenueTypeId, slot));
+  const auto expected = finalise(tw, replies);
+  REQUIRE(expected.size() == 6);
+  CHECK(std::is_sorted(expected.begin(), expected.end(),
+                       [](const auto& a, const auto& b) {
+                         return encounterKey(a) < encounterKey(b);
+                       }));
+
+  std::mt19937 shuffler(1);
+  for (int round = 0; round < 20; ++round) {
+    CAPTURE(round);
+    std::shuffle(replies.begin(), replies.end(), shuffler);
+    checkSameEncounters(finalise(tw, replies), expected);
+  }
+}
+
 TEST_CASE("pipeline: a remote acceptor joins the local acceptors' meeting") {
   EncounterWorldOptions options;
   options.people = 4;
   auto tw = buildEncounterWorld(options);
   scheduleAll(tw, "open", {{"all_day", {"leisure", "residence"}}});
   resolveEncounters(tw);
-  CoordinatedEncounterManager cem(tw.world, tw.config, 0);
 
   const std::vector<EncounterProposal> proposals = {proposal(0, 1)};
-  auto replies = Steps::answerProposals(cem, proposals, 0);
+  auto replies = makeAnswers(tw).answer(proposals, proposals, 0);
   replies.push_back(acceptedReply(0, 8888));
-  std::vector<CoordinatedEncounter> finalised;
-  Steps::finalizeEncounters(cem, replies, finalised);
+  const auto finalised = finalise(tw, replies);
 
   REQUIRE(finalised.size() == 1);
   CHECK(finalised[0].participants == std::vector<PersonId>{0, 1, 8888});
@@ -113,9 +149,8 @@ TEST_CASE("pipeline: one invite per host makes meetings of exactly two") {
     auto tw = buildEncounterWorld(options);
     scheduleAll(tw, "open", kTwoOpenSlots);
     resolveEncounters(tw);
-    CoordinatedEncounterManager cem(tw.world, tw.config, 0);
 
-    const auto day = runDay(cem);
+    const auto day = runDay(tw);
 
     REQUIRE(!day.finalised.empty());
     for (const auto& encounter : day.finalised) {
@@ -136,9 +171,8 @@ TEST_CASE("pipeline: a meeting holds the host and exactly its acceptors") {
   auto tw = buildEncounterWorld(options);
   scheduleAll(tw, "open", kTwoOpenSlots);
   resolveEncounters(tw);
-  CoordinatedEncounterManager cem(tw.world, tw.config, 0);
 
-  const auto day = runDay(cem);
+  const auto day = runDay(tw);
 
   std::map<std::pair<PersonId, int>, size_t> accepted;
   for (const auto& reply : day.replies)
@@ -167,9 +201,8 @@ TEST_CASE(
     tw.config.coordinated_encounters.encounters[0].min_attendees =
         min_attendees;
     resolveEncounters(tw);
-    CoordinatedEncounterManager cem(tw.world, tw.config, 0);
 
-    const auto day = runDay(cem);
+    const auto day = runDay(tw);
 
     size_t injected = 0;
     size_t largest = 0;
@@ -223,8 +256,7 @@ TEST_CASE(
     int attendees_elsewhere = 0;
     for (int seed = 0; seed < 300; ++seed) {
       tw.config.simulation.random_seed = seed;
-      CoordinatedEncounterManager cem(tw.world, tw.config, 0);
-      const auto day = runDay(cem);
+      const auto day = runDay(tw);
       withdrawn += statusOf(day.replies).withdrawn;
 
       // A host is committed to their own encounter unless it was withdrawn,
@@ -307,8 +339,7 @@ TEST_CASE(
   for (int seed = 0; seed < 200; ++seed) {
     CAPTURE(seed);
     tw.config.simulation.random_seed = seed;
-    CoordinatedEncounterManager cem(tw.world, tw.config, 0);
-    const auto day = runDay(cem);
+    const auto day = runDay(tw);
     REQUIRE(day.proposals.size() == 2);
 
     if (statusOf(day.replies).accepted == 0) {
@@ -341,27 +372,34 @@ TEST_CASE("pipeline: negotiateDay on one rank matches the steps run by hand") {
   scheduleAll(tw, "open", {{"all_day", {"leisure", "residence"}}});
   resolveEncounters(tw);
 
-  CoordinatedEncounterManager by_hand(tw.world, tw.config, 0);
   CoordinatedEncounterManager negotiated(tw.world, tw.config, 0);
   SerialEncounterExchange exchange;
 
   for (int day = 0; day < 2; ++day) {
     INFO("day " << day);
-    Steps::resetDaily(by_hand);
-    const auto expected = runDay(by_hand, day).finalised;
+    const auto expected = runDay(tw, day).finalised;
     REQUIRE_FALSE(expected.empty());
 
     const auto result = negotiated.negotiateDay(day, 0, exchange);
     CHECK(result.remote.empty());
-    REQUIRE(result.hosted.size() == expected.size());
-    for (size_t index = 0; index < expected.size(); ++index) {
-      CHECK(result.hosted[index].encounter_type_id ==
-            expected[index].encounter_type_id);
-      CHECK(result.hosted[index].host_id == expected[index].host_id);
-      CHECK(result.hosted[index].venue_id == expected[index].venue_id);
-      CHECK(result.hosted[index].slot == expected[index].slot);
-      CHECK(result.hosted[index].participants ==
-            expected[index].participants);
-    }
+    checkSameEncounters(result.hosted, expected);
   }
+}
+
+TEST_CASE("pipeline: a new day frees every slot") {
+  EncounterWorldOptions options;
+  options.people = 50;
+  options.proposal_probability = 0.3;
+  auto tw = buildEncounterWorld(options);
+  scheduleAll(tw, "open", {{"all_day", {"leisure", "residence"}}});
+  resolveEncounters(tw);
+  SerialEncounterExchange exchange;
+
+  CoordinatedEncounterManager second_day(tw.world, tw.config, 0);
+  REQUIRE_FALSE(second_day.negotiateDay(0, 0, exchange).hosted.empty());
+  CoordinatedEncounterManager fresh(tw.world, tw.config, 0);
+  const auto expected = fresh.negotiateDay(1, 0, exchange).hosted;
+  REQUIRE_FALSE(expected.empty());
+
+  checkSameEncounters(second_day.negotiateDay(1, 0, exchange).hosted, expected);
 }

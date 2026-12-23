@@ -26,18 +26,19 @@ class ProposalAnswers {
 
   // One reply per received proposal.
   // received: today's proposals to people on this rank.
-  // made_here: today's proposals by hosts on this rank, wherever they went.
-  // committed_slots: by person_idx, the slots each person has committed
-  //   today. Holds the hosts' own slots on entry; accepted ones are added.
+  // made_here: all of today's proposals by hosts on this rank, and only
+  //   theirs, wherever they went. A host is committed in each slot it
+  //   proposed in, so is not free to accept there.
   std::vector<EncounterReply> answer(
       const std::vector<EncounterProposal>& received,
-      const std::vector<EncounterProposal>& made_here,
-      std::vector<SlotMask>& committed_slots, int day_type_idx) const;
+      const std::vector<EncounterProposal>& made_here, int day_type_idx) const;
 
  private:
   // Today's proposals, for the mutual-proposal check. Defined in the .cpp.
   struct ProposalSet;
 
+  // committed_slots: by person_idx, the slots each person has committed today,
+  // as host or as invitee. An accepted proposal's slots are added.
   EncounterReply answerOne(const EncounterProposal& proposal,
                            const ProposalSet& proposal_set,
                            std::vector<SlotMask>& committed_slots,
